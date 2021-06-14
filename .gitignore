@@ -2,14 +2,12 @@
 /Untitled 1.ods
 /lstm_single_input
 /all_files_isp1/
-/data_for_training.csv
-/data.csv
 /all_files_isp1/20210521_ISP1Requirements_01.xlsx
 /Figure_1.png
 __pycache__/
 .idea/dataSources.local.xml
 .idea/dataSources.xml
-.vscode/launch.json
+.vscode
 data/__pycache__/model_data.cpython-38.pyc
 data/__pycache__/sliding_windows.cpython-38.pyc
 data/__pycache__/training_data.cpython-38.pyc
@@ -20,3 +18,5 @@ models/__pycache__/LstmMVInput.cpython-38.pyc
 utils/__pycache__/utils.cpython-38.pyc
 /.idea/
 /isp1_results/
+export.csv
+test.csv
