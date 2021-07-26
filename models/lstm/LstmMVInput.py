@@ -1,4 +1,5 @@
 
+import logging
 import time
 from os import path
 
@@ -6,104 +7,176 @@ import numpy as np
 import torch
 from sklearn.preprocessing import MinMaxScaler
 import pandas as pd
-
+import copy
 
 from models.lstm.Lstm_model import LSTM
-from torch.utils import  data
-from models.lstm.utils import get_tensors
-from utils.utils import loss_function_selection, error_calculation, save_df_to_db
+from torch.utils.data import DataLoader
+from models.lstm.utils import RequirementsSample, sliding_windows
+from sklearn.metrics import mean_absolute_error
+from sklearn.model_selection import train_test_split
+from utils.database_interface import DB
 
+### TODO Add Hybrid Code
 
 class LstmMVInput:
 	def __init__(self, loss_function, data,
-				 learning_rate=0.01,
-				 lookforward=24,
-				 hidden_size=32,
-				 num_layers=2,
-				 output_dim=24,
+				 learning_rate=0.001,
+				 validation_size= 0.2,
+				 sequence_length=24,
+				 batch_size = 32,
+				 hidden_size=128,
+				 num_layers=1,
+				 output_dim=1,
 				 num_epochs=150,
-				 bidirectional = False,
-				 dropout = 0.1):
+				 model = None,):
+		data = data.set_index('Date')
+		if data.isnull().values.any():
+			self.inference = data[-24:]
+			self.test = data[-(8*24):-24]
+			data = data[:-(8*24)]
+		else:
+			self.test = data[-(7*24):]
+			data = data[:-(7*24)]
 
+
+		self.features = data.loc[:,data.columns!='SMP']
+		self.labels = data.loc[:,data.columns=='SMP']
+		self.input_size = len(self.features.columns)
+		self.validation_size = validation_size
 		self.loss_function = loss_function
-		self.data = data
-		self.lookforward = lookforward
-		self.bidirectional = bidirectional
+		self.sequence_length = sequence_length
+		self.batch_size = batch_size
 		self.hidden_size = hidden_size
 		self.num_layers = num_layers
 		self.output_dim = output_dim
 		self.num_epochs = num_epochs
 		self.learning_rate = learning_rate
-		self.dropout = dropout
+		self.model = model
+		self.db = DB()
 
-	def run(self):
-		self.data = (self.data).loc[:,self.data.columns!='Date']
-		test = (self.data).loc[:,self.data.columns!='SMP'][:-24]
 
-		self.data = self.data.reset_index(drop=True).dropna()
-		self.input_size = len(self.data.columns) - 1
+	def train(self):
+		self.x_train, self.x_validate, self.y_train, self.y_validate = train_test_split(self.features, self.labels, 
+		random_state=96,test_size=self.validation_size)
 		
+		x_train,y_train = sliding_windows(self.x_train,self.y_train)
+		x_validate,y_validate = sliding_windows(self.x_validate,self.y_validate)
+		scalers = {
+			'feature_t' : MinMaxScaler(feature_range=(-1, 1)),
+			'feature_v' : MinMaxScaler(feature_range=(-1, 1)),
+			'labels_t' : MinMaxScaler(feature_range=(-1, 1)),
+			'labels_v' : MinMaxScaler(feature_range=(-1, 1))
+		}
+		x_train = scalers['feature_t'].fit_transform(x_train.reshape(-1, x_train.shape[-1])).reshape(x_train.shape)
+		x_validate = scalers['feature_v'].fit_transform(x_validate.reshape(-1, x_validate.shape[-1])).reshape(x_validate.shape)
 
-		feature_scaler = MinMaxScaler(feature_range=(-1, 1))
-		labels_scaler = MinMaxScaler(feature_range=(-1, 1))
-
-		# dd = data.DataLoader(RequirementsLoader(self.data),24)
-		x_train, x_validation, y_train, y_validation = get_tensors(self.data,self.lookforward,feature_scaler,labels_scaler)
- 
-		print('No preTrained Model Found ..... \nTraining .....')
+		y_train = scalers['labels_t'].fit_transform(y_train.squeeze())
+		y_validate = scalers['labels_v'].fit_transform(y_validate.squeeze())
 
 		model = LSTM(input_size=self.input_size, hidden_size=self.hidden_size,output_dim = self.output_dim,
-						num_layers=self.num_layers,bidirectional = self.bidirectional,dropout = self.dropout)
+						num_layers=self.num_layers,batch_first=True)
 
-		# choose loss function
-		criterion = loss_function_selection(self.loss_function)
+		train_data_loader = DataLoader(RequirementsSample(x_train,y_train),self.batch_size, shuffle=False)
+		val_data_loader = DataLoader(RequirementsSample(x_validate,y_validate),self.batch_size, shuffle=False)
+
+		self.criterion = torch.nn.L1Loss()
 		optimiser = torch.optim.Adam(model.parameters(), self.learning_rate)
 
-		hist_train = np.zeros(self.num_epochs)
-		hist_val = np.zeros(self.num_epochs)
-
+		self.error_train = np.zeros([self.num_epochs])
+		self.error_val = np.zeros([self.num_epochs])
+		y_train_pred_arr = list()
+		y_val_pred_arr = list()
+		models_dict = dict()
 		start_time = time.time()
 
-		for t in range(self.num_epochs):
-			model.train()
-			y_train_prediction = model(x_train)
-			loss = criterion(y_train_prediction, y_train)
-			print(f"Epoch Training\t\t {t} {self.loss_function}  {loss.detach().item()}")
-			hist_train[t] = loss.detach().item()
-			optimiser.zero_grad()
-			loss.backward()
-			optimiser.step()
-			
+
+		for i in range(self.num_epochs):
+			err = []
+			for j, k in train_data_loader:
+				model.train()
+				temp = list()
+				y_train_pred = model(j.float())
+				temp.append(y_train_pred.detach().numpy().squeeze())
+				loss = self.criterion(y_train_pred.squeeze(), k.squeeze().float())
+				err.append(loss.detach().item())
+				optimiser.zero_grad()
+				loss.backward()
+				optimiser.step()
+			y_train_pred_arr.append(temp)
+			self.error_train[i] = sum(err) / len(err)
+
 			with torch.set_grad_enabled(False):
 				model.eval()
-				y_validation_prediction = model(x_validation)
-				loss = criterion(y_validation_prediction,y_validation)
-				print(f"Epoch Validation\t {t} {self.loss_function}  {loss.detach().item()}")
-				hist_val[t] = loss.detach().item()
+				err = []
+				for j, k in val_data_loader:
+						temp = list()
+						y_val_pred = model(j.float())
+						temp.append(y_val_pred.detach().numpy().squeeze())
+						loss = self.criterion(y_val_pred.squeeze(),k.squeeze().float())
+						err.append(loss.detach().item())
+				y_val_pred_arr.append(temp)
+			self.error_val[i] = sum(err)/len(err)
+			models_dict[i] = copy.deepcopy(model)
+			logging.info(f"Epoch\t Training\t {i} {self.loss_function}  {self.error_train[i]}\t Validation\t {i} {self.loss_function}  {self.error_val[i]}")
 
-		training_time = time.time() - start_time
-		print(f"Training time: {training_time}")
+		self.best_epoch = self.error_val.argmin()
+		logging.info(f'Training Completed Best_epoch : {self.best_epoch} Training Time {time.time() - start_time}')
+		self.model = models_dict[self.best_epoch]
+		y_train_pred_best = y_train_pred_arr[self.best_epoch][0]
+		y_val_pred_best = y_val_pred_arr[self.best_epoch][0]
 
-		model.eval()
-		# make predictions
-		y_validation_prediction = model(x_validation)
+		self.y_train_prediction = scalers['labels_t'].inverse_transform(y_train_pred_best)
+		self.y_train_denorm = scalers['labels_t'].inverse_transform(y_train) 
 
-		# invert predictions
-		y_train_prediction = labels_scaler.inverse_transform(y_train_prediction.detach().numpy())
-		y_train = labels_scaler.inverse_transform(y_train.detach().numpy())
-		y_validation_prediction = labels_scaler.inverse_transform(y_validation_prediction.detach().numpy())
-		y_validation = labels_scaler.inverse_transform(y_validation.detach().numpy())
+		self.y_val_pred_denorm = scalers['labels_v'].inverse_transform(y_val_pred_best)
+		self.y_validate_denorm = scalers['labels_v'].inverse_transform(y_validate)
+
+	def get_res(self):
 
 
-		train , val = error_calculation(self.loss_function, y_train, y_train_prediction, y_validation, y_validation_prediction)
-		lstm = pd.DataFrame({'train': train, 'val' : val, 'time':training_time},index = [0])
-		
+		train_error = mean_absolute_error(self.y_train_prediction, self.y_train_denorm[-len(self.y_train_prediction):])
+		validate_error = mean_absolute_error(self.y_val_pred_denorm, self.y_validate_denorm[-len(self.y_val_pred_denorm):])
 
-		# plot_lstm(self.data,self.lookforward,y_train_prediction,y_validation_prediction,hist_train,hist_val) # Debug Function
-		# save_df_to_db(pd.DataFrame(y_validation_prediction,),'lstmPrediction')
+		logging.info(f'Best Epoch {self.best_epoch} Train score : {train_error} Val Score : {validate_error}')
 		hist = pd.DataFrame()
-		hist['train'] = hist_train
-		hist['val'] = hist_val
-		# save_df_to_db(hist,'lstm_hist')
-		# save_df_to_db(lstm,'lstm_metrics')
-		return y_train_prediction.flatten().tolist(),hist,lstm
+		hist['hist_train'] = self.error_train.tolist()
+		hist['hist_val'] = self.error_val.tolist()
+		
+		
+		x_test,y_test = sliding_windows(self.test.loc[:,self.test.columns != 'SMP'],self.test.loc[:,'SMP'],sequence_len=24,window_step=24)
+		
+		x_test_scaler = MinMaxScaler(feature_range=(-1, 1))
+		x_test = x_test_scaler.fit_transform(x_test.reshape(-1, x_test.shape[-1])).reshape(x_test.shape)
+		# x_test = torch.from_numpy(x_test).type(torch.Tensor)
+		
+		y_test_scaler = MinMaxScaler(feature_range=(-1, 1))
+		y_test_scaler.fit_transform(y_test)
+		# y_test = torch.from_numpy(y_test).type(torch.Tensor)
+		
+		with torch.set_grad_enabled(False):
+			self.model.eval()
+			err = []
+			test_data_loader = DataLoader(RequirementsSample(x_test,y_test),1, shuffle=False)
+			pred_arr = []
+			temp = list()
+			for j, k in test_data_loader:
+					pred_arr = self.model(j.float())
+					temp.append(pred_arr.detach().numpy().squeeze())
+					loss = self.criterion(pred_arr.squeeze(),k.squeeze().float())
+					err.append(loss.detach().item())
+		test_pred = y_test_scaler.inverse_transform(temp)
+		test_error = mean_absolute_error(y_test,test_pred)
+		self.test['Prediction'] = test_pred.flatten()
+		try:
+			x_infe,_ = sliding_windows(self.inference.loc[:,self.inference.columns != 'SMP'],self.inference.loc[:,'SMP'],sequence_len=24,window_step=24)
+			infe_scaler = MinMaxScaler(feature_range=(-1, 1))
+			x_infe = infe_scaler.fit_transform(x_infe.squeeze()).reshape(x_infe.shape)
+			x_infe = torch.from_numpy(x_infe).type(torch.Tensor)
+			pred_arr = self.model(x_infe)
+			self.inference['Inference'] = y_test_scaler.inverse_transform(pred_arr.detach().numpy().reshape(1,-1)).flatten()
+			self.test = pd.concat([self.test,self.inference['Inference']],axis=1)
+			return self.test.iloc[:,-3:].reset_index(),train_error,validate_error,test_error,hist
+		except:
+			return self.test.iloc[:,-2:].reset_index(),train_error,validate_error,test_error,hist
+
+		

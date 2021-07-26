@@ -27,9 +27,5 @@ def update():
 	dataset = (req.set_index('Date').join(Smp.set_index('Date'))).reset_index()
 	db.save_df_to_db(dataframe=dataset,df_name='dataset')
 	dataset = (req.set_index('Date').join(units.set_index('Date')).join(Smp.set_index('Date')))
-	dataset.to_csv('training_set.csv')
+	dataset.to_csv('train_set.csv')
 	db.save_df_to_db(dataframe=dataset,df_name='train_set')
-
-
-
-# update()
