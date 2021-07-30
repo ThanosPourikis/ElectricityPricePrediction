@@ -131,11 +131,11 @@ class LstmMVInput:
 		self.y_val_pred_denorm = scalers['labels_v'].inverse_transform(y_val_pred_best)
 		self.y_validate_denorm = scalers['labels_v'].inverse_transform(y_validate)
 
-	def get_res(self):
+	def get_results(self):
 
 
-		train_error = mean_absolute_error(self.y_train_prediction, self.y_train_denorm[-len(self.y_train_prediction):])
-		validate_error = mean_absolute_error(self.y_val_pred_denorm, self.y_validate_denorm[-len(self.y_val_pred_denorm):])
+		train_error = mean_absolute_error(self.y_train_denorm[-len(self.y_train_prediction):],self.y_train_prediction)
+		validate_error = mean_absolute_error(self.y_validate_denorm[-len(self.y_val_pred_denorm):],self.y_val_pred_denorm)
 
 		logging.info(f'Best Epoch {self.best_epoch} Train score : {train_error} Val Score : {validate_error}')
 		hist = pd.DataFrame()
@@ -167,6 +167,7 @@ class LstmMVInput:
 		test_pred = y_test_scaler.inverse_transform(temp)
 		test_error = mean_absolute_error(y_test,test_pred)
 		self.test['Prediction'] = test_pred.flatten()
+
 		try:
 			x_infe,_ = sliding_windows(self.inference.loc[:,self.inference.columns != 'SMP'],self.inference.loc[:,'SMP'],sequence_len=24,window_step=24)
 			infe_scaler = MinMaxScaler(feature_range=(-1, 1))
@@ -175,8 +176,15 @@ class LstmMVInput:
 			pred_arr = self.model(x_infe)
 			self.inference['Inference'] = y_test_scaler.inverse_transform(pred_arr.detach().numpy().reshape(1,-1)).flatten()
 			self.test = pd.concat([self.test,self.inference['Inference']],axis=1)
-			return self.test.iloc[:,-3:].reset_index(),train_error,validate_error,test_error,hist
+			export = self.test.iloc[:,-2:]
+			export['SMP'] = self.test.loc[:,'SMP']
+			return export.reset_index(),train_error,validate_error,test_error,hist
 		except:
-			return self.test.iloc[:,-2:].reset_index(),train_error,validate_error,test_error,hist
+			export = pd.DataFrame()
+			export = self.test.iloc[:,-2:]
+			export['SMP'] = self.test.loc[:,'SMP']
+			export = export.loc[:,export.columns !='XGB']
+
+			return export.reset_index(),train_error,validate_error,test_error,hist
 
 		

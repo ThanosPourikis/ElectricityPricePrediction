@@ -31,12 +31,12 @@ class Linear:
 
 		self.lr = LinearRegression().fit(self.x_train, self.y_train)
 		
-	def get_res(self):
+	def get_results(self):
 		train_error = mean_absolute_error(self.y_train, self.lr.predict(self.x_train))
 		validate_error = mean_absolute_error(self.y_validate, self.lr.predict(self.x_validate))
 
 		pred = self.lr.predict(self.test.loc[:,self.test.columns != 'SMP'])
-		test_error = mean_absolute_error(pred,self.test['SMP'])
+		test_error = mean_absolute_error(self.test['SMP'],pred)
 		self.test['Prediction'] = pred
 		try:
 			self.inference['Inference'] = self.lr.predict(self.inference.loc[:,self.inference.columns != 'SMP'])
