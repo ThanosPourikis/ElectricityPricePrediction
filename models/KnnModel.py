@@ -9,8 +9,8 @@ from sklearn.neighbors import KNeighborsRegressor
 
 class KnnModel:
 	def __init__(self, data, n_neighbors_parameters = 50, validation_size =0.2):
-		self.data = data
 		data = data.set_index('Date')
+		# data = data.loc[:,['Renewables','Non-Dispatcheble','Man_Hydro','SMP']]
 		if data.isnull().values.any():
 			self.inference = data[-24:]
 			self.test = data[-(8*24):-24]
@@ -21,7 +21,8 @@ class KnnModel:
 		self.features = data.loc[:,data.columns!='SMP']
 		self.labels = (data.loc[:,data.columns=='SMP'])
 		self.validation_size = validation_size
-		self.n_neighbors_parameters = {'n_neighbors': range(1, n_neighbors_parameters)}
+		self.params = {'leaf_size': [10], 'n_neighbors': [5], 'weights': ['distance']}
+		
 		
 
 	def train(self):
@@ -30,20 +31,21 @@ class KnnModel:
 
 		logging.info("Training ... ")
 		start_time = time.time()
-		self.gs = GridSearchCV(KNeighborsRegressor(), self.n_neighbors_parameters)
-		self.gs.fit(self.x_train, self.y_train)
+		self.model = KNeighborsRegressor(n_neighbors=5,weights='distance')
+		self.model.fit(self.x_train, self.y_train)
 		logging.info(f'Time:{time.time() - start_time}')
 
 	def get_results(self):
-		train_error = mean_absolute_error(self.y_train,self.gs.predict(self.x_train))
-		validate_error = mean_absolute_error(self.y_validate,self.gs.predict(self.x_validate))
-		pred = self.gs.predict(self.test.loc[:,self.test.columns != 'SMP'])
+		train_error = mean_absolute_error(self.y_train,self.model.predict(self.x_train))
+		validate_error = mean_absolute_error(self.y_validate,self.model.predict(self.x_validate))
+		self.model.fit(self.x_validate,self.y_validate)
+		pred = self.model.predict(self.test.loc[:,self.test.columns != 'SMP'])
 		test_error = mean_absolute_error(self.test.loc[:,'SMP'],pred)
 		self.test['Prediction'] = pred
 		try:
-			self.inference['Inference'] = self.gs.predict(self.inference.loc[:,self.inference.columns != 'SMP'])
+			self.inference['Inference'] = self.model.predict(self.inference.loc[:,self.inference.columns != 'SMP'])
 			self.test = pd.concat([self.test,self.inference['Inference']],axis=1)
-			return self.test.iloc[:,-3:].reset_index(),train_error,validate_error,test_error,self.gs.best_params_
+			return self.test.iloc[:,-3:].reset_index(),train_error,validate_error,test_error
 
 		except:
-			return self.test.iloc[:,-2:].reset_index(),train_error,validate_error,test_error,self.gs.best_params_
+			return self.test.iloc[:,-2:].reset_index(),train_error,validate_error,test_error
