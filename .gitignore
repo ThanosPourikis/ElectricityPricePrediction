@@ -15,3 +15,5 @@ test.json
 units/
 *\.log
 tet.txt
+/metrics
+test.py
