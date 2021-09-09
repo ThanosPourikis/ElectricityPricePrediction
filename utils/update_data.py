@@ -23,7 +23,10 @@ def update():
 	try:
 		start_date = db.get_data('MAX("index")','units').values[0,0]
 		units = get_unit_data(get_excel_data(folder_path=config.UNITS['folder_path'],filetype=config.UNITS['filetype'],start_date = start_date))
-		units = pd.concat([db.get_data('*','units')[units.columns],units]).fillna(0)
+		if not units.empty:
+			units = pd.concat([db.get_data('*','units')[units.columns],units]).fillna(0)
+		else:
+			units = db.get_data('*','units')
 	except:
 		start_date = '2020-11-01'
 		units = get_unit_data(get_excel_data(folder_path=config.UNITS['folder_path'],filetype=config.UNITS['filetype'],start_date = start_date))
@@ -43,21 +46,25 @@ def update():
 
 	dataset = req.join(Smp)
 	db.save_df_to_db(dataframe=dataset,df_name='requirements')
+	
 	dataset = req.join(units).join(Smp)
 	db.save_df_to_db(dataframe=dataset,df_name='requirements_units')
+
 	dataset = req.join(weather).join(Smp)
 	db.save_df_to_db(dataframe=dataset,df_name='requirements_weather')
+
 	dataset = req.join(units).join(weather).join(Smp)
 	db.save_df_to_db(dataframe=dataset,df_name='requirements_units_weather')
+
 
 	db = DB('requirements')
 	db.save_df_to_db(dataframe=req.join(Smp)[-7*24:],df_name='requirements')
 
 	db = DB('requirements_units')
-	db.save_df_to_db(dataframe=req.join(Smp)[-7*24:],df_name='requirements_units')
+	db.save_df_to_db(dataframe=req.join(units).join(Smp)[-7*24:],df_name='requirements_units')
 
 	db = DB('requirements_weather')
 	db.save_df_to_db(dataframe=req.join(weather).join(Smp)[-7*24:],df_name='requirements_weather')
 
 	db = DB('requirements_units_weather')
-	db.save_df_to_db(dataframe=req.join(weather).join(Smp)[-7*24:],df_name='requirements_units_weather')
+	db.save_df_to_db(dataframe=req.join(units).join(weather).join(Smp)[-7*24:],df_name='requirements_units_weather')
