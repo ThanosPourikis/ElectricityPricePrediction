@@ -12,7 +12,7 @@ from sklearn.linear_model import LinearRegression
 from sklearn.neighbors import KNeighborsRegressor
 from xgboost import XGBRegressor
 from models.lstm.Lstm_model import LSTM
-from models.lstm.Hybrid_Lstm_model import Hybrid_LSTM
+from models.utils import get_metrics_df
 
 
 def train_model(model,model_name,df,dataset_name,params):
@@ -21,29 +21,16 @@ def train_model(model,model_name,df,dataset_name,params):
 	db_out.save_df_to_db(prediction,model_name)
 	utils.save_metrics(metrics,model_name,db_out)
 
-def Lstm(dataset_name,params,df,LSTM):
-	lstm = LstmMVInput(utils.MAE,df,name = f'Vanilla {dataset_name}',LSTM = LSTM,**params)
+def Lstm(LSTM,name,df,dataset_name,params):
+	lstm = LstmMVInput(utils.MAE,df,name = f'{name} {dataset_name}',LSTM = LSTM,**params)
 	lstm.train()
 	prediction,metrics,hist,best_epoch = lstm.get_results()
 	db_out = DB(dataset_name)
 
-	db_out.save_df_to_db(hist,'hist_lstm')
-	db_out.save_df_to_db(prediction,'lstm')
+	db_out.save_df_to_db(hist,f'hist_{name}')
+	db_out.save_df_to_db(prediction,name)
 	metrics['best_epoch'] = best_epoch
-	utils.save_metrics(metrics,'lstm',db_out)
-
-def hybrid_lstm(dataset_name,params,df,LSTM):
-
-	hybrid_lstm = LstmMVInput(utils.MAE,df,f'Hybrid {dataset_name}',LSTM = LSTM,**params['lstm_params'])
-	hybrid_lstm.train()
-	prediction,metrics,hist,best_epoch = hybrid_lstm.get_results()
-	db_out = DB(dataset_name)
-
-	db_out.save_df_to_db(hist,'hist_Hybrid_Lstm')
-
-	db_out.save_df_to_db(prediction,'Hybrid_Lstm')
-	metrics['best_epoch'] = best_epoch
-	utils.save_metrics(metrics,'Hybrid_Lstm',db_out)
+	utils.save_metrics(metrics,name,db_out)
 
 def save_infernce(dataset_name):
 	try:
@@ -53,7 +40,7 @@ def save_infernce(dataset_name):
 		df['KnnModel'] = db.get_data('"index","Inference"','KnnModel').dropna()
 		df['XgbModel'] = db.get_data('"index","Inference"','XgbModel').dropna()
 		df['Lstm'] = db.get_data('"index","Inference"','Lstm').dropna()
-		df['Hybrid_Lstm'] = db.get_data('"index","Inference"','Hybrid_Lstm').dropna()
+		df['Hybrid'] = db.get_data('"index","Inference"','Hybrid').dropna()
 		try:
 			df = pd.concat([db.get_data('*','infernce'),df])
 			df = df.reset_index().drop_duplicates(subset='index').set_index('index')
@@ -64,23 +51,64 @@ def save_infernce(dataset_name):
 		return 'No Prediction Possible'
 		
 logging.basicConfig(filename='log.log',level=logging.DEBUG)
+
 datasets = ['requirements','requirements_units','requirements_weather','requirements_units_weather']
 database_in = 'dataset'
+models = [LinearRegression,KNeighborsRegressor,XGBRegressor,LSTM]
+model_names = ['Linear','KnnModel','XgbModel']
+params = ['linear_params','knn_params','xgb_params']
+
 try: 
 	with open ('yaml.yaml', 'r') as file:
-		params = yaml.safe_load(file)
+		params_list = yaml.safe_load(file)
 except Exception as e:
 	print(e)
 
-update()
+update(True)
 db_in =DB(database_in)
+threads = []
 for dataset_name in datasets:
 	save_infernce(dataset_name)
-	df = db_in.get_data('*',dataset_name)
-	df.insert(df.shape[1]-1,'lag_24',df['SMP'].shift(24)) 
-	df = df[df['lag_24'].notna()]
-	threading.Thread(target=train_model,args = (LinearRegression,'Linear',df,dataset_name,params['linear_params'],)).start()
-	threading.Thread(target=train_model,args = (KNeighborsRegressor,'KnnModel',df,dataset_name,params['knn_params'],)).start()
-	threading.Thread(target=train_model,args = (XGBRegressor,'XgbModel',df,dataset_name,params['xgb_params'],)).start()
-	threading.Thread(target=Lstm,args = (dataset_name,params['lstm_params'],df,LSTM,)).start()
-	threading.Thread(target=hybrid_lstm,args = (dataset_name,params,df,Hybrid_LSTM,)).start()
+	dataset = db_in.get_data('*',dataset_name)
+	dataset.insert(dataset.shape[1]-1,'lag_24',dataset['SMP'].shift(24))
+	dataset = dataset[dataset['lag_24'].notna()]
+	for model,model_name,param in zip(models,model_names,params):
+		threading.Thread(target=train_model,args = (model,model_name,dataset,dataset_name,params_list[param],)).start()
+	threads.append(threading.Thread(target=Lstm,args = (LSTM,'Lstm',dataset,dataset_name,params_list['Lstm_params'],)))
+
+for i in threads:
+	i.start()
+
+for i in threads:
+	i.join()
+
+print("Help")
+for i in datasets:
+	db=DB(i)
+	linear =db.get_data('*','Linear')
+	knn = db.get_data('*','KnnModel')
+	xgb = db.get_data('*','XgbModel')
+	lstm = db.get_data('*','Lstm')
+
+	smp = linear['SMP']
+
+	train = pd.concat([linear['Training'].dropna(),xgb['Training'].dropna(),lstm['Training'].dropna()],
+	axis=1).mean(axis=1)
+	val = pd.concat([linear['Validation'].dropna(),knn['Validation'].dropna(),xgb['Validation'].dropna(),lstm['Validation'].dropna()],
+	axis=1).mean(axis=1)
+	test = pd.concat([linear['Testing'].dropna(),knn['Testing'].dropna(),xgb['Testing'].dropna(),lstm['Testing'].dropna()],
+	axis=1).mean(axis=1)
+	inf = pd.concat([linear['Inference'].dropna(),knn['Inference'].dropna(),xgb['Inference'].dropna(),lstm['Inference'].dropna()],
+	axis=1).mean(axis=1)
+	prediction = pd.concat([smp,train,val,test,inf],axis=1)
+	prediction.columns=['SMP','Training','Validation','Testing','Inference']
+
+	metrics = get_metrics_df(prediction.loc[:,['SMP','Training']].dropna()['SMP'],prediction['Training'].dropna(),
+	prediction.loc[:,['SMP','Validation']].dropna()['SMP'],prediction['Validation'].dropna(),
+	prediction.loc[:,['SMP','Testing']].dropna()['SMP'],prediction['Testing'].dropna())
+
+	prediction,metrics
+	db_out = DB(i)
+
+	db_out.save_df_to_db(prediction,'Hybrid')
+	utils.save_metrics(metrics,'Hybrid',db_out)
