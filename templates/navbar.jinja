@@ -15,4 +15,10 @@
 	<option value="/{{ request.path.split('/')[-2]}}/requirements_units_weather">requirements_units_weather</option>
 </select>
 </div>
+<form action="{{request.url}}" role="form" method ="GET" class = 'bg-dark text-primary'>
+Start Date:<input id="start_date" name='start_date' type="date" value="{{start_date}}">
+End Date:<input id="end_date" name="end_date" type="date" value="{{end_date}}">
+
+<button type="submit" class="btn btn-primary">GO</button>
+</form>
 </nav>
