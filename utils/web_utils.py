@@ -26,11 +26,6 @@ def get_json_for_fig_scatter(df,y,x):
 	fig = fig.update_xaxes(rangeslider_visible=True)
 	return json.dumps(fig, cls=plotly.utils.PlotlyJSONEncoder) 
 
-def get_metrics(model,db):
-	metrics = db.get_data('*',f'metrics_{model}')
-	# metrics.index = pd.to_datetime(metrics.index)
-	return metrics
-
 
 def get_candlesticks(df):
 	export = pd.DataFrame()
@@ -65,5 +60,18 @@ def get_heatmap(df):
 		y = units_24_trans.index
 	)
 	fig = go.Figure(data=[heatmap])
+	return json.dumps(fig, cls=plotly.utils.PlotlyJSONEncoder)
+
+def get_table(df):
+	df = df.round(4).reset_index()
+	df.columns.values[0] = 'Metric'
+	fig = go.Figure(data=[go.Table(
+    header=dict(values=list(df.columns),
+                fill_color='paleturquoise',
+                align='left'),
+    cells=dict(values=[df[i] for i in df],
+               fill_color='lavender',
+               align='left'))
+	])
 	return json.dumps(fig, cls=plotly.utils.PlotlyJSONEncoder)
 
