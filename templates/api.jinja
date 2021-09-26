@@ -1,16 +1,31 @@
-<h2>Get current Price Prediction</h2>
-<div>Call price api by /prices_api/{dataset}</div>
-<h2>Get current Metrics</h2>
+
+<body style = 'background-color:#111;color:gray;'>
+<h2>Get Current Price Prediction</h2>
+<div>Call price api by /current_prediction/{dataset}</div>
+<h2>Get Previous Price Prediction</h2>
+<div>Call price api by /previous_prediction/{dataset}</div>
+<h2>Get Current Metrics</h2>
 <div>Call metrics api by /metrics_api/{dataset}/{model}</div>
 <h3>You can find All API end Points Below</h3>
-<h1>Price API</h1>
+<h1>Current Prediction</h1>
 		<div class="card">
 		<div class="card-body">
 			<a href="/Api/datasets" class="card-link"><h4 class="card-title">Datasets</h4></a>
 		</div>
 		<div class="card-body">
 			{% for i in datasets %}
-				<a href="/prices_api/{{i}}" class="card-link">{{i}}</a>
+				<a href="/current_prediction/{{i}}" class="card-link">{{i}}</a>
+			{% endfor %}
+			</div>
+		</div>
+<h1>Previous Prediction</h1>
+		<div class="card">
+		<div class="card-body">
+			<a href="/Api/datasets" class="card-link"><h4 class="card-title">Datasets</h4></a>
+		</div>
+		<div class="card-body">
+			{% for i in datasets %}
+				<a href="/previous_prediction/{{i}}" class="card-link">{{i}}</a>
 			{% endfor %}
 			</div>
 		</div>
@@ -30,4 +45,4 @@
 			</div>
 		</div>
 {% endfor %}
-
+</body>
