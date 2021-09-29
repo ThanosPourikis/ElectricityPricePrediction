@@ -1,7 +1,7 @@
 import sqlalchemy as sq
 import pandas as pd
 from pytz import timezone
-from datetime import datetime,timedelta
+from datetime import datetime
 # import config
 localTz = timezone('CET')
 sqlite = 'sqlite:///{}.db'
@@ -16,9 +16,6 @@ class DB:
 		except:
 			pass
 		dataframe.to_sql(df_name, self.connection, if_exists='replace')
-	
-	def save_inference_to_DB():
-		pass
 
 	def save_metrics(self,metrics,model):
 		try:
