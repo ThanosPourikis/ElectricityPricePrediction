@@ -1,18 +1,19 @@
 # Thesis
-<h2>Data Visualtion Platform and Electricity Price Prediction</h2>
-<h3>Using Sk-learn(Linear Regression,K-NN),XGBOOST,LSTM</h3>
+## Data Visualtion Platform and Electricity Price Prediction
+### Using Sk-learn(Linear Regression,K-NN),XGBOOST,LSTM
+### For a live demo [click here](https://thanospourikis.pythonanywhere.com)
 
-Data Visualtion
+### Data Visualization
 ![alt text](https://github.com/ThanosPourikis/Thesis/blob/master/static/index.png)
-Corrolation
+### Corrolation
 ![alt text](https://github.com/ThanosPourikis/Thesis/blob/master/static/cor.png)
-Linear Model
+### Linear Model
 ![alt text](https://github.com/ThanosPourikis/Thesis/blob/master/static/linear.png)
-KnnR Model
+### KnnR Model
 ![alt text](https://github.com/ThanosPourikis/Thesis/blob/master/static/KnnR.png)
-Xgboost Model
+### Xgboost Model
 ![alt text](https://github.com/ThanosPourikis/Thesis/blob/master/static/XgBoost.png)
-Lstm Model
+### Lstm Model
 ![alt text](https://github.com/ThanosPourikis/Thesis/blob/master/static/lstm.png)
-Hybrid Model
+### Hybrid Model
 ![alt text](https://github.com/ThanosPourikis/Thesis/blob/master/static/hybrid.png)
