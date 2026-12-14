@@ -8,8 +8,8 @@ What each source publishes, when, and in which time zone and layout. Measured in
 
 | Series | Source | Published (D-1 = day before the delivery day D) | `available_at` |
 | --- | --- | --- | --- |
-| `admie.load_forecast` | ADMIE file API, `ISP1DayAheadLoadForecast` | v1 about 09:20 to 09:25 Athens, v2 about 13:20 to 13:25 Athens | `file_published` of each version |
-| `admie.res_forecast` | ADMIE file API, `ISP1DayAheadRESForecast` | v1 about 09:20 to 09:25 Athens, v2 about 13:20 to 13:30 Athens | `file_published` of each version |
+| `admie.load_forecast` | ADMIE file listing, category `ISP1DayAheadLoadForecast` | v1 about 09:20 to 09:25 Athens, v2 about 13:20 to 13:25 Athens | `file_published` of each version |
+| `admie.res_forecast` | ADMIE file listing, category `ISP1DayAheadRESForecast` | v1 about 09:20 to 09:25 Athens, v2 about 13:20 to 13:30 Athens | `file_published` of each version |
 | `henex.day_ahead_price` | HEnEx day-ahead results file | about 14:15 to 14:25 on D-1, one value per file | `PUB_TIME` of the file |
 | `openmeteo.*` | Open-Meteo Single Runs, ECMWF IFS | model run time plus the 7 hour delay | run time plus delay |
 
