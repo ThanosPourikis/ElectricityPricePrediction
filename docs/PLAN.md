@@ -78,6 +78,17 @@ scheduler (supercronic) ─► epp ingest | forecast | score | train | export
 - The maintainer's machine runs Postgres, the scheduler, backups, a static file server and `cloudflared` with Docker Compose (DEC-019). Only the static site is reachable from the internet, through the Cloudflare Tunnel. A failed or missed job raises an alert.
 - **Not used:** gRPC, a Go API, a reverse proxy of our own, MLflow, Feast, Redis, Garage, Evidently. Each decision record names when to reconsider.
 
+## Runtime budget (measured 2026-12-14)
+
+The jobs share the maintainer's home server with other services, so they must stay small and never starve it.
+
+- **Host:** x86_64 laptop, Intel i7-8550U (4 cores, 8 threads), 14 GiB RAM, Ubuntu 26.04, Docker. About 7 GiB of RAM is in use by other services (about 8 GiB available), and the 2 GiB swap is half used. The root ZFS pool is 81% full (43 GB free); a second pool has about 630 GB free.
+- **Postgres:** about 70 MB idle (measured on the pinned image), capped at 512 MB. The full history is an estimated 0.6 to 0.7 GB on disk.
+- **Jobs:** one at a time (the scheduler never overlaps them), each capped at 3 GB of RAM and 4 CPU threads, at low CPU priority so the other services keep theirs. Ingest, forecast, score and export take a few hundred MB and exit.
+- **Training:** the weekly retrain runs at night inside the same 3 GB and 4-thread cap. A model that cannot train in that budget within about an hour is not promoted, whatever its accuracy (Phase 4 records each model's training time and peak memory next to its scores).
+- **Disk:** data, the source file cache, model artifacts and backups go on the pool with free space, not the root pool.
+- **Network:** the stack publishes no port on the host; the site goes out only through the Cloudflare Tunnel (Phase 7).
+
 ## Forecasting problem (being confirmed in Phase 2)
 
 - **Target:** the Greek day-ahead market clearing price, as published by HEnEx.
@@ -214,11 +225,11 @@ Each phase follows the workflow above, and each has a "done" check that an agent
   - XGBoost and LightGBM with quantile objectives.
   - LSTM in PyTorch (`deep` dependency group), trained on windows that match inference, scalers fitted on training data only.
   - One time-series foundation model, chosen at phase start for covariate support (Chronos-2 is the first candidate). Test windows inside its pretraining period are excluded from its scores.
-- Run tracking in Postgres (DEC-015): each backtest and training run is a row with git SHA, `uv.lock` hash, data window, dataset hash, config, seed and metrics. Model artifacts are files on a volume, referenced by checksum.
+- Run tracking in Postgres (DEC-015): each backtest and training run is a row with git SHA, `uv.lock` hash, data window, dataset hash, config, seed and metrics, training time and peak memory. Model artifacts are files on a volume, referenced by checksum.
 - `epp report` writes the leaderboard (post-MTU MAE, rMAE, pinball loss, coverage) with Diebold-Mariano tests as Markdown.
 - `epp promote` sets the `production` alias on a model version only if it beats the incumbent with a significant DM test. The alias is a row guarded by a unique index.
 - `make backtest-all` target.
-- **Done when:** `make backtest-all` produces the leaderboard report with DM tests, and it states which models beat LEAR and the EPF naive (and says so honestly if none do).
+- **Done when:** `make backtest-all` produces the leaderboard report with DM tests and each model's training time and peak memory, and it states which models beat LEAR and the EPF naive within the runtime budget (and says so honestly if none do).
 
 ### Phase 5: Daily jobs and the scheduler
 - `epp forecast --issue-date`: loads the `production` model, builds features as of the issue time, and writes one `forecasts` row per quarter-hour with `p10/p50/p90`, `model_version`, `issued_at` and a `fallback` flag. A rerun for the same issue date and model replaces its rows in one transaction (forecasts are derived output, not raw data). If an input is missing or the model cannot load, it writes the EPF naive forecast with `fallback` set and logs an error.
