@@ -43,6 +43,9 @@ API: `https://www.admie.gr/getOperationMarketFilewRange`, parameters `dateStart`
 - Days with no file at all: 17 for load and 51 for RES (for example 2022-01-20, 2022-03-18 to
   2022-03-22, 2024-09-28 to 2024-09-30). The ingest raises an error for a missing day only within 7 days after it was due; an older gap
   is logged as a warning, so a backfill over it still runs.
+- Mislabelled file: `20210721_ISP1DayAheadLoadForecast_02.xlsx` (listed for 2021-07-21) holds the
+  data of 2021-07-18. The parser refuses it, and the ingest skips it with a warning because the
+  day is an old one (see the bad file rule in AGENTS.md).
 - Same-minute uploads: `file_published` has minute resolution and is part of the stored key,
   so uploads published in the same minute would collide (for example 2022-06-04 load, `_19` and
   `_20`, both 03.06.2022 23:35, with 43 cells differing). The listing keeps only the highest `_NN`
@@ -54,7 +57,8 @@ API: `https://www.admie.gr/getOperationMarketFilewRange`, parameters `dateStart`
 - The listing answers HTTP 200 with an HTML page instead of JSON now and then. The fetcher retries
   (5 attempts, 3 s apart) and then fails with an error that says so.
 - The site's firewall served a "Web Page Blocked" 403 page after about 170 downloads in quick
-  succession, then refused connections for some time. Downloads are paced at 0.5 s.
+  succession, then refused connections for some time. ADMIE documents no limit, so the client
+  allows 1 request a second and 1,200 an hour, listing calls included (`ingest/ratelimit.py`).
 
 ### File layouts
 
@@ -85,6 +89,16 @@ within the day, the same way as on the neighbouring days, so the positions are n
 
 Not settled: which of the two autumn occurrences the single value describes. A comparison with the
 HEnEx hourly load was inconclusive. Storing it for both occurrences is an assumption.
+
+## Open-Meteo
+
+Free (non-commercial) limits, from https://open-meteo.com/en/pricing (read 2026-12-14): 600 calls a
+minute, 5,000 an hour, 10,000 a day and 300,000 a month. A request counts as one call, and as more
+only for over 10 variables or over 14 days (fractional counts). The page does not say how several
+locations count. One request of ours asks for 6 locations, 4 variables and 72 hours, and counts
+as 6 calls in the client's budgets, about 80% of the limits (480, 4,000 and 8,000). A backfill on
+2026-12-14 answered HTTP 429 ("Hourly API request limit exceeded", `X-RateLimit-Limit: 5000`,
+`X-RateLimit-Window: 3600`, `Retry-After: 699`).
 
 ## HEnEx
 

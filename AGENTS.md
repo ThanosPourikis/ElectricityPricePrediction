@@ -7,7 +7,7 @@ Electricity Price Prediction: forecasting the Greek day-ahead electricity price.
 ```
 ml-python/   uv project, package epp in src/epp/, tests in tests/, scripts/record_fixtures.py
   src/epp/   config, logging, cli, timegrid, errors; ingest/ (henex, admie, openmeteo, web,
-             availability, checks, pipeline); store/ (db, observations)
+             ratelimit, availability, checks, pipeline); store/ (db, observations)
 db/          migrations/ (dbmate, plain SQL; the only place tables are created)
 deploy/      docker-compose.yml (dev Postgres and the migrate job), .env.example
 docs/        PLAN.md (plan), decisions.md (decision log), archive/ (notes from the thesis)
@@ -38,7 +38,7 @@ Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-p
 ## Where to change what
 
 - **Add a series:** add a row to `series` in a new migration (never edit an applied one). For an ADMIE series also add its file category to `CATEGORIES` in `ingest/admie.py` and a rule in `ingest/availability.py`; for weather change `CITIES` or `VARIABLES` in `ingest/openmeteo.py` (a test checks they match the migration).
-- **Add a data source:** a fetcher and a parser in `ingest/<source>.py` (parser separate from the fetcher, input is the raw file or response; HTTP goes through `ingest/web.py`), an availability rule in `ingest/availability.py`, checks in `ingest/checks.py`, a flow in `ingest/pipeline.py`, a `--source` choice in `cli.py`, recorded fixtures with attribution in `tests/fixtures/README.md`.
+- **Add a data source:** a fetcher and a parser in `ingest/<source>.py` (parser separate from the fetcher, input is the raw file or response; HTTP goes through `ingest/web.py`), the host's request budget in `HOST_RATES` in `ingest/ratelimit.py`, an availability rule in `ingest/availability.py`, checks in `ingest/checks.py`, a flow in `ingest/pipeline.py`, a `--source` choice in `cli.py`, recorded fixtures with attribution in `tests/fixtures/README.md`.
 - **Change an availability rule:** only `ingest/availability.py`. Rows already stored keep their old `available_at`, and re-ingesting identical data inserts nothing, so record in `docs/decisions.md` how stored rows are handled.
 - **Add a migration:** a new file in `db/migrations/` with `-- migrate:up` and `-- migrate:down` (dbmate), named `YYYYMMDDHHMMSS_name.sql`. Python never creates or alters tables. Test it with `make test-integration` (it runs the real migrations, and down then up).
 - **Bump the Postgres or dbmate image:** only `deploy/docker-compose.yml`; the integration tests read the image references from it.
@@ -55,7 +55,10 @@ Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-p
 - ADMIE gives one value per position on DST days (new layout: always 96 positions). The nonexistent spring hour is dropped and the value of the repeated autumn hour is stored for both occurrences.
 - A day with no file is a warning until it is overdue (the day's publication lead plus 24 hours), then an error (`MissingDataError`) for 7 days; an older gap is a source gap and only a warning. `epp ingest --source all` runs every source and exits non-zero naming the failed ones.
 - ADMIE `file_published` has minute resolution and is in the stored key, so only the highest `_NN` upload per day and minute is kept.
-- ADMIE answers HTTP 200 with an HTML page instead of JSON when it is busy, so the listing is retried. Its firewall blocks an IP after bursts of downloads (HTTP 403, then refused connections), so downloads are paced.
+- ADMIE answers HTTP 200 with an HTML page instead of JSON when it is busy, so the listing is retried. Its firewall blocks an IP after bursts of downloads (HTTP 403, then refused connections; about 170 in quick succession did it). It documents no limit, so `HOST_RATES` allows 1 request a second and 1,200 an hour, listing calls included. Never add a pause of your own or bypass `get`.
+- Request budgets are per host in `ingest/ratelimit.py` (`pyrate-limiter`, counts in `EPP_DATA_DIR/rate_limits.sqlite`), so the hourly and daily budgets hold across separate `epp ingest` runs. Short waits block. A budget used up for more than 2 minutes, or an HTTP 429 with a longer `Retry-After`, raises `RateBudgetExhaustedError` naming the budget and when it is free; the run stops after the files it wrote and a rerun continues (ingest is idempotent). Deleting the SQLite file forgets the counts.
+- Open-Meteo counts weighted calls: 600 a minute, 5,000 an hour, 10,000 a day (https://open-meteo.com/en/pricing). A request for 6 cities counts as 6 calls (`CALLS_PER_REQUEST`), so a run costs 6 calls and our budget (480, 4,000 and 8,000, about 80%) allows about 660 runs an hour. The page does not document the location weighting; a backfill on 2026-12-14 hit the hourly limit, so one call per location is assumed.
+- A source file that does not fit its listing or fails the ingest checks (ADMIE published `20210721_ISP1DayAheadLoadForecast_02.xlsx` with the data of 2021-07-18) is skipped, logged with its name and counted. If its day is overdue by more than 7 days (`GAP_ERROR_WINDOW`) it is a warning, otherwise the run fails at the end, after the other files are written.
 - The HEnEx yearly archives are 15 to 30 MB. They are cached under `EPP_DATA_DIR` (gitignored `data/`) and downloaded once. The current year has no archive and is read from the daily page.
 - Never UPDATE or DELETE `observation` rows. A revision is a new row with a later `available_at`.
 - Weather must be as issued. Never use the Historical Forecast or Previous Runs API, or observed or reanalysis data, as forecast inputs.

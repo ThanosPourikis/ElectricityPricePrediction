@@ -148,7 +148,9 @@ Directories appear in the phase that first needs them, not earlier. The old code
   - One setup in `epp/logging.py` (stdlib `logging`), configured once at the entry points.
   - Human-readable console output, plus rotating JSON log files under `logs/` (size-based rotation, path and level from settings). In containers: JSON to stdout, and the file on a mounted volume.
   - `logs/` is gitignored. Secret settings are `SecretStr`, and a test checks they are redacted.
-- **External calls:** explicit timeouts, retries with exponential backoff on transient errors, rate limits respected, and every failure logged with the request context (never a secret).
+- **External calls:** explicit timeouts, retries with exponential backoff on transient errors, and every failure logged with the request context (never a secret).
+  - Request budgets per host (`ingest/ratelimit.py`, about 80% of a documented limit, a cautious guess where none is documented) are enforced on the client with `pyrate-limiter` and persisted in SQLite under `EPP_DATA_DIR`, so they hold across runs. Short waits block; a budget used up for more than 2 minutes, or an HTTP 429 with a longer `Retry-After`, stops the run cleanly (files already written stay, a rerun continues).
+  - A source file that is mislabelled or fails the checks is skipped and counted. It fails the run only if its day is within `GAP_ERROR_WINDOW`, like a missing day.
 - **Testing:** unit tests use only fixtures. `integration` tests use a disposable Postgres. `live` tests call real APIs and run only manually or nightly.
 - **Security:**
   - Secrets only from the environment or `.env` (gitignored). Commit only `.env.example`.

@@ -11,6 +11,7 @@ from epp.config import Settings, get_settings
 from epp.errors import EppError
 from epp.ingest.openmeteo import OpenMeteoClient
 from epp.ingest.pipeline import ingest_admie, ingest_henex, ingest_openmeteo
+from epp.ingest.ratelimit import HostLimits
 from epp.ingest.web import make_session
 from epp.logging import configure_logging
 from epp.store.db import connect
@@ -18,6 +19,8 @@ from epp.store.db import connect
 logger = logging.getLogger(__name__)
 
 SOURCES = ("henex", "admie", "openmeteo", "all")
+# The request counts of the rate limits, in ``EPP_DATA_DIR``.
+RATE_LIMITS_FILE = "rate_limits.sqlite"
 
 
 def _iso_date(text: str) -> date:
@@ -44,7 +47,8 @@ def _build_parser() -> argparse.ArgumentParser:
 def _run_ingest(settings: Settings, source: str, start: date, end: date) -> list[str]:
     """Run the wanted sources one after the other. Returns the sources that failed."""
     failed: list[str] = []
-    with connect(settings) as conn, make_session() as session:
+    limits = settings.data_dir / RATE_LIMITS_FILE
+    with connect(settings) as conn, make_session(HostLimits(limits)) as session:
         jobs: dict[str, Callable[[], object]] = {
             "henex": lambda: ingest_henex(conn, session, start, end, settings.data_dir),
             "admie": lambda: ingest_admie(conn, session, start, end),
