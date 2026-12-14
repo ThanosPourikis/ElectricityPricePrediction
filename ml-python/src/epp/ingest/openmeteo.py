@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import Final
+from typing import Any, Final
 
 import httpx
 
@@ -116,19 +116,29 @@ def parse_run(document: str | bytes, run: datetime) -> dict[str, list[Point]]:
         raise OpenMeteoError(msg)
     result: dict[str, list[Point]] = {}
     for city, location in zip(CITIES, body, strict=True):
-        hourly = location["hourly"]
-        times = [datetime.fromisoformat(t).replace(tzinfo=UTC) for t in hourly["time"]]
-        for variable in VARIABLES:
-            values = hourly[variable]
-            shift = timedelta(hours=1) if variable in PRECEDING_HOUR_MEANS else timedelta()
-            if len(values) != len(times):
-                msg = f"run {run.isoformat()}: {city.name} {variable} has the wrong length"
-                raise OpenMeteoError(msg)
-            result[series_id(city.name, variable)] = [
-                Point(ts - shift, float(v), 60)
-                for ts, v in zip(times, values, strict=True)
-                if v is not None
-            ]
+        try:
+            result.update(_parse_location(city, location, run))
+        except KeyError, TypeError, ValueError:
+            msg = f"run {run.isoformat()}: {city.name} has a missing or malformed field"
+            raise OpenMeteoError(msg) from None
+    return result
+
+
+def _parse_location(city: City, location: Any, run: datetime) -> dict[str, list[Point]]:
+    hourly = location["hourly"]
+    times = [datetime.fromisoformat(t).replace(tzinfo=UTC) for t in hourly["time"]]
+    result: dict[str, list[Point]] = {}
+    for variable in VARIABLES:
+        values = hourly[variable]
+        shift = timedelta(hours=1) if variable in PRECEDING_HOUR_MEANS else timedelta()
+        if len(values) != len(times):
+            msg = f"run {run.isoformat()}: {city.name} {variable} has the wrong length"
+            raise OpenMeteoError(msg)
+        result[series_id(city.name, variable)] = [
+            Point(ts - shift, float(v), 60)
+            for ts, v in zip(times, values, strict=True)
+            if v is not None
+        ]
     return result
 
 

@@ -5,7 +5,7 @@ Run from the repository root:
     uv --directory ml-python run python scripts/record_fixtures.py openmeteo \
         --run 2025-10-25T00:00 --run 2025-10-25T12:00
     uv --directory ml-python run python scripts/record_fixtures.py entsoe \
-        --start 2025-10-25 --end 2025-10-27
+        --start 2025-10-25 --end 2025-10-28
 
 The responses are saved byte for byte under tests/fixtures/<source>/.
 """
@@ -13,7 +13,7 @@ The responses are saved byte for byte under tests/fixtures/<source>/.
 import argparse
 import logging
 from collections.abc import Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from epp.config import get_settings
@@ -28,7 +28,18 @@ FIXTURES = Path(__file__).resolve().parent.parent / "tests" / "fixtures"
 
 
 def _run_time(text: str) -> datetime:
-    return datetime.fromisoformat(text).replace(tzinfo=UTC)
+    """Parse a run time. A value without an offset means UTC; any other offset is refused."""
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        msg = f"{text!r} is not an ISO date and time"
+        raise argparse.ArgumentTypeError(msg) from None
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=UTC)
+    if moment.utcoffset() != timedelta(0):
+        msg = f"{text!r} has an offset other than UTC; give the run time in UTC"
+        raise argparse.ArgumentTypeError(msg)
+    return moment.astimezone(UTC)
 
 
 def _record_openmeteo(runs: Sequence[datetime]) -> None:

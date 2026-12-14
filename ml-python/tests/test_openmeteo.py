@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 
 import httpx
 import pytest
@@ -47,6 +48,35 @@ def test_wrong_shape_is_rejected() -> None:
         parse_run(json.dumps({"hourly": {}}), RUN)
     with pytest.raises(OpenMeteoError, match="not valid JSON"):
         parse_run("nope", RUN)
+
+
+def _mutated_run(edit: Any) -> str:
+    body = json.loads(FIXTURE.read_text())
+    edit(body[2])  # the third city
+    return json.dumps(body)
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda loc: loc.pop("hourly"),
+        lambda loc: loc["hourly"].pop("cloud_cover"),
+        lambda loc: loc["hourly"].pop("time"),
+        lambda loc: loc["hourly"].update(temperature_2m=None),
+        lambda loc: loc["hourly"].update(time=[None]),
+        lambda loc: loc["hourly"].update(time=["nonsense"]),
+    ],
+)
+def test_malformed_location_names_the_run_and_city(edit: Any) -> None:
+    with pytest.raises(OpenMeteoError, match=r"run 2025-10-25T00:00:00\+00:00: patra"):
+        parse_run(_mutated_run(edit), RUN)
+
+
+def test_location_that_is_not_an_object_is_rejected() -> None:
+    body = json.loads(FIXTURE.read_text())
+    body[0] = 5
+    with pytest.raises(OpenMeteoError, match="athens"):
+        parse_run(json.dumps(body), RUN)
 
 
 def test_series_ids_match_the_migration() -> None:

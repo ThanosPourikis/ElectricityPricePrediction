@@ -1,5 +1,7 @@
 """Integration tests against a disposable Postgres migrated by the pinned dbmate image."""
 
+import re
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -11,6 +13,7 @@ from helpers import OPENMETEO, SYNTHETIC
 from pydantic import SecretStr
 
 from epp.ingest import pipeline
+from epp.ingest.checks import DataCheckError
 from epp.ingest.entsoe import (
     LOAD_SERIES,
     PRICE_SERIES,
@@ -46,20 +49,26 @@ ENTSOE_FILES = {
 ENTSOE_COUNTS = {PRICE_SERIES: 92, LOAD_SERIES: 23, SOLAR_SERIES: 46, WIND_ONSHORE_SERIES: 23}
 
 
+def _entsoe_client_response(
+    request: httpx.Request, price_edit: tuple[str, str] | None = None
+) -> httpx.Response:
+    params = request.url.params
+    if params["documentType"] == "A44":
+        name = ENTSOE_FILES[PRICE_SERIES]
+    elif params["documentType"] == "A65":
+        name = ENTSOE_FILES[LOAD_SERIES]
+    else:
+        name = ENTSOE_FILES[SOLAR_SERIES if params["psrType"] == "B16" else WIND_ONSHORE_SERIES]
+    text = (SYNTHETIC / name).read_text()
+    if price_edit is not None and name == ENTSOE_FILES[PRICE_SERIES]:
+        assert price_edit[0] in text
+        text = text.replace(*price_edit)
+    return httpx.Response(200, content=text)
+
+
 def _entsoe_client(price_edit: tuple[str, str] | None = None) -> EntsoeClient:
     def handler(request: httpx.Request) -> httpx.Response:
-        params = request.url.params
-        if params["documentType"] == "A44":
-            name = ENTSOE_FILES[PRICE_SERIES]
-        elif params["documentType"] == "A65":
-            name = ENTSOE_FILES[LOAD_SERIES]
-        else:
-            name = ENTSOE_FILES[SOLAR_SERIES if params["psrType"] == "B16" else WIND_ONSHORE_SERIES]
-        text = (SYNTHETIC / name).read_text()
-        if price_edit is not None and name == ENTSOE_FILES[PRICE_SERIES]:
-            assert price_edit[0] in text
-            text = text.replace(*price_edit)
-        return httpx.Response(200, content=text)
+        return _entsoe_client_response(request, price_edit)
 
     return EntsoeClient(
         SecretStr("token"), transport=httpx.MockTransport(handler), sleep=lambda _s: None
@@ -73,6 +82,10 @@ def _weather_client() -> OpenMeteoClient:
         return httpx.Response(200, content=path.read_bytes())
 
     return OpenMeteoClient(transport=httpx.MockTransport(handler), sleep=lambda _s: None)
+
+
+def _at(moment: datetime) -> Callable[[], datetime]:
+    return lambda: moment
 
 
 def _count(conn: Conn, series: str | None = None) -> int:
@@ -101,23 +114,25 @@ def test_table_constraints(conn: Conn) -> None:
 
 def test_entsoe_flow_counts_and_rerun_is_a_noop(conn: Conn) -> None:
     client = _entsoe_client()
-    first = pipeline.ingest_entsoe(conn, client, DAY, NEXT_DAY, RETRIEVED)
+    first = pipeline.ingest_entsoe(conn, client, DAY, NEXT_DAY, _at(RETRIEVED))
     assert first == ENTSOE_COUNTS
     for series, count in ENTSOE_COUNTS.items():
         assert _count(conn, series) == count
-    second = pipeline.ingest_entsoe(conn, client, DAY, NEXT_DAY, RETRIEVED + timedelta(hours=1))
+    second = pipeline.ingest_entsoe(
+        conn, client, DAY, NEXT_DAY, _at(RETRIEVED + timedelta(hours=1))
+    )
     assert set(second.values()) == {0}
     assert _count(conn) == sum(ENTSOE_COUNTS.values())
 
 
 def test_revision_creates_a_second_vintage(conn: Conn) -> None:
-    pipeline.ingest_entsoe(conn, _entsoe_client(), DAY, NEXT_DAY, RETRIEVED)
+    pipeline.ingest_entsoe(conn, _entsoe_client(), DAY, NEXT_DAY, _at(RETRIEVED))
     # Position 5 of the price day starts at 2026-03-29T00:00Z.
     revised_client = _entsoe_client(
         ("<price.amount>56.2</price.amount>", "<price.amount>60.0</price.amount>")
     )
     revised_at = datetime(2026, 3, 28, 18, 0, tzinfo=UTC)
-    inserted = pipeline.ingest_entsoe(conn, revised_client, DAY, NEXT_DAY, revised_at)
+    inserted = pipeline.ingest_entsoe(conn, revised_client, DAY, NEXT_DAY, _at(revised_at))
     assert inserted[PRICE_SERIES] == 1
     assert sum(inserted.values()) == 1
     assert _count(conn, PRICE_SERIES) == 93
@@ -150,18 +165,38 @@ def test_write_revisable_summary_counts(conn: Conn) -> None:
     assert (third.new, third.revised, third.unchanged) == (0, 0, 3)
 
 
+def test_conflicting_revision_is_skipped_and_warned(
+    conn: Conn, caplog: pytest.LogCaptureFixture
+) -> None:
+    ts = datetime(2026, 3, 29, 0, tzinfo=UTC)
+    write_revisable(conn, LOAD_SERIES, [Point(ts, 10.0, 60)], RETRIEVED)
+    # Retrieved before the rule time, so the revision would get the existing row's available_at.
+    early = datetime(2026, 3, 1, tzinfo=UTC)
+    with caplog.at_level("WARNING"):
+        summary = write_revisable(conn, LOAD_SERIES, [Point(ts, 99.0, 60)], early)
+    assert (summary.revised, summary.skipped_by_conflict, summary.inserted) == (1, 1, 0)
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert "not stored" in warnings[0].getMessage()
+    assert "later ingest" in warnings[0].getMessage()
+
+
 def test_weather_flow_counts_and_rerun_is_a_noop(
     conn: Conn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(pipeline, "run_times", lambda _s, _e: RUNS)
     client = _weather_client()
     now = datetime(2026, 12, 14, tzinfo=UTC)
-    first = pipeline.ingest_openmeteo(conn, client, date(2025, 10, 25), date(2025, 10, 27), now)
+    first = pipeline.ingest_openmeteo(
+        conn, client, date(2025, 10, 25), date(2025, 10, 27), _at(now)
+    )
     assert set(first) == set(SERIES_IDS)
     assert first[TEMPERATURE] == 3 * 72
     assert first[SHORTWAVE] == 3 * 71
     assert _count(conn) == sum(first.values())
-    second = pipeline.ingest_openmeteo(conn, client, date(2025, 10, 25), date(2025, 10, 27), now)
+    second = pipeline.ingest_openmeteo(
+        conn, client, date(2025, 10, 25), date(2025, 10, 27), _at(now)
+    )
     assert set(second.values()) == {0}
     assert _count(conn) == sum(first.values())
 
@@ -171,7 +206,9 @@ def test_weather_as_of_returns_the_latest_run_known(
 ) -> None:
     monkeypatch.setattr(pipeline, "run_times", lambda _s, _e: RUNS)
     now = datetime(2026, 12, 14, tzinfo=UTC)
-    pipeline.ingest_openmeteo(conn, _weather_client(), date(2025, 10, 25), date(2025, 10, 27), now)
+    pipeline.ingest_openmeteo(
+        conn, _weather_client(), date(2025, 10, 25), date(2025, 10, 27), _at(now)
+    )
     ts = datetime(2025, 10, 26, 0, tzinfo=UTC)  # in all three runs
     window = (ts, ts + timedelta(hours=1))
     delay = timedelta(hours=7)
@@ -224,8 +261,31 @@ def test_failed_check_leaves_the_table_empty(conn: Conn) -> None:
         ("<price.amount>56.2</price.amount>", "<price.amount>99999.0</price.amount>")
     )
     with pytest.raises(Exception, match="outside the limits"):
-        pipeline.ingest_entsoe(conn, client, DAY, NEXT_DAY, RETRIEVED)
+        pipeline.ingest_entsoe(conn, client, DAY, NEXT_DAY, _at(RETRIEVED))
     assert _count(conn) == 0
+
+
+def test_chunks_written_before_a_failed_check_stay_in_the_table(conn: Conn) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        if params["documentType"] == "A69" and params["psrType"] == "B19":
+            # Wind ends an hour early and loses its last point: a gap at the end of the day.
+            text = (SYNTHETIC / ENTSOE_FILES[WIND_ONSHORE_SERIES]).read_text()
+            text = text.replace("2026-03-29T22:00Z", "2026-03-29T21:00Z")
+            text = re.sub(r"<Point>\s*<position>23</position>.*?</Point>", "", text, flags=re.S)
+            return httpx.Response(200, content=text)
+        return _entsoe_client_response(request)
+
+    client = EntsoeClient(
+        SecretStr("token"), transport=httpx.MockTransport(handler), sleep=lambda _s: None
+    )
+    with pytest.raises(DataCheckError, match="gap"):
+        pipeline.ingest_entsoe(conn, client, DAY, NEXT_DAY, _at(RETRIEVED))
+    # Price, load and solar were written and committed before wind failed.
+    assert _count(conn, PRICE_SERIES) == ENTSOE_COUNTS[PRICE_SERIES]
+    assert _count(conn, LOAD_SERIES) == ENTSOE_COUNTS[LOAD_SERIES]
+    assert _count(conn, SOLAR_SERIES) == ENTSOE_COUNTS[SOLAR_SERIES]
+    assert _count(conn, WIND_ONSHORE_SERIES) == 0
 
 
 def test_down_then_up(database: Database) -> None:

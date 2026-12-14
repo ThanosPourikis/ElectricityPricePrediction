@@ -206,6 +206,14 @@ def write_revisable(
             "skipped_by_conflict": summary.skipped_by_conflict,
         },
     )
+    if summary.skipped_by_conflict:
+        logger.warning(
+            "%s: %d revisions seen before the rule time were not stored and will be stored "
+            "by a later ingest",
+            series_id,
+            summary.skipped_by_conflict,
+            extra={"series": series_id, "skipped_by_conflict": summary.skipped_by_conflict},
+        )
     return summary
 
 

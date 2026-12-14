@@ -30,8 +30,8 @@ def test_last_seven_days(database: Database) -> None:
         weather = OpenMeteoClient()
         entsoe = EntsoeClient(SecretStr(TOKEN or ""))
         try:
-            pipeline.ingest_openmeteo(conn, weather, start, end, now)
-            pipeline.ingest_entsoe(conn, entsoe, start, end, now)
+            pipeline.ingest_openmeteo(conn, weather, start, end)
+            pipeline.ingest_entsoe(conn, entsoe, start, end)
         finally:
             weather.close()
             entsoe.close()

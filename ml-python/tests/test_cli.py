@@ -6,6 +6,8 @@ import pytest
 from epp.cli import main
 
 TOKEN = "supersecret-test-token"  # noqa: S105
+SECRET = "pa%zzw0rd"  # noqa: S105
+BAD_URL = f"postgresql://epp:{SECRET}@127.0.0.1:1/epp"
 
 
 def _records(root: Path) -> list[dict[str, object]]:
@@ -83,14 +85,10 @@ def test_ingest_runs_the_requested_sources(monkeypatch: pytest.MonkeyPatch) -> N
 
     calls: list[tuple[str, object, object]] = []
 
-    def fake_entsoe(
-        _conn: object, _client: object, start: object, end: object, _now: object
-    ) -> None:
+    def fake_entsoe(_conn: object, _client: object, start: object, end: object) -> None:
         calls.append(("entsoe", start, end))
 
-    def fake_weather(
-        _conn: object, _client: object, start: object, end: object, _now: object
-    ) -> None:
+    def fake_weather(_conn: object, _client: object, start: object, end: object) -> None:
         calls.append(("openmeteo", start, end))
 
     monkeypatch.setattr(cli, "connect", lambda _settings: nullcontext())
@@ -102,3 +100,20 @@ def test_ingest_runs_the_requested_sources(monkeypatch: pytest.MonkeyPatch) -> N
     assert [c[0] for c in calls] == ["openmeteo", "entsoe"]
     assert str(calls[0][1]) == "2025-10-25"
     assert str(calls[0][2]) == "2025-10-27"
+
+
+def test_ingest_with_a_malformed_database_url_does_not_leak_it(
+    monkeypatch: pytest.MonkeyPatch,
+    isolated_env: Path,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("EPP_DATABASE_URL", BAD_URL)
+    argv = ["ingest", "--source", "openmeteo", "--start", "2025-10-25", "--end", "2025-10-27"]
+    assert main(argv) == 1
+    log_text = (isolated_env / "logs" / "epp.log").read_text(encoding="utf-8")
+    assert "could not connect to the database" in log_text
+    captured = capsys.readouterr()
+    for text in (log_text, captured.out, captured.err, caplog.text):
+        assert SECRET not in text
+        assert BAD_URL not in text

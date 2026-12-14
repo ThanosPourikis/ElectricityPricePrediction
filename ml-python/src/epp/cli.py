@@ -4,7 +4,7 @@ import argparse
 import logging
 import platform
 from collections.abc import Sequence
-from datetime import UTC, date, datetime
+from datetime import date
 
 from epp import __version__
 from epp.config import Settings, get_settings
@@ -45,18 +45,17 @@ def _run_ingest(settings: Settings, source: str, start: date, end: date) -> None
     token = settings.entsoe_api_token
     if source in ("entsoe", "all") and token is None:
         raise MissingSettingError("EPP_ENTSOE_API_TOKEN")
-    now = datetime.now(UTC)
     with connect(settings) as conn:
         if source in ("openmeteo", "all"):
             weather = OpenMeteoClient()
             try:
-                ingest_openmeteo(conn, weather, start, end, now)
+                ingest_openmeteo(conn, weather, start, end)
             finally:
                 weather.close()
         if source in ("entsoe", "all") and token is not None:
             entsoe = EntsoeClient(token)
             try:
-                ingest_entsoe(conn, entsoe, start, end, now)
+                ingest_entsoe(conn, entsoe, start, end)
             finally:
                 entsoe.close()
 

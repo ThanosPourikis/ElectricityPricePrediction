@@ -10,6 +10,10 @@ from typing import Any
 import psycopg
 import pytest
 from helpers import REPO_ROOT
+from pydantic import SecretStr
+
+from epp.config import Settings
+from epp.store.db import connect
 
 
 @pytest.fixture(autouse=True)
@@ -100,8 +104,8 @@ def database() -> Iterator[Database]:
 
 @pytest.fixture
 def conn(database: Database) -> Iterator[psycopg.Connection[tuple[Any, ...]]]:
-    """A connection to the migrated database with the observation table emptied."""
-    with psycopg.connect(database.url) as connection:
+    """The production connection (autocommit) to the migrated database, observations emptied."""
+    settings = Settings(database_url=SecretStr(database.url))
+    with connect(settings) as connection:
         connection.execute("TRUNCATE observation")
-        connection.commit()
         yield connection

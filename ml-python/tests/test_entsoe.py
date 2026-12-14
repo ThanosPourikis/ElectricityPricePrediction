@@ -1,6 +1,7 @@
 import itertools
 import json
 import logging
+import re
 from datetime import UTC, date, datetime, timedelta
 
 import httpx
@@ -73,9 +74,31 @@ def test_no_data_acknowledgement() -> None:
     assert excinfo.value.query == "my query"
 
 
+def test_no_data_text_is_matched_case_insensitively() -> None:
+    xml = (SYNTHETIC / "no_data_acknowledgement.xml").read_text()
+    with pytest.raises(NoDataError):
+        parse_document(xml.replace("No matching data found", "NO MATCHING DATA FOUND"), "q")
+
+
 def test_other_acknowledgement_is_an_error() -> None:
-    xml = (SYNTHETIC / "no_data_acknowledgement.xml").read_text().replace("999", "400")
-    with pytest.raises(EntsoeError, match="code 400"):
+    document = (SYNTHETIC / "too_large_request_acknowledgement.xml").read_bytes()
+    with pytest.raises(EntsoeError, match="code 999: The requested amount of data") as excinfo:
+        parse_document(document, "q")
+    assert not isinstance(excinfo.value, NoDataError)
+
+
+def test_no_data_code_alone_is_not_enough() -> None:
+    # Code 999 with another reason text is not "no data".
+    xml = (SYNTHETIC / "no_data_acknowledgement.xml").read_text()
+    xml = xml.replace("No matching data found", "Something else went wrong")
+    with pytest.raises(EntsoeError, match="Something else") as excinfo:
+        parse_document(xml, "q")
+    assert not isinstance(excinfo.value, NoDataError)
+
+
+def test_repeated_position_is_an_error() -> None:
+    xml = _doc().replace("<position>2</position>", "<position>1</position>")
+    with pytest.raises(ParseError, match="position 1 is repeated"):
         parse_document(xml, "q")
 
 
@@ -207,7 +230,6 @@ def _doc() -> str:
             "whole number",
         ),
         ("<price.amount>80.0</price.amount>", "", "has no value"),
-        ("<position>1</position>", "<position>2</position>", "first position is missing"),
     ],
 )
 def test_more_malformed_documents(old: str, new: str, message: str) -> None:
@@ -217,6 +239,49 @@ def test_more_malformed_documents(old: str, new: str, message: str) -> None:
         parse_document(xml.replace(old, new), "q")
 
 
+def test_missing_first_position_is_an_error() -> None:
+    xml = re.sub(r"<Point>\s*<position>1</position>.*?</Point>", "", _doc(), count=1, flags=re.S)
+    with pytest.raises(ParseError, match="first position is missing"):
+        parse_document(xml, "q")
+
+
 def test_document_without_points() -> None:
     with pytest.raises(ParseError, match="holds no points"):
         parse_document("<Publication_MarketDocument/>", "q")
+
+
+def _fetch_400(name: str) -> EntsoeClient:
+    content = (SYNTHETIC / name).read_bytes()
+    return _client(httpx.MockTransport(lambda _r: httpx.Response(400, content=content)))
+
+
+def test_http_400_no_data_acknowledgement_is_no_data() -> None:
+    client = _fetch_400("no_data_acknowledgement.xml")
+    with pytest.raises(NoDataError) as excinfo:
+        client.fetch_raw(PRICE_SERIES, date(2025, 10, 1), date(2025, 10, 2))
+    assert TOKEN not in str(excinfo.value)
+
+
+def test_http_400_other_acknowledgement_is_an_error_with_its_text() -> None:
+    client = _fetch_400("too_large_request_acknowledgement.xml")
+    with pytest.raises(EntsoeError, match="exceeds the allowed limit") as excinfo:
+        client.fetch_raw(PRICE_SERIES, date(2025, 10, 1), date(2025, 10, 2))
+    assert not isinstance(excinfo.value, NoDataError)
+    assert TOKEN not in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "body", [b"not xml", b"<Other_Document/>", b"<Acknowledgement_MarketDocument/>"]
+)
+def test_http_400_without_a_usable_acknowledgement_is_an_http_error(body: bytes) -> None:
+    client = _client(httpx.MockTransport(lambda _r: httpx.Response(400, content=body)))
+    with pytest.raises(EntsoeError, match="HTTP 400"):
+        client.fetch_raw(PRICE_SERIES, date(2025, 10, 1), date(2025, 10, 2))
+
+
+def test_http_200_acknowledgements_are_returned_raw_and_fail_in_the_parser() -> None:
+    content = (SYNTHETIC / "too_large_request_acknowledgement.xml").read_bytes()
+    client = _client(httpx.MockTransport(lambda _r: httpx.Response(200, content=content)))
+    raw = client.fetch_raw(PRICE_SERIES, date(2025, 10, 1), date(2025, 10, 2))
+    with pytest.raises(EntsoeError, match="exceeds the allowed limit"):
+        parse_document(raw, "q")

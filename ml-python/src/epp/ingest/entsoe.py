@@ -25,7 +25,7 @@ BASE_URL: Final = "https://web-api.tp.entsoe.eu/api"
 GREEK_ZONE: Final = "10YGR-HTSO-----Y"
 MAX_REQUESTS_PER_SECOND: Final = 4.0
 PERIOD_FORMAT: Final = "%Y%m%d%H%M"
-NO_MATCHING_DATA_CODE: Final = "999"
+NO_DATA_TEXT: Final = "no matching data found"
 
 PRICE_SERIES: Final = "entsoe.day_ahead_price"
 LOAD_SERIES: Final = "entsoe.load_forecast_day_ahead"
@@ -129,6 +129,9 @@ def _parse_period(period: Element) -> list[Point]:
     values: dict[int, float] = {}
     for point in _children(period, "Point"):
         position = int(_text(point, "position"))
+        if position in values:
+            msg = f"point position {position} is repeated"
+            raise ParseError(msg)
         value_element = next(
             (c for c in point if _local(c.tag) in _VALUE_TAGS),
             None,
@@ -153,11 +156,26 @@ def _parse_period(period: Element) -> list[Point]:
     return points
 
 
+def _acknowledgement_error(root: Element, query: str) -> EntsoeError:
+    """Turn an ``Acknowledgement_MarketDocument`` into the error it stands for.
+
+    It means no data only when the reason text says "No matching data found". Any other
+    acknowledgement (for example a too large request) is an ``EntsoeError`` with its text.
+    """
+    reason = _child(root, "Reason")
+    code = _text(reason, "code")
+    text = _text(reason, "text")
+    if NO_DATA_TEXT in text.lower():
+        return NoDataError(query)
+    return EntsoeError(f"{query}: ENTSO-E answered code {code}: {text}")
+
+
 def parse_document(document: str | bytes, query: str) -> list[Point]:
     """Parse a raw ENTSO-E document into points, ordered by time.
 
     ``query`` names the request for error messages and must not contain the token.
-    Raises ``NoDataError`` for an acknowledgement saying there is no matching data.
+    Raises ``NoDataError`` for an acknowledgement saying there is no matching data and
+    ``EntsoeError`` for any other acknowledgement.
     """
     try:
         root = DefusedET.fromstring(document)
@@ -166,12 +184,7 @@ def parse_document(document: str | bytes, query: str) -> list[Point]:
         raise ParseError(msg) from exc
     kind = _local(root.tag)
     if kind == "Acknowledgement_MarketDocument":
-        reason = _child(root, "Reason")
-        code = _text(reason, "code")
-        if code == NO_MATCHING_DATA_CODE:
-            raise NoDataError(query)
-        msg = f"{query}: ENTSO-E answered code {code}: {_text(reason, 'text')}"
-        raise EntsoeError(msg)
+        raise _acknowledgement_error(root, query)
     points: list[Point] = []
     for series in _children(root, "TimeSeries"):
         for period in _children(series, "Period"):
@@ -194,9 +207,25 @@ def month_chunks(start: date, end: date) -> list[tuple[date, date]]:
     return chunks
 
 
+def window_bounds(start: date, end: date) -> tuple[datetime, datetime]:
+    """Return the UTC bounds ``[period_start, period_end)`` of the Brussels delivery days."""
+    return day_bounds(start, MARKET_TZ)[0], day_bounds(end - timedelta(days=1), MARKET_TZ)[1]
+
+
 def describe_query(series_id: str, start: date, end: date) -> str:
     """Name a request without the token."""
     return f"{series_id} for delivery days {start.isoformat()} to {end.isoformat()} (exclusive)"
+
+
+def _error_from_body(body: bytes, query: str) -> EntsoeError | None:
+    """Return the error an HTTP 400 body stands for, or None if it is not an acknowledgement."""
+    try:
+        root = DefusedET.fromstring(body)
+        if _local(root.tag) != "Acknowledgement_MarketDocument":
+            return None
+        return _acknowledgement_error(root, query)
+    except DefusedET.ParseError, ValueError, ParseError:
+        return None
 
 
 class EntsoeClient:
@@ -224,8 +253,7 @@ class EntsoeClient:
 
     def fetch_raw(self, series_id: str, start: date, end: date) -> bytes:
         """Fetch the raw document for the delivery days ``[start, end)`` (Brussels days)."""
-        period_start = day_bounds(start, MARKET_TZ)[0]
-        period_end = day_bounds(end - timedelta(days=1), MARKET_TZ)[1]
+        period_start, period_end = window_bounds(start, end)
         params = {
             **QUERIES[series_id],
             "periodStart": period_start.strftime(PERIOD_FORMAT),
@@ -236,6 +264,10 @@ class EntsoeClient:
         )
         if response.status_code != httpx.codes.OK:
             query = describe_query(series_id, start, end)
+            if response.status_code == httpx.codes.BAD_REQUEST:
+                error = _error_from_body(response.content, query)
+                if error is not None:
+                    raise error
             msg = f"ENTSO-E answered HTTP {response.status_code} for {query}"
             raise EntsoeError(msg)
         return response.content

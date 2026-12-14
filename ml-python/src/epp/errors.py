@@ -5,6 +5,10 @@ class EppError(Exception):
     """Base class for errors the CLI reports and turns into a non-zero exit code."""
 
 
+class DatabaseConnectionError(EppError):
+    """The database could not be reached. The message never contains the URL."""
+
+
 class MissingSettingError(EppError):
     """A setting the command needs is not set."""
 

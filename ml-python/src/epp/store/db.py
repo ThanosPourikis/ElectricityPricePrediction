@@ -5,7 +5,7 @@ from typing import Any
 import psycopg
 
 from epp.config import Settings
-from epp.errors import MissingSettingError
+from epp.errors import DatabaseConnectionError, MissingSettingError
 
 
 def connect(settings: Settings) -> psycopg.Connection[tuple[Any, ...]]:
@@ -16,4 +16,12 @@ def connect(settings: Settings) -> psycopg.Connection[tuple[Any, ...]]:
     """
     if settings.database_url is None:
         raise MissingSettingError("EPP_DATABASE_URL")
-    return psycopg.connect(settings.database_url.get_secret_value(), autocommit=True)
+    try:
+        return psycopg.connect(settings.database_url.get_secret_value(), autocommit=True)
+    except psycopg.Error:
+        # Not chained: psycopg and libpq messages can repeat parts of the URL, password included.
+        msg = (
+            "could not connect to the database in EPP_DATABASE_URL; check the URL (the password "
+            "must be URL-encoded) and that the database is running"
+        )
+        raise DatabaseConnectionError(msg) from None
