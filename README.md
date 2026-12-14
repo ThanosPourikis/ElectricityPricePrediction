@@ -6,11 +6,11 @@ The original 2021 thesis code and results are at tag [`1.0.0`](https://github.co
 
 ## Quickstart
 
-Prerequisites: [uv](https://docs.astral.sh/uv/) and [just](https://github.com/casey/just).
+Develop inside WSL (Ubuntu) or on Linux or macOS. Prerequisites: `make` and [uv](https://docs.astral.sh/uv/). Run `make` to list the recipes.
 
 ```sh
-just setup
-just verify
+make setup
+make verify
 uv --directory ml-python run epp info
 ```
 

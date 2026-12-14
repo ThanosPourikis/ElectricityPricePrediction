@@ -26,12 +26,9 @@ jobs:
           enable-cache: true
           version: "0.13.15"
           cache-dependency-glob: ml-python/uv.lock
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
-        with:
-          just-version: "1.59.0"
       - run: uv --directory ml-python sync --locked
-      - run: just lint
-      - run: just test
+      - run: make lint
+      - run: make test
 
   audit:
     runs-on: ubuntu-latest
@@ -45,10 +42,7 @@ jobs:
           enable-cache: true
           version: "0.13.15"
           cache-dependency-glob: ml-python/uv.lock
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
-        with:
-          just-version: "1.59.0"
-      - run: just audit
+      - run: make audit
 
   workflows:
     runs-on: ubuntu-latest
@@ -60,10 +54,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.15"
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
-        with:
-          just-version: "1.59.0"
-      - run: just lint-workflows
+      - run: make lint-workflows
         env:
           # Lets zizmor run its online audits (impostor commits, tag and SHA mismatches,
           # known-vulnerable actions). Read-only, per the workflow permissions.

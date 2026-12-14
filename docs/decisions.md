@@ -105,3 +105,13 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Decision: use `uv audit --locked` (a uv preview feature) on the lock file.
 - Evidence: checked on 2026-12-14 that it exits non-zero for a lock file with a known-vulnerable package.
 - Revisit when: `uv audit` changes behaviour, or leaves preview.
+
+### DEC-009: Develop in WSL, `make` as the task runner
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: tooling
+- Context: development was on Windows, where `just` was chosen because `make` is not native there. The maintainer's other projects are developed in WSL with a `Makefile`.
+- Decision: develop inside WSL (Ubuntu) with the checkout on the Linux filesystem, and replace the `justfile` with a `Makefile` of phony recipes. CI uses the `make` that ships on the Ubuntu runners, so the `setup-just` step goes.
+- Evidence: in WSL, `make` needs no extra install, and the shell, paths and line endings match CI.
+- Revisit when: development has to happen natively on Windows again.
