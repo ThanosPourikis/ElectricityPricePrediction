@@ -1,0 +1,259 @@
+"""Integration tests against a disposable Postgres migrated by the pinned dbmate image."""
+
+from collections.abc import Callable
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import psycopg
+import pytest
+import responses
+from conftest import Database
+from helpers import (
+    ADMIE,
+    OPENMETEO,
+    admie_listing,
+    henex_file,
+    henex_workbook,
+    mock_admie_day,
+)
+from requests import PreparedRequest
+from test_henex import ARCHIVE_PAGE, _zip
+
+from epp.errors import StoreError
+from epp.ingest import admie, henex, openmeteo, pipeline
+from epp.ingest.checks import DataCheckError
+from epp.ingest.openmeteo import SERIES_IDS, OpenMeteoClient, series_id
+from epp.ingest.web import make_session
+from epp.store.observations import read_as_of, write_issued
+from epp.timegrid import Point
+
+pytestmark = pytest.mark.integration
+
+Conn = psycopg.Connection[tuple[Any, ...]]
+
+PRICE = henex.SERIES_ID
+LOAD = "admie.load_forecast"
+RES = "admie.res_forecast"
+PUBLISHED_SERIES = {PRICE, LOAD, RES}
+DAY = date(2026, 3, 29)
+NEXT_DAY = date(2026, 3, 30)
+RETRIEVED = datetime(2026, 3, 28, 15, 0, tzinfo=UTC)
+RUNS = [
+    datetime(2025, 10, 25, 0, tzinfo=UTC),
+    datetime(2025, 10, 25, 12, tzinfo=UTC),
+    datetime(2025, 10, 26, 0, tzinfo=UTC),
+]
+TEMPERATURE = series_id("athens", "temperature_2m")
+SHORTWAVE = series_id("athens", "shortwave_radiation")
+# 09:25 and 13:25 Athens time (UTC+2) on the day before 2026-03-29.
+V1 = datetime(2026, 3, 28, 7, 25, tzinfo=UTC)
+V2 = datetime(2026, 3, 28, 11, 25, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def no_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(admie, "sleep", lambda _seconds: None)
+
+
+def _at(moment: datetime) -> Callable[[], datetime]:
+    return lambda: moment
+
+
+def _count(conn: Conn, series: str | None = None) -> int:
+    query = "SELECT count(*) FROM observation"
+    if series is None:
+        row = conn.execute(query).fetchone()
+    else:
+        row = conn.execute(query + " WHERE series_id = %s", (series,)).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def _mock_weather() -> None:
+    def respond(request: PreparedRequest) -> tuple[int, dict[str, str], bytes]:
+        run = request.params["run"]  # type: ignore[attr-defined]
+        path = OPENMETEO / f"ecmwf_ifs_run_{run.replace(':', '')}Z.json"
+        return 200, {}, path.read_bytes()
+
+    responses.add_callback(responses.GET, openmeteo.BASE_URL, callback=respond)
+
+
+def _mock_henex_archive(name: str, raw: bytes, year: str) -> None:
+    archive = _zip({f"Results/DAM/{name}": raw})
+    responses.get(henex.ARCHIVE_PAGE, body=ARCHIVE_PAGE.replace("2024_", f"{year}_"))
+    responses.get(f"{henex.BASE_URL}/el/c/document_library/get_file", body=archive)
+
+
+def test_migration_seeds_the_series(conn: Conn) -> None:
+    rows = conn.execute("SELECT id FROM series").fetchall()
+    assert {r[0] for r in rows} == {*PUBLISHED_SERIES, *SERIES_IDS}
+
+
+@responses.activate
+def test_admie_flow_counts_and_rerun_is_a_noop(conn: Conn) -> None:
+    mock_admie_day(responses.mock, "20260329")
+    first = pipeline.ingest_admie(conn, make_session(), DAY, NEXT_DAY, now=_at(RETRIEVED))
+    assert first == {LOAD: 2 * 92, RES: 2 * 92}
+    second = pipeline.ingest_admie(conn, make_session(), DAY, NEXT_DAY, now=_at(RETRIEVED))
+    assert set(second.values()) == {0}
+    assert _count(conn) == 4 * 92
+
+
+@responses.activate
+def test_admie_as_of_returns_the_version_known_at_the_time(conn: Conn) -> None:
+    mock_admie_day(responses.mock, "20260329")
+    pipeline.ingest_admie(conn, make_session(), DAY, NEXT_DAY, now=_at(RETRIEVED))
+    ts = datetime(2026, 3, 29, 1, 0, tzinfo=UTC)
+    window = (ts, ts + timedelta(minutes=15))
+    assert read_as_of(conn, [LOAD], *window, V1 - timedelta(seconds=1)) == []
+    first = read_as_of(conn, [LOAD], *window, V1)
+    second = read_as_of(conn, [LOAD], *window, V2)
+    assert [(o.issued_at, o.available_at, o.resolution_minutes) for o in first] == [(V1, V1, 15)]
+    assert [(o.issued_at, o.available_at) for o in second] == [(V2, V2)]
+    assert first[0].retrieved_at == RETRIEVED
+
+
+@responses.activate
+def test_files_written_before_a_failed_one_stay_in_the_table(conn: Conn) -> None:
+    mock_admie_day(responses.mock, "20260329")
+    listing = admie_listing("ISP1DayAheadLoadForecast", "20260329")
+    url = next(item["file_path"] for item in listing if item["file_path"].endswith("_01.xlsx"))
+    wrong_day = (ADMIE / "20251001_ISP1DayAheadLoadForecast_01.xlsx").read_bytes()
+    responses.replace(responses.GET, url, body=wrong_day)
+    with pytest.raises(admie.AdmieError, match="holds the day"):
+        pipeline.ingest_admie(conn, make_session(), DAY, NEXT_DAY, now=_at(RETRIEVED))
+    # The files are written in listing order (newest version first): version 2 was committed.
+    assert _count(conn, LOAD) == 92
+    assert _count(conn, RES) == 0
+
+
+@responses.activate
+def test_henex_flow_counts_and_availability(conn: Conn, tmp_path: Path) -> None:
+    _mock_henex_archive("20241027_EL-DAM_Results_EN_v01.xlsx", henex_file("20241027"), "2024")
+    day, end = date(2024, 10, 27), date(2024, 10, 28)
+    first = pipeline.ingest_henex(conn, make_session(), day, end, tmp_path, now=_at(RETRIEVED))
+    assert first == {PRICE: 25}
+    second = pipeline.ingest_henex(conn, make_session(), day, end, tmp_path, now=_at(RETRIEVED))
+    assert second == {PRICE: 0}
+    published = datetime(2024, 10, 26, 12, 21, 7, tzinfo=UTC)  # 14:21:07 CEST
+    start = datetime(2024, 10, 26, 22, tzinfo=UTC)
+    stop = start + timedelta(days=1, hours=1)
+    rows = read_as_of(conn, [PRICE], start, stop, published)
+    assert len(rows) == 25
+    assert {(r.issued_at, r.available_at) for r in rows} == {(published, published)}
+    assert read_as_of(conn, [PRICE], start, stop, published - timedelta(seconds=1)) == []
+
+
+@responses.activate
+def test_weather_flow_counts_and_rerun_is_a_noop(
+    conn: Conn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pipeline, "run_times", lambda _s, _e: RUNS)
+    _mock_weather()
+    client = OpenMeteoClient(make_session())
+    now = datetime(2026, 12, 14, tzinfo=UTC)
+    args = (date(2025, 10, 25), date(2025, 10, 27), _at(now))
+    first = pipeline.ingest_openmeteo(conn, client, *args)
+    assert set(first) == set(SERIES_IDS)
+    assert first[TEMPERATURE] == 3 * 72
+    assert first[SHORTWAVE] == 3 * 71
+    assert _count(conn) == sum(first.values())
+    second = pipeline.ingest_openmeteo(conn, client, *args)
+    assert set(second.values()) == {0}
+    assert _count(conn) == sum(first.values())
+
+
+@responses.activate
+def test_weather_as_of_returns_the_latest_run_known(
+    conn: Conn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pipeline, "run_times", lambda _s, _e: RUNS)
+    _mock_weather()
+    now = datetime(2026, 12, 14, tzinfo=UTC)
+    pipeline.ingest_openmeteo(
+        conn, OpenMeteoClient(make_session()), date(2025, 10, 25), date(2025, 10, 27), _at(now)
+    )
+    ts = datetime(2025, 10, 26, 0, tzinfo=UTC)  # in all three runs
+    window = (ts, ts + timedelta(hours=1))
+    delay = timedelta(hours=7)
+    assert read_as_of(conn, [TEMPERATURE], *window, RUNS[0] + delay - timedelta(seconds=1)) == []
+    for run, as_of in [
+        (RUNS[0], RUNS[0] + delay),
+        (RUNS[1], RUNS[1] + delay),
+        (RUNS[2], RUNS[2] + delay),
+        (RUNS[2], RUNS[2] + delay + timedelta(days=30)),
+    ]:
+        rows = read_as_of(conn, [TEMPERATURE], *window, as_of)
+        assert len(rows) == 1
+        assert rows[0].issued_at == run
+        assert rows[0].available_at == run + delay
+        assert rows[0].resolution_minutes == 60
+
+
+def test_read_as_of_orders_by_series_then_time(conn: Conn) -> None:
+    ts = datetime(2026, 3, 29, 0, tzinfo=UTC)
+    points = [Point(ts + timedelta(hours=i), float(i), 60) for i in range(4)]
+    write_issued(conn, LOAD, points, V1, RETRIEVED)
+    write_issued(conn, PRICE, points, V1, RETRIEVED)
+    as_of = datetime(2027, 1, 1, tzinfo=UTC)
+    rows = read_as_of(conn, [PRICE, LOAD], ts + timedelta(hours=1), ts + timedelta(hours=3), as_of)
+    assert [(r.series_id, r.ts_utc.hour) for r in rows] == [
+        (LOAD, 1),
+        (LOAD, 2),
+        (PRICE, 1),
+        (PRICE, 2),
+    ]
+
+
+def test_write_issued_is_idempotent(conn: Conn) -> None:
+    run = RUNS[0]
+    points = [Point(run + timedelta(hours=i), float(i), 60) for i in range(5)]
+    assert write_issued(conn, TEMPERATURE, points, run, run) == 5
+    assert write_issued(conn, TEMPERATURE, points, run, run) == 0
+
+
+def test_a_later_version_of_the_same_values_is_a_new_vintage(conn: Conn) -> None:
+    points = [Point(datetime(2026, 3, 29, tzinfo=UTC), 1.0, 60)]
+    assert write_issued(conn, LOAD, points, V1, RETRIEVED) == 1
+    assert write_issued(conn, LOAD, points, V2, RETRIEVED) == 1
+
+
+def test_naive_datetimes_are_rejected(conn: Conn) -> None:
+    naive = datetime(2026, 1, 1)  # noqa: DTZ001
+    with pytest.raises(ValueError, match="timezone-aware"):
+        read_as_of(conn, [PRICE], naive, naive, naive)
+
+
+@responses.activate
+def test_failed_check_leaves_the_table_empty(conn: Conn, tmp_path: Path) -> None:
+    raw = henex_workbook([("LOAD", hour, 99999.0) for hour in range(24)])
+    _mock_henex_archive("20250930_EL-DAM_Results_EN_v01.xlsx", raw, "2025")
+    with pytest.raises(DataCheckError, match="outside the limits"):
+        pipeline.ingest_henex(
+            conn, make_session(), date(2025, 9, 30), date(2025, 10, 1), tmp_path, now=_at(RETRIEVED)
+        )
+    assert _count(conn) == 0
+
+
+def test_down_then_up(database: Database) -> None:
+    assert database.dbmate("down") == 0
+    with psycopg.connect(database.url) as connection:
+        row = connection.execute("SELECT to_regclass('observation')").fetchone()
+        assert row is not None
+        assert row[0] is None
+    assert database.dbmate("up") == 0
+    with psycopg.connect(database.url) as connection:
+        row = connection.execute("SELECT count(*) FROM series").fetchone()
+        assert row is not None
+        assert row[0] == len(PUBLISHED_SERIES) + len(SERIES_IDS)
+
+
+def test_series_missing_from_the_table_is_a_store_error(conn: Conn) -> None:
+    points = [Point(datetime(2026, 3, 29, tzinfo=UTC), 1.0, 60)]
+    # The availability rule knows the price series, so only the foreign key can fail. The delete
+    # is rolled back with the outer transaction.
+    with conn.transaction(force_rollback=True):
+        conn.execute("DELETE FROM series WHERE id = %s", (PRICE,))
+        with pytest.raises(StoreError, match=rf"write_issued.*{PRICE}.*ForeignKey"):
+            write_issued(conn, PRICE, points, V1, RETRIEVED)

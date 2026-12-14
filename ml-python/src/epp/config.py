@@ -22,7 +22,8 @@ class Settings(BaseSettings):
     log_dir: Path = Path("logs")
     log_max_bytes: PositiveInt = 5_000_000
     log_backup_count: NonNegativeInt = 5
-    entsoe_api_token: SecretStr | None = None
+    data_dir: Path = Path("data")
+    database_url: SecretStr | None = None
 
 
 def get_settings() -> Settings:
