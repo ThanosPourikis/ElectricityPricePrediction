@@ -2,10 +2,11 @@ import json
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-import httpx
 import pytest
+import responses
 from helpers import OPENMETEO, REPO_ROOT
 
+from epp.ingest import openmeteo
 from epp.ingest.openmeteo import (
     CITIES,
     FIRST_RUN,
@@ -105,16 +106,11 @@ def test_clamp_is_logged(caplog: pytest.LogCaptureFixture) -> None:
     assert "not served" in caplog.text
 
 
+@responses.activate
 def test_request_parameters() -> None:
-    seen: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return httpx.Response(200, content=FIXTURE.read_bytes())
-
-    client = OpenMeteoClient(transport=httpx.MockTransport(handler), sleep=lambda _s: None)
-    client.fetch_raw(RUN)
-    params = dict(seen[0].url.params)
+    responses.get(openmeteo.BASE_URL, body=FIXTURE.read_bytes())
+    OpenMeteoClient().fetch_raw(RUN)
+    params = responses.calls[0].request.params  # type: ignore[attr-defined]
     assert params["models"] == "ecmwf_ifs"
     assert params["run"] == "2025-10-25T00:00"
     assert params["forecast_hours"] == "72"
@@ -124,31 +120,25 @@ def test_request_parameters() -> None:
     assert len(params["latitude"].split(",")) == len(CITIES)
 
 
+@responses.activate
 def test_not_available_run() -> None:
     body = {"error": True, "reason": "The requested model run is not available. Model: x"}
-    client = OpenMeteoClient(
-        transport=httpx.MockTransport(lambda _r: httpx.Response(400, json=body)),
-        sleep=lambda _s: None,
-    )
+    responses.get(openmeteo.BASE_URL, status=400, json=body)
     with pytest.raises(RunNotAvailableError):
-        client.fetch_raw(RUN)
+        OpenMeteoClient().fetch_raw(RUN)
 
 
+@responses.activate
 def test_other_400_is_an_error() -> None:
-    client = OpenMeteoClient(
-        transport=httpx.MockTransport(lambda _r: httpx.Response(400, json={"reason": "bad"})),
-        sleep=lambda _s: None,
-    )
+    responses.get(openmeteo.BASE_URL, status=400, json={"reason": "bad"})
     with pytest.raises(OpenMeteoError, match="HTTP 400"):
-        client.fetch_raw(RUN)
+        OpenMeteoClient().fetch_raw(RUN)
 
 
+@responses.activate
 def test_other_400_includes_the_reason() -> None:
-    client = OpenMeteoClient(
-        transport=httpx.MockTransport(
-            lambda _r: httpx.Response(400, json={"error": True, "reason": "Latitude out of range"})
-        ),
-        sleep=lambda _s: None,
+    responses.get(
+        openmeteo.BASE_URL, status=400, json={"error": True, "reason": "Latitude out of range"}
     )
     with pytest.raises(OpenMeteoError, match=r"HTTP 400.*Latitude out of range"):
-        client.fetch_raw(RUN)
+        OpenMeteoClient().fetch_raw(RUN)

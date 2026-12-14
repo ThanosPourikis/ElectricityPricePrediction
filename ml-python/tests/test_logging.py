@@ -78,12 +78,12 @@ def test_exception_info_serialised(isolated_env: Path) -> None:
 def test_secrets_are_redacted(
     monkeypatch: pytest.MonkeyPatch, isolated_env: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setenv("EPP_ENTSOE_API_TOKEN", TOKEN)
+    monkeypatch.setenv("EPP_DATABASE_URL", TOKEN)
     settings = Settings()
-    assert settings.entsoe_api_token is not None
+    assert settings.database_url is not None
     configure_logging(settings)
     logger = logging.getLogger("redaction")
-    logger.info("token is %s", settings.entsoe_api_token.get_secret_value())
+    logger.info("token is %s", settings.database_url.get_secret_value())
     logger.info("leaky extra", extra={"header": f"Bearer {TOKEN}"})
     logger.info("settings %s", settings.model_dump(mode="json"))
     log_text = (isolated_env / "logs" / "epp.log").read_text(encoding="utf-8")
@@ -97,7 +97,7 @@ def test_secrets_are_redacted(
 def test_secrets_in_exceptions_are_redacted(
     monkeypatch: pytest.MonkeyPatch, isolated_env: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setenv("EPP_ENTSOE_API_TOKEN", TOKEN)
+    monkeypatch.setenv("EPP_DATABASE_URL", TOKEN)
     configure_logging(get_settings())
     message = f"GET https://example.invalid/api?securityToken={TOKEN} failed"
     try:
@@ -116,7 +116,7 @@ def test_secrets_in_exceptions_are_redacted(
 def test_secrets_in_structured_extras_are_redacted(
     monkeypatch: pytest.MonkeyPatch, isolated_env: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setenv("EPP_ENTSOE_API_TOKEN", TOKEN)
+    monkeypatch.setenv("EPP_DATABASE_URL", TOKEN)
     configure_logging(get_settings())
     logging.getLogger("t").info("request", extra={"params": {"securityToken": TOKEN}})
     text = (isolated_env / "logs" / "epp.log").read_text(encoding="utf-8")
@@ -129,7 +129,7 @@ def test_secrets_that_json_escapes_are_redacted(
     monkeypatch: pytest.MonkeyPatch, isolated_env: Path
 ) -> None:
     token = 'tok"en\\with-escapes'  # noqa: S105
-    monkeypatch.setenv("EPP_ENTSOE_API_TOKEN", token)
+    monkeypatch.setenv("EPP_DATABASE_URL", token)
     configure_logging(get_settings())
     logging.getLogger("t").info("token %s", token, extra={"header": token})
     record = json.loads(_lines(isolated_env / "logs" / "epp.log")[-1])

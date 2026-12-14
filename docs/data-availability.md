@@ -1,0 +1,132 @@
+# Data availability
+
+What each source publishes, when, and in which time zone and layout. Measured in Phase 2 on
+2026-12-14 from the live sources. `epp.ingest.availability` is the only place that turns this into
+`available_at`.
+
+## Summary
+
+| Series | Source | Published (D-1 = day before the delivery day D) | `available_at` |
+| --- | --- | --- | --- |
+| `admie.load_forecast` | ADMIE file API, `ISP1DayAheadLoadForecast` | v1 about 09:20 to 09:25 Athens, v2 about 13:20 to 13:25 Athens | `file_published` of each version |
+| `admie.res_forecast` | ADMIE file API, `ISP1DayAheadRESForecast` | v1 about 09:20 to 09:25 Athens, v2 about 13:20 to 13:30 Athens | `file_published` of each version |
+| `henex.day_ahead_price` | HEnEx day-ahead results file | about 14:15 to 14:25 on D-1, one value per file | `PUB_TIME` of the file |
+| `openmeteo.*` | Open-Meteo Single Runs, ECMWF IFS | model run time plus the 7 hour delay | run time plus delay |
+
+## What it means for the 10:00 Athens issue time
+
+- Load and RES forecast version 1 arrive at about 09:20 to 09:25 Athens time on D-1, so they are
+  known at 10:00. Version 2 arrives at about 13:20, after the issue time, so a forecast issued at
+  10:00 must use version 1. The store keeps both versions, so the "as of" query picks the right one.
+- The price of day D is published at about 14:20 on D-1, after the issue time. It is the target,
+  never an input. The price of D-1 was published on D-2 and is known at 10:00 on D-1.
+- The 00 UTC weather run is available at 07:00 UTC, which is 10:00 Athens time in summer and
+  09:00 in winter, so it is usable at 10:00 in both seasons. This is the existing Open-Meteo rule
+  and was not changed.
+- No input needs the issue time moved. The 13:20 version 2 of the ADMIE forecasts is the only
+  late-arriving series, and it is simply not used for the 10:00 issue.
+
+## ADMIE
+
+API: `https://www.admie.gr/getOperationMarketFilewRange`, parameters `dateStart`, `dateEnd`
+(inclusive) and `FileCategory`. Each entry has `file_path`, `file_fromdate`, `file_todate` and
+`file_published` (`DD.MM.YYYY HH:MM`).
+
+- `file_published` is Athens local time. Version 1 is stable at 09:20 to 09:25 across DST changes,
+  which only fits a local-time stamp. The time zone is inferred from this stability, ADMIE does not
+  document it.
+- `file_fromdate` equals `file_todate` equals the day in the file name, for every entry (no
+  duplicate URLs).
+- Entries per year (load / RES): 2020 122/122 (from 2020-11), 2021 726/555, 2022 685/667,
+  2023 728/727, 2024 720/719, 2025 730/702, 2026 695/696. Nearly every day has two versions.
+  Some days have one (RES 2021: 150 days), a few have three or more (up to v25 in 2022).
+- Days with no file at all: 17 for load and 51 for RES (for example 2022-01-20, 2022-03-18 to
+  2022-03-22, 2024-09-28 to 2024-09-30). The ingest raises an error for a missing day only within 7 days after it was due; an older gap
+  is logged as a warning, so a backfill over it still runs.
+- Same-minute uploads: `file_published` has minute resolution and is part of the stored key,
+  so uploads published in the same minute would collide (for example 2022-06-04 load, `_19` and
+  `_20`, both 03.06.2022 23:35, with 43 cells differing). The listing keeps only the highest `_NN`
+  per day and minute.
+- Publication lead: 4,399 of 4,406 load entries were published one day before the delivery day.
+  A few bulk back-fills exist (for example three days at once on 2022-02-16 02:10).
+- Range limit: two years in one request work, about three come back as HTML. The ingest splits the
+  range into 365 day chunks.
+- The listing answers HTTP 200 with an HTML page instead of JSON now and then. The fetcher retries
+  (5 attempts, 3 s apart) and then fails with an error that says so.
+- The site's firewall served a "Web Page Blocked" 403 page after about 170 downloads in quick
+  succession, then refused connections for some time. Downloads are paced at 0.5 s.
+
+### File layouts
+
+| | Old (delivery days up to 2025-09-30) | New (from 2025-10-01) |
+| --- | --- | --- |
+| Sheet | 4 rows: date text in row 1, header numbers in row 2, `label, IPTO, values` in row 3 | 2 rows, 101 columns: header numbers in row 1, label and date then values in row 2 |
+| Positions | 48 half-hours, header numbers 1 to 48 (strings or floats) | 96 quarter-hours, header numbers 1 to 96 |
+| Spacer | a blank column between positions 34 and 35 | a blank column between positions 28 and 29 |
+
+The spacer is why a file has 49 or 97 value columns for 48 or 96 positions. Positions are read
+from the header numbers, not from the column index.
+
+### DST days
+
+Positions are wall-clock labels in Brussels time, counted from 00:00 of the delivery day. The
+evidence is the spring skip in the old layout (the headers jump over the positions of 02:00 to
+03:00) and the RES ramp-up and ramp-down edges: on the DST days they move by the clock change
+within the day, the same way as on the neighbouring days, so the positions are not elapsed hours.
+
+- Old layout: spring days have 46 positions (the headers skip the missing hour), autumn days have
+  48 (the repeated hour appears once).
+- New layout: always 96 positions, also on 2025-10-26, 2026-03-29 and 2026-10-25. On spring days
+  the positions of the missing hour carry values and the end of the day is padded with a flat run.
+- The parser localises position `p` as midnight plus `(p - 1)` resolutions in Europe/Brussels.
+  Nonexistent wall-clock times (spring) are dropped. For the repeated autumn hour the single value
+  is stored for both occurrences. A day then has 46 or 92 points (spring), 48 or 96 (normal) and
+  50 or 100 (autumn), which is what `checks.check_coverage` accepts.
+
+Not settled: which of the two autumn occurrences the single value describes. A comparison with the
+HEnEx hourly load was inconclusive. Storing it for both occurrences is an assumption.
+
+## HEnEx
+
+Files: the daily page
+`https://www.enexgroup.gr/web/guest/markets-publications-el-day-ahead-market` (the current year
+only, 7 days per page, newest first, paged with the `_<portlet>_cur` parameter) and the yearly
+archives linked from `https://www.enexgroup.gr/el/dam-idm-archive` (2020 to 2025; the 2021 archive
+holds a nested zip). There is no 2026 archive yet, so 2026 is read from the daily page. The page
+also lists the file of the day after today, so a file for D appears on D-1.
+
+- Time zone: `DELIVERY_MTU` is Brussels (CET/CEST) wall-clock time. On 2023-03-26 the label 02:00 is
+  missing (23 values), and on 2021-10-31, 2024-10-27 and 2025-10-26 the label 02:00 appears twice.
+  In Athens time the missing and repeated hour would be 03:00. `SORT` is the position within the
+  delivery day and the lower `SORT` is the first occurrence of a repeated hour.
+- The first interval is 00:00 Brussels time. `DELIVERY_DURATION` is 60 up to 2025-09-30 and 15 from
+  2025-10-01. Days have 24 or 96 intervals, 23 or 92 in spring and 25 or 100 in autumn.
+- Rows: a file has one row per asset and interval. The border assets GR-IT, IT-GR, GR-BG and BG-GR
+  carry a neighbouring zone's price, so the rows of one interval do not all agree (this is the
+  case in 680 of the 1,893 files read). The `LOAD` and `SUPPLY` rows always agree and are
+  present for every interval in all 1,893 files, so the price is read from those two. The
+  market clearing price ranges from -50 to 942 EUR/MWh over the history.
+- `PUB_TIME` is one value per file. The median is 14:21 to 14:22 from 2020-11 to 2025-09 and 14:15
+  from 2025-10, with outliers up to 17:05. It does not move with DST, so it is a local-time stamp.
+- Versions: most days have only `v01`. Extra versions exist for 2020-12-16 and 2020-12-17 (v01 to
+  v03), 2021-10-28 and 2021-10-29, 2022-05-31, 2023-12-13 and 2024-04-17. Each version is stored
+  as its own vintage with its own `PUB_TIME`.
+- Files read for this study: 1,893 across the 2020 to 2025 archives. 2020 holds 61 days from
+  2020-11-01.
+
+Not settled: whether `PUB_TIME` is Athens or Brussels time. The files carry no `Last-Modified`
+header, the Wayback captures were too sparse around 11:00 to 13:30 UTC, and no documentation was
+found. The ingest reads it as Brussels time, like `DELIVERY_MTU` in the same file. That is the
+later UTC instant, so it can only delay availability, never leak.
+
+## Terms of use
+
+- HEnEx (https://www.enexgroup.gr/en/terms-of-use, section II): the data belongs to EnEx Group or
+  credited providers. It may be downloaded, stored and used for trading on EnEx markets and for the
+  firm's own analysis or research with notices intact. Republishing, retransmitting or
+  redistributing it, including on other websites, is prohibited, and any other use needs prior
+  written consent. The maintainer decided to commit a few real files as test fixtures anyway
+  (DEC-018).
+- ADMIE (https://www.admie.gr/en/terms-and-services): contents are provided "as is" and frames of
+  other sites are not allowed. No copyright notice or reuse licence was found for the files.
+- Open-Meteo: CC BY 4.0, attribution in the README.

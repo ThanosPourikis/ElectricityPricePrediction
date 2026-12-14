@@ -8,7 +8,7 @@ from typing import Final
 
 from epp.errors import EppError
 from epp.ingest.availability import WEATHER_SERIES_PREFIX
-from epp.ingest.entsoe import PRICE_SERIES
+from epp.ingest.henex import SERIES_ID as PRICE_SERIES
 from epp.timegrid import MARKET_TZ, Point, day_bounds
 
 logger = logging.getLogger(__name__)
@@ -45,8 +45,8 @@ def check_coverage(series_id: str, points: Sequence[Point], start: date, end: da
     """Fail unless every Brussels delivery day in ``[start, end)`` is covered exactly once.
 
     The sum of the point durations must equal the day length (23, 24 or 25 hours), with no
-    overlap and no gap. That is 92, 96 or 100 quarter-hours, or 23, 24 or 25 hourly values,
-    and it also holds for days that mix resolutions.
+    overlap and no gap, whatever the resolution: 92, 96 or 100 quarter-hours, 46, 48 or 50
+    half-hours, or 23, 24 or 25 hourly values. It also holds for days that mix resolutions.
     """
     ordered = sorted(points, key=lambda p: p.ts_utc)
     day = start

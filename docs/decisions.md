@@ -183,7 +183,7 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Area: data
 - Context: the thesis already fetched the price from HEnEx result files and the forecasts from the ADMIE file API with short scripts (tag `1.0.0`: `data/get_SMP_files.py`, `data/ADMHE_files.py`, `data/isp_data.py`). They were removed in Phase 1, and Phase 2 first used ENTSO-E instead. The ENTSO-E API returns only the latest version of a forecast and no publication time, needs a token, and led to about 500 lines of client, parser and HTTP code. HEnEx and ADMIE are the original publishers (ENTSO-E republishes their data).
 - Decision: the day-ahead price comes from the HEnEx day-ahead result files, and the day-ahead load and RES forecasts from the ADMIE file API. Every published version is kept, and its `available_at` is the publication time the source records. The code follows the thesis scripts: `requests` with a timeout and retries, BeautifulSoup where a page must be read, `pandas.read_excel` for the files. ENTSO-E and its token are dropped. Supersedes DEC-011.
-- Evidence: probe on 2026-12-14: ADMIE lists both versions of `ISP1DayAheadLoadForecast` for 2020-11-02 and 2023-06-01 with `file_published` times on D-1 (09:20 and 13:20), and for 2026-12-14 (09:25 and 13:25). The HEnEx day-ahead archive page answers. To check in Phase 2: the RES forecast categories (they gave no JSON in the probe), the time zone of `file_published`, the file layouts around the October 2025 MTU change, and HEnEx files back to 2020-11.
+- Evidence: probe on 2026-12-14: ADMIE lists both versions of `ISP1DayAheadLoadForecast` for 2020-11-02 and 2023-06-01 with `file_published` times on D-1 (09:20 and 13:20), and for 2026-12-14 (09:25 and 13:25). The HEnEx day-ahead archive page answers. Checked in Phase 2 (see `docs/data-availability.md`): the RES categories do answer JSON (the probe hit ADMIE's occasional HTML answer, which is retried), they are published about 09:20 to 09:25 and 13:20 to 13:25 Athens time, the files have two layouts split at 2025-10-01, and HEnEx files exist back to 2020-11-01.
 - Revisit when: a source stops publishing, its history has gaps the other could fill, or a series is needed that only ENTSO-E has.
 
 ### DEC-017: Zero running cost
@@ -195,3 +195,14 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Decision: only free data sources (HEnEx and ADMIE public files; Open-Meteo's free non-commercial tier, within its limits of 10,000 calls a day) and free hosting (the maintainer's own machine or a free tier for the jobs and Postgres; free static hosting such as GitHub Pages for the site). A source or service that needs payment is not added.
 - Evidence: the data volume is small (one bidding zone, a few series, daily batch jobs), well inside free limits.
 - Revisit when: a free tier disappears or its limits are reached.
+
+### DEC-018: Real HEnEx and ADMIE files as test fixtures
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: testing
+- Context: the parsers need tests on the real file layouts (both ADMIE layouts, the MTU change, both DST days). The HEnEx terms of use (https://www.enexgroup.gr/en/terms-of-use, section II) allow download and own analysis but prohibit republishing or redistribution without written consent. The ADMIE terms (https://www.admie.gr/en/terms-and-services) give no reuse licence. Generated files in the same layout were the alternative.
+- Decision: the maintainer chose to commit a small set of real files (5 HEnEx results files, 20 ADMIE forecast files with their listings, about 790 KB) under `ml-python/tests/fixtures/`, with the source and its terms named in the fixtures README.
+- Evidence: real files catch layout details that generated files would only copy from our own reading of them (for example the border assets that carry a neighbouring zone's price).
+- Revisit when: HEnEx or ADMIE objects, in which case the files are removed and replaced by generated ones.
+

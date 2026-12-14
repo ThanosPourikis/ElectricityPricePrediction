@@ -28,7 +28,7 @@ test: ## Run the unit tests with a coverage report
 test-integration: ## Run the integration tests (needs Docker: Postgres and dbmate containers)
 	$(UV) run pytest -m integration
 
-test-live: ## Run the live tests against the real APIs (needs Docker and EPP_ENTSOE_API_TOKEN)
+test-live: ## Run the live tests against the real APIs (needs Docker and the network)
 	$(UV) run pytest -m live
 
 audit: ## Audit the locked dependencies for known vulnerabilities (uv audit is a preview feature)
@@ -43,7 +43,7 @@ verify: lint test test-integration audit lint-workflows ## Everything CI runs. R
 migrate: ## Start the dev database and apply the migrations (needs deploy/.env)
 	$(COMPOSE) run --rm migrate
 
-ingest: ## Ingest data: make ingest SOURCE=all|entsoe|openmeteo START=YYYY-MM-DD END=YYYY-MM-DD
+ingest: ## Ingest data: make ingest SOURCE=all|henex|admie|openmeteo START=YYYY-MM-DD END=YYYY-MM-DD
 	@test -n "$(START)" || { echo "START is required, e.g. START=2025-10-25"; exit 1; }
 	@test -n "$(END)" || { echo "END is required, e.g. END=2025-10-27"; exit 1; }
 	@$(MAKE) --no-print-directory migrate

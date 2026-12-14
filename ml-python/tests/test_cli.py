@@ -1,11 +1,11 @@
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from epp.cli import main
 
-TOKEN = "supersecret-test-token"  # noqa: S105
 SECRET = "pa%zzw0rd"  # noqa: S105
 BAD_URL = f"postgresql://epp:{SECRET}@127.0.0.1:1/epp"
 
@@ -27,12 +27,12 @@ def test_help_exits_zero_and_logs(isolated_env: Path) -> None:
 def test_info_logs_masked_settings(
     monkeypatch: pytest.MonkeyPatch, isolated_env: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setenv("EPP_ENTSOE_API_TOKEN", TOKEN)
+    monkeypatch.setenv("EPP_DATABASE_URL", BAD_URL)
     assert main(["info"]) == 0
     log_text = (isolated_env / "logs" / "epp.log").read_text(encoding="utf-8")
     assert "log_level" in log_text
-    assert TOKEN not in log_text
-    assert TOKEN not in capsys.readouterr().err
+    assert SECRET not in log_text
+    assert SECRET not in capsys.readouterr().err
     assert "**********" in log_text
 
 
@@ -64,13 +64,6 @@ def test_ingest_rejects_empty_range() -> None:
     assert excinfo.value.code == 2
 
 
-def test_ingest_entsoe_without_token_fails_clearly(isolated_env: Path) -> None:
-    argv = ["ingest", "--source", "entsoe", "--start", "2025-10-25", "--end", "2025-10-27"]
-    assert main(argv) == 1
-    text = (isolated_env / "logs" / "epp.log").read_text(encoding="utf-8")
-    assert "EPP_ENTSOE_API_TOKEN is not set" in text
-
-
 def test_ingest_without_database_url_fails_clearly(isolated_env: Path) -> None:
     argv = ["ingest", "--source", "openmeteo", "--start", "2025-10-25", "--end", "2025-10-27"]
     assert main(argv) == 1
@@ -85,19 +78,21 @@ def test_ingest_runs_the_requested_sources(monkeypatch: pytest.MonkeyPatch) -> N
 
     calls: list[tuple[str, object, object]] = []
 
-    def fake_entsoe(_conn: object, _client: object, start: object, end: object) -> None:
-        calls.append(("entsoe", start, end))
+    def recorder(source: str) -> Callable[..., None]:
+        def record(
+            _conn: object, _client: object, start: object, end: object, *_rest: object
+        ) -> None:
+            calls.append((source, start, end))
 
-    def fake_weather(_conn: object, _client: object, start: object, end: object) -> None:
-        calls.append(("openmeteo", start, end))
+        return record
 
     monkeypatch.setattr(cli, "connect", lambda _settings: nullcontext())
-    monkeypatch.setattr(cli, "ingest_entsoe", fake_entsoe)
-    monkeypatch.setattr(cli, "ingest_openmeteo", fake_weather)
-    monkeypatch.setenv("EPP_ENTSOE_API_TOKEN", TOKEN)
+    monkeypatch.setattr(cli, "ingest_henex", recorder("henex"))
+    monkeypatch.setattr(cli, "ingest_admie", recorder("admie"))
+    monkeypatch.setattr(cli, "ingest_openmeteo", recorder("openmeteo"))
     argv = ["ingest", "--source", "all", "--start", "2025-10-25", "--end", "2025-10-27"]
     assert main(argv) == 0
-    assert [c[0] for c in calls] == ["openmeteo", "entsoe"]
+    assert [c[0] for c in calls] == ["henex", "admie", "openmeteo"]
     assert str(calls[0][1]) == "2025-10-25"
     assert str(calls[0][2]) == "2025-10-27"
 
@@ -117,3 +112,31 @@ def test_ingest_with_a_malformed_database_url_does_not_leak_it(
     for text in (log_text, captured.out, captured.err, caplog.text):
         assert SECRET not in text
         assert BAD_URL not in text
+
+
+def test_one_failing_source_does_not_stop_the_others(
+    monkeypatch: pytest.MonkeyPatch, isolated_env: Path
+) -> None:
+    from contextlib import nullcontext  # noqa: PLC0415
+
+    from epp import cli  # noqa: PLC0415
+    from epp.errors import EppError  # noqa: PLC0415
+
+    ran: list[str] = []
+
+    def fails(*_args: object) -> None:
+        ran.append("admie")
+        raise EppError("boom")
+
+    def works(name: str) -> Callable[..., None]:
+        return lambda *_args: ran.append(name)
+
+    monkeypatch.setattr(cli, "connect", lambda _settings: nullcontext())
+    monkeypatch.setattr(cli, "ingest_henex", works("henex"))
+    monkeypatch.setattr(cli, "ingest_admie", fails)
+    monkeypatch.setattr(cli, "ingest_openmeteo", works("openmeteo"))
+    argv = ["ingest", "--source", "all", "--start", "2025-10-25", "--end", "2025-10-27"]
+    assert main(argv) == 1
+    assert ran == ["henex", "admie", "openmeteo"]
+    text = (isolated_env / "logs" / "epp.log").read_text(encoding="utf-8")
+    assert "ingest failed for: admie" in text

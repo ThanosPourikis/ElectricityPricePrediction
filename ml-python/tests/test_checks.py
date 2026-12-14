@@ -11,8 +11,10 @@ from epp.ingest.checks import (
     check_price_limits,
     run_checks,
 )
-from epp.ingest.entsoe import LOAD_SERIES, PRICE_SERIES
+from epp.ingest.henex import SERIES_ID as PRICE_SERIES
 from epp.timegrid import MARKET_TZ, Point, day_bounds
+
+LOAD_SERIES = "admie.load_forecast"
 
 
 def _day(day: date, minutes: int, value: float = 50.0) -> list[Point]:
@@ -27,6 +29,9 @@ def _day(day: date, minutes: int, value: float = 50.0) -> list[Point]:
         (date(2025, 10, 1), 15, 96),
         (date(2025, 10, 26), 15, 100),
         (date(2026, 3, 29), 15, 92),
+        (date(2025, 9, 30), 30, 48),
+        (date(2025, 10, 26), 30, 50),
+        (date(2023, 3, 26), 30, 46),
         (date(2025, 9, 30), 60, 24),
         (date(2025, 10, 26), 60, 25),
         (date(2026, 3, 29), 60, 23),

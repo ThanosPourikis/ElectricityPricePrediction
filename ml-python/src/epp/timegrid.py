@@ -2,8 +2,9 @@
 
 Delivery days in this project are SDAC market-time days (``MARKET_TZ``, Europe/Brussels).
 Athens and Brussels switch DST at the same UTC instant, so a day is 23, 24 or 25 hours long
-in both zones; only the day boundary differs, by one hour. Everything is stored and compared
-in UTC. Datetimes must be timezone-aware.
+in both zones; only the day boundary differs, by one hour. The HEnEx and ADMIE files label
+their intervals with Brussels wall-clock time. Everything is stored and compared in UTC.
+Datetimes must be timezone-aware.
 """
 
 from collections.abc import Iterable
@@ -11,6 +12,8 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Final
 from zoneinfo import ZoneInfo
+
+import pandas as pd
 
 MARKET_TZ: Final = ZoneInfo("Europe/Brussels")
 QUARTER_HOUR_MINUTES: Final = 15
@@ -25,10 +28,26 @@ class Point:
     resolution_minutes: int
 
 
-def _require_aware(value: datetime) -> None:
-    if value.tzinfo is None:
-        msg = "datetime must be timezone-aware"
-        raise ValueError(msg)
+@dataclass(frozen=True)
+class Vintage:
+    """The points of one published file: delivery day ``day`` (Brussels) and when it came out."""
+
+    day: date
+    issued_at: datetime
+    points: list[Point]
+
+
+def require_aware(**moments: datetime) -> None:
+    """Raise ``ValueError`` naming the first of the given datetimes that is naive."""
+    for name, moment in moments.items():
+        if moment.tzinfo is None:
+            msg = f"{name} must be timezone-aware"
+            raise ValueError(msg)
+
+
+def days_between(start: date, end: date) -> list[date]:
+    """Return the days of ``[start, end)``."""
+    return [stamp.date() for stamp in pd.date_range(start, end, inclusive="left")]
 
 
 def day_bounds(day: date, tz: ZoneInfo) -> tuple[datetime, datetime]:
@@ -40,7 +59,7 @@ def day_bounds(day: date, tz: ZoneInfo) -> tuple[datetime, datetime]:
 
 def delivery_day(ts_utc: datetime, tz: ZoneInfo) -> date:
     """Return the local calendar day in ``tz`` that contains the instant ``ts_utc``."""
-    _require_aware(ts_utc)
+    require_aware(ts_utc=ts_utc)
     return ts_utc.astimezone(tz).date()
 
 

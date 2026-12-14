@@ -145,7 +145,7 @@ Directories appear in the phase that first needs them, not earlier. The old code
   - Dependabot keeps uv, GitHub Actions and the compose images updated, and later npm and the Dockerfile base image.
   - GitHub Actions pinned to commit SHAs, least-privilege `permissions:` per workflow.
   - Parameterised SQL only.
-- **Data licensing:** Open-Meteo data is CC BY 4.0, attributed as "Weather data by Open-Meteo.com". Check the HEnEx and ADMIE terms before committing their files as fixtures. Show attribution in the README and the frontend.
+- **Data licensing:** Open-Meteo data is CC BY 4.0, attributed as "Weather data by Open-Meteo.com". A few real HEnEx and ADMIE files are committed as test fixtures (DEC-018). Show attribution in the README and the frontend.
 - **Decision log:** consequential choices go in `docs/decisions.md` (append-only, with evidence). The plan says what and when; the log says why.
 
 ## Phases
@@ -183,9 +183,9 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 - `epp/ingest/openmeteo.py`: weather **forecasts as issued** for the 6 thesis cities (Athens, Thessaloniki, Patra, Pireas, Hraklio, Larissa): temperature, wind, cloud cover, shortwave radiation. Source: the 00 and 12 UTC runs of ECMWF IFS from Open-Meteo's Single Runs API, which go back to 2024-03-14; there is no as-issued weather before that (DEC-012). Per-city values are stored; no aggregation at ingest.
 - `epp/store/`: a `series` table (id, source, unit) and an append-only `observation` table keyed by `(series_id, ts_utc, available_at)`, with `resolution_minutes`, `issued_at` (the publication time of an ADMIE version, or the weather model run) and `retrieved_at`. Every ADMIE version and every weather run is its own vintage. A HEnEx price gets its publication time. Re-ingesting identical data is a no-op. An "as of" query returns the latest vintage with `available_at <= t`. `epp/ingest/availability.py` is the one place that sets `available_at`.
 - **Availability study (required output):** for each series, the publication times the sources record (ADMIE versions over the whole history) and how HEnEx results are timed, written to `docs/data-availability.md`. It confirms or moves the issue time and confirms the delivery-day time zone. First checks: the ADMIE RES forecast categories, the time zone of `file_published`, the file layouts around the October 2025 MTU change, and HEnEx files back to 2020-11.
-- **Data checks** at ingest: every delivery day covered exactly once (92/96/100 quarter-hours, or 23/24/25 hourly), duplicates, prices inside the SDAC limits (-600 and 4000 EUR/MWh). A failed check stops the run with a clear log; months and model runs already written stay.
-- Fixtures under `tests/fixtures/`: real HEnEx and ADMIE files and Open-Meteo runs for three short windows (the Oct 2025 MTU change, the Oct 2025 and Mar 2026 DST changes), kept small.
-- Integration tests start Postgres with Testcontainers, so `make test-integration` runs the same way locally and in CI. A `live` workflow (manual and nightly, no secrets needed) runs a real 7-day ingest.
+- **Data checks** at ingest: every delivery day covered exactly once (92/96/100 quarter-hours, or 23/24/25 hourly), duplicates, prices inside the SDAC limits (-600 and 4000 EUR/MWh). A failed check stops the run with a clear log; files and model runs already written stay. A day with no file is a warning until it is overdue (a day plus the publication lead after its file is due), then an error; with `--source all` the other sources still run.
+- Fixtures under `tests/fixtures/`: real HEnEx and ADMIE files and Open-Meteo runs for short windows (the Oct 2025 MTU change, the Oct 2025 and Mar 2026 DST changes, and 2024-10-27, an old-layout autumn DST day), kept small.
+- Integration tests start Postgres with Testcontainers, so `make test-integration` runs the same way locally and in CI. A `live` workflow (manual and nightly, no secrets needed) runs a real 3-day ingest.
 - `make migrate`, `make ingest`, `make test-integration` and `make test-live` targets. `make verify` includes the integration tests.
 - **Rework on this branch:** the first implementation used ENTSO-E with an own client, parser and HTTP layer. It is replaced by the HEnEx and ADMIE ingestion above, with pandas and existing libraries, so the code shrinks; the store, availability module, checks, Open-Meteo ingestion and tests are kept where they still fit.
 - AGENTS.md gains a "Where to change what" table (add a data source, add a series) and a "Common pitfalls" section, extended in each later phase.
@@ -256,12 +256,11 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 
 ## Decisions
 
-Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML) to DEC-017 (zero running cost). DEC-001, DEC-006 and DEC-011 are superseded by DEC-013, DEC-014 and DEC-016. New decisions are added there, not here.
+Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML) to DEC-018 (real source files as test fixtures). DEC-001, DEC-006 and DEC-011 are superseded by DEC-013, DEC-014 and DEC-016. New decisions are added there, not here.
 
 ## Open questions
 
 - Phase 2 availability study: the issue time, given the ADMIE versions published at about 09:20 and 13:20 on D-1.
-- The HEnEx and ADMIE terms for committing their files as fixtures.
 - Gas (TTF) and carbon (EUA) prices drive Greek prices, but no free, clean source is known. Worth looking for one in Phase 3, or skip?
 - A LICENSE for the public repo (MIT, or none)?
 - Hosting target for Phase 7 at zero cost (the host for the jobs and Postgres, and the static hosting for the site), and whether to retire the old pythonanywhere demo.
@@ -269,7 +268,7 @@ Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python own
 ## Verification (end to end)
 
 1. `make verify` green on a fresh clone, and CI green on each phase PR.
-2. `make test-integration`: fixtures into a disposable Postgres, the "as of" query, features, then a backtest on that window. The `live` workflow does the same with a real 7-day ingest.
+2. `make test-integration`: fixtures into a disposable Postgres, the "as of" query, features, then a backtest on that window. The `live` workflow does the same with a real 3-day ingest.
 3. Leakage tests pass, and `docs/data-availability.md` matches the availability rules in code.
 4. `make backtest-all` over 2024-2025 produces the leaderboard report with DM tests, stating which models beat LEAR and the EPF naive on post-MTU MAE.
 5. In compose, the scheduled `epp forecast` writes 92-100 rows for tomorrow with p10 <= p50 <= p90, and `epp export` writes JSON that validates against the schemas; after publication, `epp score` writes the day's score.

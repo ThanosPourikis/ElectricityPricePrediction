@@ -6,16 +6,14 @@ Weather data by Open-Meteo.com (https://open-meteo.com/), CC BY 4.0.
 import json
 import logging
 import math
-import time
-from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final
 
-import httpx
+import requests
 
 from epp.errors import EppError
-from epp.ingest.http import Fetcher
+from epp.ingest.web import FetchError, get, make_session
 from epp.timegrid import Point
 
 logger = logging.getLogger(__name__)
@@ -23,7 +21,6 @@ logger = logging.getLogger(__name__)
 BASE_URL: Final = "https://single-runs-api.open-meteo.com/v1/forecast"
 MODEL: Final = "ecmwf_ifs"
 FORECAST_HOURS: Final = 72
-MAX_REQUESTS_PER_SECOND: Final = 5.0
 RUN_HOURS: Final = (0, 12)
 # The earliest run the Single Runs API serves.
 FIRST_RUN: Final = datetime(2024, 3, 14, 0, 0, tzinfo=UTC)
@@ -147,7 +144,7 @@ def _parse_location(city: City, location: Any, run: datetime) -> dict[str, list[
     return result
 
 
-def _reason(response: httpx.Response) -> str | None:
+def _reason(response: requests.Response) -> str | None:
     """Return the ``reason`` text of an Open-Meteo error body, if it has one."""
     try:
         body = response.json()
@@ -160,24 +157,12 @@ def _reason(response: httpx.Response) -> str | None:
 class OpenMeteoClient:
     """Fetches model runs for all cities in one request."""
 
-    def __init__(
-        self,
-        *,
-        transport: httpx.BaseTransport | None = None,
-        sleep: Callable[[float], None] = time.sleep,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> None:
-        self._fetcher = Fetcher(
-            max_per_second=MAX_REQUESTS_PER_SECOND, transport=transport, sleep=sleep, clock=clock
-        )
-
-    def close(self) -> None:
-        """Close the underlying HTTP client."""
-        self._fetcher.close()
+    def __init__(self, session: requests.Session | None = None) -> None:
+        self._session = session or make_session()
 
     def fetch_raw(self, run: datetime) -> bytes:
         """Fetch the raw JSON for one run. Raises ``RunNotAvailableError`` if it is not served."""
-        params = {
+        params: dict[str, str | int] = {
             "latitude": ",".join(str(c.latitude) for c in CITIES),
             "longitude": ",".join(str(c.longitude) for c in CITIES),
             "models": MODEL,
@@ -185,19 +170,16 @@ class OpenMeteoClient:
             "hourly": ",".join(VARIABLES),
             "wind_speed_unit": "ms",
             "timezone": "GMT",
-            "forecast_hours": str(FORECAST_HOURS),
+            "forecast_hours": FORECAST_HOURS,
         }
-        response = self._fetcher.get(BASE_URL, params)
-        if response.status_code == httpx.codes.OK:
-            return response.content
-        if (
-            response.status_code == httpx.codes.BAD_REQUEST
-            and _NOT_AVAILABLE_MARKER in response.text
-        ):
-            raise RunNotAvailableError(run)
-        msg = f"Open-Meteo answered HTTP {response.status_code} for run {run.isoformat()}"
-        if response.status_code == httpx.codes.BAD_REQUEST:
+        try:
+            return get(self._session, BASE_URL, params).content
+        except FetchError as err:
+            response = err.response
+            if response is None or response.status_code != requests.codes.bad_request:
+                raise
+            if _NOT_AVAILABLE_MARKER in response.text:
+                raise RunNotAvailableError(run) from err
+            msg = f"Open-Meteo answered HTTP 400 for run {run.isoformat()}"
             reason = _reason(response)
-            if reason:
-                msg = f"{msg}: {reason}"
-        raise OpenMeteoError(msg)
+            raise OpenMeteoError(f"{msg}: {reason}" if reason else msg) from err

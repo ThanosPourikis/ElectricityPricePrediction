@@ -23,5 +23,3 @@ jobs:
           cache-dependency-glob: ml-python/uv.lock
       - run: uv --directory ml-python sync --locked
       - run: make test-live
-        env:
-          EPP_ENTSOE_API_TOKEN: ${{ secrets.EPP_ENTSOE_API_TOKEN }}

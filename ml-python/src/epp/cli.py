@@ -3,21 +3,21 @@
 import argparse
 import logging
 import platform
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import date
 
 from epp import __version__
 from epp.config import Settings, get_settings
-from epp.errors import EppError, MissingSettingError
-from epp.ingest.entsoe import EntsoeClient
+from epp.errors import EppError
 from epp.ingest.openmeteo import OpenMeteoClient
-from epp.ingest.pipeline import ingest_entsoe, ingest_openmeteo
+from epp.ingest.pipeline import ingest_admie, ingest_henex, ingest_openmeteo
+from epp.ingest.web import make_session
 from epp.logging import configure_logging
 from epp.store.db import connect
 
 logger = logging.getLogger(__name__)
 
-SOURCES = ("entsoe", "openmeteo", "all")
+SOURCES = ("henex", "admie", "openmeteo", "all")
 
 
 def _iso_date(text: str) -> date:
@@ -41,23 +41,23 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _run_ingest(settings: Settings, source: str, start: date, end: date) -> None:
-    token = settings.entsoe_api_token
-    if source in ("entsoe", "all") and token is None:
-        raise MissingSettingError("EPP_ENTSOE_API_TOKEN")
-    with connect(settings) as conn:
-        if source in ("openmeteo", "all"):
-            weather = OpenMeteoClient()
-            try:
-                ingest_openmeteo(conn, weather, start, end)
-            finally:
-                weather.close()
-        if source in ("entsoe", "all") and token is not None:
-            entsoe = EntsoeClient(token)
-            try:
-                ingest_entsoe(conn, entsoe, start, end)
-            finally:
-                entsoe.close()
+def _run_ingest(settings: Settings, source: str, start: date, end: date) -> list[str]:
+    """Run the wanted sources one after the other. Returns the sources that failed."""
+    failed: list[str] = []
+    with connect(settings) as conn, make_session() as session:
+        jobs: dict[str, Callable[[], object]] = {
+            "henex": lambda: ingest_henex(conn, session, start, end, settings.data_dir),
+            "admie": lambda: ingest_admie(conn, session, start, end),
+            "openmeteo": lambda: ingest_openmeteo(conn, OpenMeteoClient(session), start, end),
+        }
+        for name, job in jobs.items():
+            if source in (name, "all"):
+                try:
+                    job()
+                except EppError:
+                    logger.exception("ingest of %s failed", name)
+                    failed.append(name)
+    return failed
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -79,9 +79,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.end <= args.start:
             parser.error("--end must be after --start")
         try:
-            _run_ingest(settings, args.source, args.start, args.end)
+            failed = _run_ingest(settings, args.source, args.start, args.end)
         except EppError:
             logger.exception("ingest failed")
+            return 1
+        if failed:
+            logger.error("ingest failed for: %s", ", ".join(failed))
             return 1
         return 0
 

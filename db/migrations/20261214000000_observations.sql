@@ -1,7 +1,7 @@
 -- migrate:up
 CREATE TABLE series (
     id          text PRIMARY KEY,
-    source      text NOT NULL CHECK (source IN ('entsoe', 'openmeteo')),
+    source      text NOT NULL CHECK (source IN ('henex', 'admie', 'openmeteo')),
     unit        text NOT NULL,
     description text NOT NULL
 );
@@ -13,17 +13,16 @@ CREATE TABLE observation (
     available_at       timestamptz      NOT NULL,  -- when this vintage could be known
     value              double precision NOT NULL,
     resolution_minutes smallint         NOT NULL CHECK (resolution_minutes IN (15, 30, 60)),
-    issued_at          timestamptz,                -- model run time (weather); NULL for ENTSO-E
+    issued_at          timestamptz      NOT NULL,  -- publication time of the file, or the model run
     retrieved_at       timestamptz      NOT NULL,
     PRIMARY KEY (series_id, ts_utc, available_at),
-    CHECK (issued_at IS NULL OR issued_at <= available_at)
+    CHECK (issued_at <= available_at)
 );
 
 INSERT INTO series (id, source, unit, description) VALUES
-    ('entsoe.day_ahead_price', 'entsoe', 'EUR/MWh', 'Day-ahead price, bidding zone 10YGR-HTSO-----Y (A44)'),
-    ('entsoe.load_forecast_day_ahead', 'entsoe', 'MW', 'Day-ahead total load forecast (A65, A01)'),
-    ('entsoe.solar_forecast_day_ahead', 'entsoe', 'MW', 'Day-ahead solar generation forecast (A69, A01, B16)'),
-    ('entsoe.wind_onshore_forecast_day_ahead', 'entsoe', 'MW', 'Day-ahead wind onshore generation forecast (A69, A01, B19)'),
+    ('henex.day_ahead_price', 'henex', 'EUR/MWh', 'Day-ahead market clearing price, Mainland Greece (HEnEx DAM results)'),
+    ('admie.load_forecast', 'admie', 'MW', 'Day-ahead load forecast (ADMIE ISP1DayAheadLoadForecast)'),
+    ('admie.res_forecast', 'admie', 'MW', 'Day-ahead RES forecast (ADMIE ISP1DayAheadRESForecast)'),
     ('openmeteo.ecmwf_ifs.athens.temperature_2m', 'openmeteo', 'degC', 'ECMWF IFS run, Temperature at 2 m, athens'),
     ('openmeteo.ecmwf_ifs.athens.wind_speed_10m', 'openmeteo', 'm/s', 'ECMWF IFS run, Wind speed at 10 m, athens'),
     ('openmeteo.ecmwf_ifs.athens.cloud_cover', 'openmeteo', '%', 'ECMWF IFS run, Cloud cover, athens'),
