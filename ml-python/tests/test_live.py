@@ -9,9 +9,11 @@ import pytest
 from conftest import Database
 from pydantic import SecretStr
 
+from epp.config import Settings
 from epp.ingest import pipeline
 from epp.ingest.entsoe import QUERIES, EntsoeClient
 from epp.ingest.openmeteo import SERIES_IDS, OpenMeteoClient
+from epp.store.db import connect
 from epp.timegrid import MARKET_TZ
 
 pytestmark = pytest.mark.live
@@ -26,7 +28,7 @@ def test_last_seven_days(database: Database) -> None:
     end: date = now.astimezone(MARKET_TZ).date()
     start = end - timedelta(days=7)
     conn: psycopg.Connection[tuple[Any, ...]]
-    with psycopg.connect(database.url) as conn:
+    with connect(Settings(database_url=SecretStr(database.url))) as conn:
         weather = OpenMeteoClient()
         entsoe = EntsoeClient(SecretStr(TOKEN or ""))
         try:

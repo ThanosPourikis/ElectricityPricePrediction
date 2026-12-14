@@ -31,7 +31,7 @@ A best-practice review against the EPF (electricity price forecasting) literatur
 8. **Reproducible runs.** Every MLflow run logs git SHA, `uv.lock` hash, data window, dataset hash, config and seed.
 9. **Data quality and missing inputs.** Ingest checks (rows per day 92/96/100, duplicates, price bounds, gaps). If an input is missing at issue time, the job falls back to the naive forecast and flags it.
 10. **Daily live scoring** once day D prices are published, stored in a table and shown in the frontend. This is the cheap monitoring that replaces Evidently for now.
-11. **Delivery-day time zone.** Storage, checks and availability rules use Brussels (SDAC market time) days. Athens and Brussels change DST at the same UTC instant, so both have the same 92/96/100-row days; only the day boundary differs by one hour. Which day the Greek price document follows is confirmed on the first real ENTSO-E recordings.
+11. **Delivery-day time zone.** Storage, checks and availability rules use Brussels (SDAC market time) days. Athens and Brussels change DST at the same UTC instant, so both have the same 92/96/100-row days; only the day boundary differs by one hour. Which day all four series follow (price, load forecast, wind and solar) is confirmed on the first real ENTSO-E recordings, not only for the price document.
 
 **Engineering**
 1. **YAGNI in Phase 1:** only the dependencies and `make` targets that Phase 1 uses. Each later phase adds its own.
@@ -176,7 +176,7 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 - Integration tests start Postgres with Testcontainers, so `make test-integration` runs the same way locally and in CI. A `live` workflow (manual and nightly, token as a secret) runs a real 7-day ingest.
 - `make migrate`, `make ingest`, `make test-integration` and `make test-live` targets. `make verify` includes the integration tests.
 - AGENTS.md gains a "Where to change what" table (add a data source, add a series) and a "Common pitfalls" section, extended in each later phase.
-- **Done when:** unit tests (with hypothesis) cover parsing, time zones, DST and the MTU change; the integration test loads fixtures into Postgres and checks row counts and the "as of" query; the live workflow passes once; the availability doc exists.
+- **Done when:** unit tests (with hypothesis) cover parsing, time zones, DST and the MTU change; the integration test loads fixtures into Postgres and checks row counts and the "as of" query; the live workflow passes once with the live test run, not skipped; the availability doc exists.
 
 ### Phase 3: Features, baselines and walk-forward backtesting
 - `epp/features/`: price lags (D-1 and D-7 same quarter-hour), rolling stats over windows ending at issue time, calendar and Greek holidays, the exogenous forecasts, weather (per city and aggregated variants, available only from 2024-03-14, so weather models train on that window or treat earlier weather as missing). All built through the "as of" query.
@@ -253,6 +253,7 @@ Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python own
 - An ENTSO-E API token is needed to finish Phase 2 (real fixtures, the live workflow, the availability study).
 - Phase 2 availability study: the issue time, given the load forecast deadline at 11:00 Athens, and whether the day-ahead wind and solar forecasts are published before gate closure.
 - The ENTSO-E terms for committing recorded responses as fixtures.
+- Backfilled ENTSO-E values get the rule time as `available_at` even when ENTSO-E holds a later resubmission (a corrected price, or a TSO forecast resubmitted after D-1). The API returns only the latest version, so history can contain values that were not knowable at issue time. The availability study measures how often this happens, and the Phase 3 leakage review decides how to handle it.
 - Gas (TTF) and carbon (EUA) prices drive Greek prices, but no free, clean source is known. Worth looking for one in Phase 3, or skip?
 - A LICENSE for the public repo (MIT, or none)?
 - Hosting target for Phase 7, and whether to retire the old pythonanywhere demo.

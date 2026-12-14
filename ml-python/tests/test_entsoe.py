@@ -129,8 +129,10 @@ def test_invalid_xml() -> None:
 
 def test_entity_expansion_is_refused() -> None:
     bomb = '<?xml version="1.0"?><!DOCTYPE a [<!ENTITY x "y">]><a>&x;</a>'
-    with pytest.raises(ValueError, match="Entities"):
+    with pytest.raises(ParseError, match="refused") as excinfo:
         parse_document(bomb, "q")
+    assert excinfo.value.__cause__ is None
+    assert excinfo.value.__suppress_context__
 
 
 def test_month_chunks() -> None:
@@ -285,3 +287,44 @@ def test_http_200_acknowledgements_are_returned_raw_and_fail_in_the_parser() -> 
     raw = client.fetch_raw(PRICE_SERIES, date(2025, 10, 1), date(2025, 10, 2))
     with pytest.raises(EntsoeError, match="exceeds the allowed limit"):
         parse_document(raw, "q")
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("<position>2</position>", "<position>two</position>", "not an integer"),
+        ("<position>2</position>", "<position>2.5</position>", "not an integer"),
+        ("<price.amount>80.0</price.amount>", "<price.amount>abc</price.amount>", "not a number"),
+        ("<price.amount>80.0</price.amount>", "<price.amount>NaN</price.amount>", "not finite"),
+        ("<price.amount>80.0</price.amount>", "<price.amount>inf</price.amount>", "not finite"),
+    ],
+)
+def test_bad_numbers_are_parse_errors(old: str, new: str, message: str) -> None:
+    xml = _doc()
+    assert old in xml
+    with pytest.raises(ParseError, match=message):
+        parse_document(xml.replace(old, new), "q")
+
+
+def test_period_not_aligned_to_brussels_days_is_warned(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # 22:00Z to 22:00Z in winter is an Athens day, but Brussels midnight is 23:00Z.
+    xml = _doc().replace("2025-09-29T22:00Z", "2025-12-31T22:00Z")
+    xml = xml.replace("2025-09-30T22:00Z", "2026-01-01T22:00Z")
+    with caplog.at_level(logging.WARNING, logger="epp.ingest.entsoe"):
+        points = parse_document(xml, "my query")
+    assert len(points) == 24
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert "my query" in message
+    assert "2025-12-31T22:00:00+00:00" in message
+    assert "2026-01-01T22:00:00+00:00" in message
+    assert "Brussels" in message
+
+
+def test_aligned_period_logs_no_warning(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="epp.ingest.entsoe"):
+        parse_document(_doc(), "q")
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]

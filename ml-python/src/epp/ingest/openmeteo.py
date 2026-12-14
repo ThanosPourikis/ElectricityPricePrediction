@@ -5,6 +5,7 @@ Weather data by Open-Meteo.com (https://open-meteo.com/), CC BY 4.0.
 
 import json
 import logging
+import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -134,12 +135,26 @@ def _parse_location(city: City, location: Any, run: datetime) -> dict[str, list[
         if len(values) != len(times):
             msg = f"run {run.isoformat()}: {city.name} {variable} has the wrong length"
             raise OpenMeteoError(msg)
-        result[series_id(city.name, variable)] = [
+        points = [
             Point(ts - shift, float(v), 60)
             for ts, v in zip(times, values, strict=True)
             if v is not None
         ]
+        if not all(math.isfinite(point.value) for point in points):
+            msg = f"run {run.isoformat()}: {city.name} {variable} has a value that is not finite"
+            raise OpenMeteoError(msg)
+        result[series_id(city.name, variable)] = points
     return result
+
+
+def _reason(response: httpx.Response) -> str | None:
+    """Return the ``reason`` text of an Open-Meteo error body, if it has one."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    reason = body.get("reason") if isinstance(body, dict) else None
+    return reason if isinstance(reason, str) else None
 
 
 class OpenMeteoClient:
@@ -181,4 +196,8 @@ class OpenMeteoClient:
         ):
             raise RunNotAvailableError(run)
         msg = f"Open-Meteo answered HTTP {response.status_code} for run {run.isoformat()}"
+        if response.status_code == httpx.codes.BAD_REQUEST:
+            reason = _reason(response)
+            if reason:
+                msg = f"{msg}: {reason}"
         raise OpenMeteoError(msg)

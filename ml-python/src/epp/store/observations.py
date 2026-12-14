@@ -6,13 +6,15 @@ nothing. The tables are created by the migrations in ``db/migrations``.
 """
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 import psycopg
 
+from epp.errors import StoreError
 from epp.ingest.availability import available_at
 from epp.timegrid import Point
 
@@ -116,6 +118,16 @@ class WriteSummary:
         return self.new + self.revised - self.skipped_by_conflict
 
 
+@contextmanager
+def _store_errors(operation: str, series: str) -> Iterator[None]:
+    """Turn a ``psycopg.Error`` into a ``StoreError`` naming the operation and series."""
+    try:
+        yield
+    except psycopg.Error as exc:
+        msg = f"{operation} failed for {series}: {type(exc).__name__}: {exc}"
+        raise StoreError(msg) from exc
+
+
 def _require_aware(**moments: datetime) -> None:
     for name, moment in moments.items():
         if moment.tzinfo is None:
@@ -154,7 +166,7 @@ def write_issued(
     A run already stored is skipped by the primary key, so re-ingesting it inserts nothing.
     """
     _require_aware(issued_at=issued_at, retrieved_at=retrieved_at)
-    with conn.transaction(), conn.cursor() as cursor:
+    with _store_errors("write_issued", series_id), conn.transaction(), conn.cursor() as cursor:
         _copy_incoming(cursor, series_id, points, issued_at)
         cursor.execute(
             _INSERT_ISSUED,
@@ -181,7 +193,7 @@ def write_revisable(
     ``retrieved_at`` and that time. Identical data inserts nothing.
     """
     _require_aware(retrieved_at=retrieved_at)
-    with conn.transaction(), conn.cursor() as cursor:
+    with _store_errors("write_revisable", series_id), conn.transaction(), conn.cursor() as cursor:
         _copy_incoming(cursor, series_id, points, None)
         cursor.execute(_INSERT_REVISABLE, {"series_id": series_id, "retrieved_at": retrieved_at})
         row = cursor.fetchone()
@@ -226,7 +238,7 @@ def read_as_of(
 ) -> list[Observation]:
     """Return the latest vintage known at ``as_of`` per series and timestamp in ``[start, end)``."""
     _require_aware(start=start, end=end, as_of=as_of)
-    with conn.cursor() as cursor:
+    with _store_errors("read_as_of", ", ".join(series_ids)), conn.cursor() as cursor:
         cursor.execute(
             _SELECT_AS_OF,
             {"series_ids": list(series_ids), "start": start, "end": end, "as_of": as_of},

@@ -21,7 +21,7 @@ def connect(settings: Settings) -> psycopg.Connection[tuple[Any, ...]]:
     except psycopg.Error:
         # Not chained: psycopg and libpq messages can repeat parts of the URL, password included.
         msg = (
-            "could not connect to the database in EPP_DATABASE_URL; check the URL (the password "
-            "must be URL-encoded) and that the database is running"
+            "could not connect to the database in EPP_DATABASE_URL; check the URL (use letters "
+            "and digits only in the password) and that the database is running"
         )
         raise DatabaseConnectionError(msg) from None

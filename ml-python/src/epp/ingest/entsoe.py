@@ -5,6 +5,7 @@ works on local element names, because the namespace URI differs per document typ
 """
 
 import logging
+import math
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -13,6 +14,7 @@ from xml.etree.ElementTree import Element
 
 import defusedxml.ElementTree as DefusedET
 import httpx
+from defusedxml.common import DefusedXmlException
 from pydantic import SecretStr
 
 from epp.errors import EppError
@@ -109,10 +111,35 @@ def _utc(text: str) -> datetime:
     return moment.astimezone(UTC)
 
 
-def _parse_period(period: Element) -> list[Point]:
+def _is_market_midnight(moment: datetime) -> bool:
+    local = moment.astimezone(MARKET_TZ)
+    return (local.hour, local.minute, local.second, local.microsecond) == (0, 0, 0, 0)
+
+
+def _number(text: str, what: str) -> float:
+    try:
+        number = float(text)
+    except ValueError:
+        msg = f"{what} {text!r} is not a number"
+        raise ParseError(msg) from None
+    if not math.isfinite(number):
+        msg = f"{what} {text!r} is not finite"
+        raise ParseError(msg)
+    return number
+
+
+def _parse_period(period: Element, query: str) -> list[Point]:
     interval = _child(period, "timeInterval")
     start = _utc(_text(interval, "start"))
     end = _utc(_text(interval, "end"))
+    if not (_is_market_midnight(start) and _is_market_midnight(end)):
+        logger.warning(
+            "%s: the period %s to %s does not start and end at Brussels midnight, but the "
+            "availability rule assumes Brussels days",
+            query,
+            start.isoformat(),
+            end.isoformat(),
+        )
     resolution = _text(period, "resolution")
     if resolution not in _RESOLUTION_MINUTES:
         msg = f"unsupported resolution {resolution!r}"
@@ -128,7 +155,12 @@ def _parse_period(period: Element) -> list[Point]:
 
     values: dict[int, float] = {}
     for point in _children(period, "Point"):
-        position = int(_text(point, "position"))
+        position_text = _text(point, "position")
+        try:
+            position = int(position_text)
+        except ValueError:
+            msg = f"point position {position_text!r} is not an integer"
+            raise ParseError(msg) from None
         if position in values:
             msg = f"point position {position} is repeated"
             raise ParseError(msg)
@@ -142,7 +174,7 @@ def _parse_period(period: Element) -> list[Point]:
         if not 1 <= position <= count:
             msg = f"point position {position} is outside 1 to {count}"
             raise ParseError(msg)
-        values[position] = float(value_element.text)
+        values[position] = _number(value_element.text, f"point {position} value")
 
     if 1 not in values:
         msg = "the first position is missing, there is no value to repeat"
@@ -182,13 +214,19 @@ def parse_document(document: str | bytes, query: str) -> list[Point]:
     except DefusedET.ParseError as exc:
         msg = f"{query}: the response is not valid XML"
         raise ParseError(msg) from exc
+    except DefusedXmlException:
+        # Not chained: the refusal message can repeat parts of the document.
+        msg = (
+            f"{query}: the document uses entities, a DTD or external references, which are refused"
+        )
+        raise ParseError(msg) from None
     kind = _local(root.tag)
     if kind == "Acknowledgement_MarketDocument":
         raise _acknowledgement_error(root, query)
     points: list[Point] = []
     for series in _children(root, "TimeSeries"):
         for period in _children(series, "Period"):
-            points.extend(_parse_period(period))
+            points.extend(_parse_period(period, query))
     if not points:
         msg = f"{query}: the {kind} holds no points"
         raise ParseError(msg)

@@ -65,6 +65,8 @@ def _mutated_run(edit: Any) -> str:
         lambda loc: loc["hourly"].update(temperature_2m=None),
         lambda loc: loc["hourly"].update(time=[None]),
         lambda loc: loc["hourly"].update(time=["nonsense"]),
+        lambda loc: loc["hourly"]["temperature_2m"].__setitem__(0, float("nan")),
+        lambda loc: loc["hourly"]["temperature_2m"].__setitem__(0, float("inf")),
     ],
 )
 def test_malformed_location_names_the_run_and_city(edit: Any) -> None:
@@ -138,4 +140,15 @@ def test_other_400_is_an_error() -> None:
         sleep=lambda _s: None,
     )
     with pytest.raises(OpenMeteoError, match="HTTP 400"):
+        client.fetch_raw(RUN)
+
+
+def test_other_400_includes_the_reason() -> None:
+    client = OpenMeteoClient(
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(400, json={"error": True, "reason": "Latitude out of range"})
+        ),
+        sleep=lambda _s: None,
+    )
+    with pytest.raises(OpenMeteoError, match=r"HTTP 400.*Latitude out of range"):
         client.fetch_raw(RUN)

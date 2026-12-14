@@ -19,16 +19,15 @@ class DayAheadRule:
     """A value for delivery day D (Brussels) is known at ``local_time`` on D-1, Brussels time."""
 
     local_time: time
-    source: str
 
 
 # Regulation (EU) 543/2013, article 12.1(d): day-ahead prices, one hour after the 12:00
 # (Brussels) gate closure.
-PRICE_RULE: Final = DayAheadRule(time(13, 0), "Reg. 543/2013 art. 12.1(d)")
+PRICE_RULE: Final = DayAheadRule(time(13, 0))
 # Article 6.1(b): the day-ahead load forecast, two hours before gate closure.
-LOAD_FORECAST_RULE: Final = DayAheadRule(time(10, 0), "Reg. 543/2013 art. 6.1(b)")
+LOAD_FORECAST_RULE: Final = DayAheadRule(time(10, 0))
 # Article 14.1(d): the day-ahead generation forecast for wind and solar, by 18:00 on D-1.
-GENERATION_FORECAST_RULE: Final = DayAheadRule(time(18, 0), "Reg. 543/2013 art. 14.1(d)")
+GENERATION_FORECAST_RULE: Final = DayAheadRule(time(18, 0))
 
 ENTSOE_RULES: Final[dict[str, DayAheadRule]] = {
     PRICE_SERIES: PRICE_RULE,

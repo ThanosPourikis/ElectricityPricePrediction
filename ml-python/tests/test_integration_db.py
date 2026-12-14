@@ -12,6 +12,7 @@ from conftest import Database
 from helpers import OPENMETEO, SYNTHETIC
 from pydantic import SecretStr
 
+from epp.errors import StoreError
 from epp.ingest import pipeline
 from epp.ingest.checks import DataCheckError
 from epp.ingest.entsoe import (
@@ -299,3 +300,13 @@ def test_down_then_up(database: Database) -> None:
         row = connection.execute("SELECT count(*) FROM series").fetchone()
         assert row is not None
         assert row[0] == len(ENTSOE_COUNTS) + len(SERIES_IDS)
+
+
+def test_series_missing_from_the_table_is_a_store_error(conn: Conn) -> None:
+    points = [Point(datetime(2026, 3, 29, tzinfo=UTC), 1.0, 60)]
+    # The availability rule knows PRICE_SERIES, so only the foreign key can fail. The delete is
+    # rolled back with the outer transaction.
+    with conn.transaction(force_rollback=True):
+        conn.execute("DELETE FROM series WHERE id = %s", (PRICE_SERIES,))
+        with pytest.raises(StoreError, match=rf"write_revisable.*{PRICE_SERIES}.*ForeignKey"):
+            write_revisable(conn, PRICE_SERIES, points, RETRIEVED)

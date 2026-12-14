@@ -133,7 +133,7 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Area: data
 - Context: storage is bitemporal, and the parser must be tested on recorded responses across DST changes, curve types and the October 2025 MTU change. entsoe-py 1.0.0 (checked 2026-12-14) returns pandas objects without the document metadata, has no request timeout by default, waits 60 s between retries, and pulls in pandas, requests, pytz and beautifulsoup4.
 - Decision: a small client on httpx (explicit timeout, retries with backoff, request rate limit) and a parser on defusedxml that turns each TimeSeries Period into points at its own resolution, filling A03 curves. No pandas in Phase 2.
-- Evidence: the parser is unit tested on recorded XML for the MTU change and both DST changes.
+- Evidence: the parser is unit tested on synthetic XML for the MTU change, both DST changes and A03 curves, to be replaced by real recordings once the token exists.
 - Revisit when: ENTSO-E replaces the API, or the parser grows into a copy of entsoe-py.
 
 ### DEC-012: Weather from Open-Meteo single runs of ECMWF IFS, from 2024-03-14
