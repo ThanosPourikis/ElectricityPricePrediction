@@ -11,15 +11,13 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from io import BytesIO
-from time import sleep
 from typing import Any, Final
 from zoneinfo import ZoneInfo
 
 import pandas as pd
-import requests
 
 from epp.errors import EppError
-from epp.ingest.web import get
+from epp.ingest.web import LimitedSession, get
 from epp.timegrid import MARKET_TZ, Point, Vintage, day_bounds
 
 logger = logging.getLogger(__name__)
@@ -37,11 +35,8 @@ OLD_LAYOUT_ROWS: Final = 4
 # The listing accepts about two years per request; a year is safe.
 CHUNK: Final = timedelta(days=365)
 # The listing sometimes answers an HTML page with HTTP 200; the same request works moments later.
+# The host's request budget (``ratelimit.HOST_RATES``) spaces the attempts.
 LISTING_ATTEMPTS: Final = 5
-LISTING_DELAY_SECONDS: Final = 3.0
-# The site's firewall blocks the client for a while after a burst of requests, so downloads
-# are paced.
-DOWNLOAD_PAUSE_SECONDS: Final = 0.5
 
 
 class AdmieError(EppError):
@@ -57,7 +52,7 @@ class ListedFile:
     published: datetime
 
 
-def fetch_listing(session: requests.Session, category: str, start: date, end: date) -> list[Any]:
+def fetch_listing(session: LimitedSession, category: str, start: date, end: date) -> list[Any]:
     params: dict[str, str | int] = {
         "dateStart": start.isoformat(),
         "dateEnd": end.isoformat(),
@@ -68,7 +63,6 @@ def fetch_listing(session: requests.Session, category: str, start: date, end: da
             body = get(session, LIST_URL, params).json()
         except ValueError:
             logger.warning("ADMIE answered without JSON, attempt %d", attempt)
-            sleep(LISTING_DELAY_SECONDS)
             continue
         if not isinstance(body, list):
             msg = f"ADMIE listing for {category} is not a list"
@@ -78,9 +72,7 @@ def fetch_listing(session: requests.Session, category: str, start: date, end: da
     raise AdmieError(msg)
 
 
-def list_files(
-    session: requests.Session, category: str, start: date, end: date
-) -> list[ListedFile]:
+def list_files(session: LimitedSession, category: str, start: date, end: date) -> list[ListedFile]:
     """List the versions published for the delivery days ``[start, end)``.
 
     ``file_published`` has minute resolution and is part of the stored key, so of several uploads
@@ -107,11 +99,10 @@ def list_files(
 
 
 def fetch_files(
-    session: requests.Session, listed: list[ListedFile]
+    session: LimitedSession, listed: list[ListedFile]
 ) -> Iterator[tuple[ListedFile, bytes]]:
-    """Download each listed file, one every ``DOWNLOAD_PAUSE_SECONDS``."""
+    """Download each listed file."""
     for item in listed:
-        sleep(DOWNLOAD_PAUSE_SECONDS)
         yield item, get(session, item.url).content
 
 

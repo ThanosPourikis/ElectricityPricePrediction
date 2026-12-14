@@ -15,11 +15,6 @@ CATEGORY = "ISP1DayAheadLoadForecast"
 ISSUED = datetime(2026, 1, 1, tzinfo=UTC)
 
 
-@pytest.fixture(autouse=True)
-def no_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(admie, "sleep", lambda _seconds: None)
-
-
 def _parse(name: str) -> Vintage:
     day = date(int(name[:4]), int(name[4:6]), int(name[6:8]))
     item = admie.ListedFile(f"https://example.invalid/{name}", day, ISSUED)

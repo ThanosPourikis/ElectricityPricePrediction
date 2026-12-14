@@ -17,11 +17,10 @@ from typing import Final
 from urllib.parse import urljoin
 
 import pandas as pd
-import requests
 from bs4 import BeautifulSoup
 
 from epp.errors import EppError
-from epp.ingest.web import get
+from epp.ingest.web import LimitedSession, get
 from epp.timegrid import MARKET_TZ, Point, Vintage, days_between
 
 logger = logging.getLogger(__name__)
@@ -57,7 +56,7 @@ def _links(html: str) -> dict[str, str]:
     }
 
 
-def _daily_links(session: requests.Session, start: date) -> dict[str, str]:
+def _daily_links(session: LimitedSession, start: date) -> dict[str, str]:
     """Page through the daily publications, newest first, down to the day ``start``.
 
     Returns the URL of every results file by its name (``YYYYMMDD_EL-DAM_Results_EN_v01``).
@@ -89,7 +88,7 @@ def _daily_links(session: requests.Session, start: date) -> dict[str, str]:
         page += 1
 
 
-def _yearly_links(session: requests.Session) -> dict[int, tuple[str, str]]:
+def _yearly_links(session: LimitedSession) -> dict[int, tuple[str, str]]:
     """Map each year with an archive zip to the zip's name and URL."""
     links = _links(get(session, ARCHIVE_PAGE).text)
     return {
@@ -99,7 +98,7 @@ def _yearly_links(session: requests.Session) -> dict[int, tuple[str, str]]:
     }
 
 
-def _download_zip(session: requests.Session, name: str, url: str, data_dir: Path) -> Path:
+def _download_zip(session: LimitedSession, name: str, url: str, data_dir: Path) -> Path:
     """Return the cached archive ``data_dir/henex/<name>.zip``, downloading it once."""
     path = data_dir / "henex" / f"{name}.zip"
     if path.exists():
@@ -128,7 +127,7 @@ def _zip_members(archive: zipfile.ZipFile, days: set[date]) -> Iterator[tuple[st
 
 
 def fetch_results(
-    session: requests.Session, start: date, end: date, data_dir: Path
+    session: LimitedSession, start: date, end: date, data_dir: Path
 ) -> Iterator[tuple[str, bytes]]:
     """Yield the file name and raw content of the results files for ``[start, end)``.
 

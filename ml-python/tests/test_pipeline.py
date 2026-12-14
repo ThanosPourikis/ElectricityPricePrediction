@@ -8,12 +8,13 @@ from typing import Any
 
 import pytest
 import responses
-from helpers import OPENMETEO, henex_file, mock_admie_day
+from helpers import OPENMETEO, admie_workbook, henex_file, mock_admie_day
+from pyrate_limiter import Duration, Rate
 from test_henex import ARCHIVE_PAGE, _daily_page, _zip
 
-from epp.ingest import admie, henex, openmeteo, pipeline
-from epp.ingest.checks import DataCheckError
+from epp.ingest import admie, henex, openmeteo, pipeline, ratelimit
 from epp.ingest.openmeteo import OpenMeteoClient, RunNotAvailableError, run_times
+from epp.ingest.ratelimit import HostLimits, RateBudgetExhaustedError
 from epp.ingest.web import make_session
 from epp.store.observations import Connection
 from epp.timegrid import Point
@@ -47,6 +48,11 @@ class FakeConn:
         return nullcontext()
 
 
+@pytest.fixture(autouse=True)
+def _nothing_stored(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pipeline, "stored_issues", lambda _conn, _series: set())
+
+
 def _conn() -> Connection:
     return FakeConn()  # type: ignore[return-value]
 
@@ -67,11 +73,6 @@ class Writes:
     ) -> int:
         self.calls.append((series_id, len(points), issued_at, retrieved_at))
         return len(points)
-
-
-@pytest.fixture(autouse=True)
-def no_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(admie, "sleep", lambda _seconds: None)
 
 
 @responses.activate
@@ -205,7 +206,9 @@ def test_ingest_henex_uses_the_cached_archive(
 
 
 @responses.activate
-def test_failed_check_writes_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_a_recent_failed_check_writes_nothing_and_fails_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     def fail(*_args: object) -> int:
         pytest.fail("nothing may be written after a failed check")
 
@@ -217,10 +220,133 @@ def test_failed_check_writes_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     archive = _zip({"Results/DAM/20250930_EL-DAM_Results_EN_v01.xlsx": raw})
     responses.get(henex.ARCHIVE_PAGE, body=ARCHIVE_PAGE.replace("2024_", "2025_"))
     responses.get(f"{henex.BASE_URL}/el/c/document_library/get_file", body=archive)
-    with pytest.raises(DataCheckError, match="gap"):
+    now = _fixed_clock(datetime(2025, 10, 1, 12, tzinfo=UTC))
+    with pytest.raises(pipeline.MissingDataError, match=r"1 bad files, first 20250930_EL-DAM"):
         pipeline.ingest_henex(
-            _conn(), make_session(), date(2025, 9, 30), date(2025, 10, 1), tmp_path
+            _conn(), make_session(), date(2025, 9, 30), date(2025, 10, 1), tmp_path, now=now
         )
+
+
+def _henex_with_a_mislabelled_file(tmp_path: Path) -> tuple[Any, ...]:
+    """The archive holds the file of 2024-10-27 and, under the name of 2024-10-26, the same."""
+    raw = henex_file("20241027")
+    archive = _zip(
+        {
+            "Results/DAM/20241026_EL-DAM_Results_EN_v01.xlsx": raw,
+            "Results/DAM/20241027_EL-DAM_Results_EN_v01.xlsx": raw,
+        }
+    )
+    responses.get(henex.ARCHIVE_PAGE, body=ARCHIVE_PAGE)
+    responses.get(f"{henex.BASE_URL}/el/c/document_library/get_file", body=archive)
+    return (_conn(), make_session(), date(2024, 10, 26), date(2024, 10, 28), tmp_path)
+
+
+@responses.activate
+def test_henex_old_bad_file_is_skipped_with_a_warning(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    writes = Writes()
+    monkeypatch.setattr(pipeline, "write_issued", writes)
+    with caplog.at_level("INFO"):
+        inserted = pipeline.ingest_henex(
+            *_henex_with_a_mislabelled_file(tmp_path), now=_fixed_clock()
+        )
+    assert inserted == {henex.SERIES_ID: 25}
+    assert len(writes.calls) == 1
+    assert "skipped the bad old file 20241026_EL-DAM_Results_EN_v01.xlsx" in caplog.text
+    assert "1 bad files skipped" in caplog.text
+
+
+@responses.activate
+def test_henex_recent_bad_file_fails_the_run_after_the_others_are_written(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    writes = Writes()
+    monkeypatch.setattr(pipeline, "write_issued", writes)
+    now = _fixed_clock(datetime(2024, 10, 28, 12, tzinfo=UTC))
+    with pytest.raises(pipeline.MissingDataError, match=r"1 bad files, first 20241026_EL-DAM"):
+        pipeline.ingest_henex(*_henex_with_a_mislabelled_file(tmp_path), now=now)
+    assert len(writes.calls) == 1
+
+
+ADMIE_FILES = [
+    # (name, day it is listed for, day it holds)
+    ("20251103_ISP1DayAheadLoadForecast_01.xlsx", date(2025, 11, 3), date(2025, 11, 3)),
+    ("20251104_ISP1DayAheadLoadForecast_01.xlsx", date(2025, 11, 4), date(2025, 11, 3)),
+]
+
+
+def _admie_with_a_mislabelled_file() -> None:
+    listing = []
+    for name, listed, held in ADMIE_FILES:
+        url = f"https://www.admie.gr/files/{name}"
+        listing.append(
+            {
+                "file_path": url,
+                "file_fromdate": listed.strftime("%d.%m.%Y"),
+                "file_published": (listed - timedelta(days=1)).strftime("%d.%m.%Y") + " 09:25",
+            }
+        )
+        responses.get(url, body=admie_workbook(held))
+    responses.get(admie.LIST_URL, json=listing)
+
+
+@responses.activate
+def test_admie_old_bad_file_is_skipped_and_the_rest_written(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    writes = Writes()
+    monkeypatch.setattr(pipeline, "write_issued", writes)
+    _admie_with_a_mislabelled_file()
+    with caplog.at_level("WARNING"):
+        pipeline.ingest_admie(
+            _conn(), make_session(), date(2025, 11, 3), date(2025, 11, 5), _fixed_clock()
+        )
+    # One good file for each of the two categories, which are served the same listing.
+    assert [series for series, *_rest in writes.calls] == [
+        "admie.load_forecast",
+        "admie.res_forecast",
+    ]
+    assert "skipped the bad old file 20251104_ISP1DayAheadLoadForecast_01.xlsx" in caplog.text
+    assert "the file holds the day 2025-11-03, not 2025-11-04" in caplog.text
+
+
+@responses.activate
+def test_admie_recent_bad_file_fails_the_run_after_both_categories(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writes = Writes()
+    monkeypatch.setattr(pipeline, "write_issued", writes)
+    _admie_with_a_mislabelled_file()
+    now = _fixed_clock(datetime(2025, 11, 5, 12, tzinfo=UTC))
+    with pytest.raises(pipeline.MissingDataError) as excinfo:
+        pipeline.ingest_admie(_conn(), make_session(), date(2025, 11, 3), date(2025, 11, 5), now)
+    assert "admie.load_forecast: 1 bad files, first 20251104_ISP1DayAheadLoadForecast_01" in str(
+        excinfo.value
+    )
+    assert "admie.res_forecast: 1 bad files" in str(excinfo.value)
+    assert len(writes.calls) == 2
+
+
+@responses.activate
+def test_an_exhausted_budget_stops_after_the_written_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """3 calls an hour: the listing and the two versions of the first category, then a stop."""
+    monkeypatch.setattr(ratelimit, "HOST_RATES", {"www.admie.gr": [Rate(3, Duration.HOUR)]})
+    writes = Writes()
+    monkeypatch.setattr(pipeline, "write_issued", writes)
+    mock_admie_day(responses.mock, "20260329")
+    now_ms = int(NOW.timestamp() * 1000)
+    limits = HostLimits(tmp_path / "limits.sqlite", clock=lambda: now_ms, pause=lambda _s: None)
+    with (
+        make_session(limits) as session,
+        pytest.raises(RateBudgetExhaustedError, match=r"3 calls per 1:00:00.*free again at"),
+    ):
+        pipeline.ingest_admie(
+            _conn(), session, date(2026, 3, 29), date(2026, 3, 30), _fixed_clock()
+        )
+    assert [series for series, *_rest in writes.calls] == ["admie.load_forecast"] * 2
 
 
 def _weather_client() -> OpenMeteoClient:
@@ -292,3 +418,23 @@ def test_retrieved_at_is_taken_after_each_fetch(monkeypatch: pytest.MonkeyPatch)
     for index, run in enumerate(runs, start=1):
         at = {r for _s, _p, i, r in writes.calls if i == run}
         assert at == {NOW + timedelta(minutes=index)}
+
+
+@responses.activate
+def test_ingest_admie_skips_versions_already_stored(monkeypatch: pytest.MonkeyPatch) -> None:
+    writes = Writes()
+    monkeypatch.setattr(pipeline, "write_issued", writes)
+    mock_admie_day(responses.mock, "20260329")
+    first = pipeline.ingest_admie(
+        _conn(), make_session(), date(2026, 3, 29), date(2026, 3, 30), _fixed_clock()
+    )
+    stored = {call[2] for call in writes.calls}
+    downloads = len(responses.calls)
+    monkeypatch.setattr(pipeline, "stored_issues", lambda _conn, _series: stored)
+    again = pipeline.ingest_admie(
+        _conn(), make_session(), date(2026, 3, 29), date(2026, 3, 30), _fixed_clock()
+    )
+    assert first == {"admie.load_forecast": 184, "admie.res_forecast": 184}
+    assert again == {"admie.load_forecast": 0, "admie.res_forecast": 0}
+    # The rerun only lists: one listing per category, no file downloads.
+    assert len(responses.calls) - downloads == 2
