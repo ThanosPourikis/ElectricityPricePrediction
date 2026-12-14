@@ -45,7 +45,7 @@ A best-practice review against the EPF (electricity price forecasting) literatur
 9. **Robust ingestion:** timeouts, retries with backoff, and API rate limits respected.
 10. **Idempotent jobs:** a forecast rerun for the same issue date and model replaces its rows; only one training job runs at a time.
 11. **Logs in containers:** JSON to stdout, plus the rotating file on a mounted `logs` volume.
-12. **Postgres backups** in Phase 7, and **data attribution** for HEnEx, ADMIE and Open-Meteo in the frontend.
+12. **Data attribution** for HEnEx, ADMIE and Open-Meteo in the frontend.
 13. **Caddy instead of Nginx, no micro-cache.** Superseded by the architecture review below: with a static site there is no reverse proxy of our own.
 14. **Ideas from a sibling project:** an append-only decision log (`docs/decisions.md`), zizmor and actionlint on the workflows, an em dash pre-commit hook, `make verify`, and a pre-production "no compatibility shims" rule (Phase 1); Testcontainers for integration tests, and "where to change what" and pitfalls sections in AGENTS.md (Phase 2 on); the release-to-GHCR deploy flow, and Renovate for image digests (Phase 7).
 15. **Development in WSL, `make` instead of `just`.** Development moves into WSL (Ubuntu), with the checkout on the Linux filesystem. There `make` is native and matches the maintainer's other projects, so the `justfile` becomes a `Makefile` (DEC-009).
@@ -57,7 +57,7 @@ The earlier architecture (a Go API, gRPC control calls to a Python service, Cadd
 1. **Batch jobs, no services (DEC-013).** Every task is an `epp` CLI command started by a scheduler. No gRPC, no long-running Python service, no Go API.
 2. **Static site from a daily JSON export (DEC-014).** No API server, no write endpoints, no reverse proxy of our own.
 3. **Run tracking and the model registry in Postgres (DEC-015).** No MLflow server.
-4. **Self-hosted, zero cost (DEC-017, DEC-019).** Postgres, the scheduler, backups and the static site run with Docker Compose on the maintainer's own machine. The site is exposed only through a Cloudflare Tunnel; no port is opened to the internet. Postgres stays the store (Turso was checked and not adopted, DEC-019).
+4. **Self-hosted, zero cost (DEC-017, DEC-019).** Postgres, the scheduler and the static site run with Docker Compose on the maintainer's home server (a laptop). No backups: the data can be downloaded again (DEC-019). The site is exposed only through a Cloudflare Tunnel; no port is opened to the internet. Postgres stays the store (Turso was checked and not adopted, DEC-019).
 5. **Greek sources back (DEC-016).** The price comes from HEnEx and the forecasts from ADMIE, as in the thesis, with every published version kept. ENTSO-E is dropped.
 
 ## Architecture (decided)
@@ -75,7 +75,7 @@ scheduler (supercronic) ─► epp ingest | forecast | score | train | export
 - Every job is an `epp` CLI command that runs, writes to Postgres and exits (DEC-013). Nothing listens on a port.
 - Postgres is the only store and the only interface between jobs. Model artifacts are files on a volume, referenced from the model registry table (DEC-015).
 - The site is static: `epp export` writes versioned JSON after each forecast and score, and the frontend reads only that JSON (DEC-014). The database is never reachable from outside the host.
-- The maintainer's machine runs Postgres, the scheduler, backups, a static file server and `cloudflared` with Docker Compose (DEC-019). Only the static site is reachable from the internet, through the Cloudflare Tunnel. A failed or missed job raises an alert.
+- The maintainer's home server runs Postgres, the scheduler, a static file server and `cloudflared` with Docker Compose (DEC-019). Only the static site is reachable from the internet, through the Cloudflare Tunnel. A failed or missed job raises an alert.
 - **Not used:** gRPC, a Go API, a reverse proxy of our own, MLflow, Feast, Redis, Garage, Evidently. Each decision record names when to reconsider.
 
 ## Runtime budget (measured 2026-12-14)
@@ -86,7 +86,7 @@ The jobs share the maintainer's home server with other services, so they must st
 - **Postgres:** about 70 MB idle (measured on the pinned image), capped at 512 MB. The full history is an estimated 0.6 to 0.7 GB on disk.
 - **Jobs:** one at a time (the scheduler never overlaps them), each capped at 3 GB of RAM and 4 CPU threads, at low CPU priority so the other services keep theirs. Ingest, forecast, score and export take a few hundred MB and exit.
 - **Training:** the weekly retrain runs at night inside the same 3 GB and 4-thread cap. A model that cannot train in that budget within about an hour is not promoted, whatever its accuracy (Phase 4 records each model's training time and peak memory next to its scores).
-- **Disk:** data, the source file cache, model artifacts and backups go on the pool with free space, not the root pool.
+- **Disk:** data, the source file cache and model artifacts go on the pool with free space, not the root pool.
 - **Network:** the stack publishes no port on the host; the site goes out only through the Cloudflare Tunnel (Phase 7).
 
 ## Forecasting problem (being confirmed in Phase 2)
@@ -246,18 +246,17 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 - **Done when:** the export test validates against the schemas; the frontend builds and its tests pass against fixture JSON validated by the same schemas; a Playwright smoke test loads the built site.
 
 ### Phase 7: Deploy (self-hosted behind Cloudflare, DEC-019)
-- **Host:** the maintainer's own always-on machine, with Docker Compose. Automatic OS security updates, an up-to-date Docker engine, full-disk encryption, and the compose project under a non-admin user. The data directory and backups live on that machine and in an off-machine backup.
+- **Host:** the maintainer's own always-on machine, with Docker Compose. Automatic OS security updates, an up-to-date Docker engine, full-disk encryption, and the compose project under a non-admin user. Data lives on the pool with free space.
 - **Exposure:** a remotely managed Cloudflare Tunnel (`cloudflared` container, outbound connections only) with one public hostname that routes to the static file server. No inbound port is opened on the router or the host firewall, and no other service is routed through the tunnel. The tunnel token is a Docker secret (a file readable only by its owner), never an environment variable in the compose file or in git.
 - **Network isolation:** two Docker networks. `edge` holds `cloudflared` and the static server; `internal` (with `internal: true`, so no internet route) holds Postgres and the jobs, except that the jobs container also has egress to fetch HEnEx, ADMIE and Open-Meteo. The static server and `cloudflared` cannot reach Postgres. Postgres publishes no port on the host in production.
 - **Static server:** an unprivileged web server image pinned by digest, serving only the export directory, mounted read-only. Read-only root filesystem, non-root user, `cap_drop: [ALL]`, `no-new-privileges`, memory and process limits, only `GET` and `HEAD`, no directory listing. Security headers: CSP (`default-src 'self'`), HSTS, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, `frame-ancestors 'none'`.
 - **Cloudflare settings:** always HTTPS, minimum TLS 1.2, the free managed WAF rules, a rate-limiting rule, Bot Fight Mode, caching of the JSON with a short TTL. A Cloudflare API token, if one is needed, is scoped to that one zone and tunnel.
 - **Jobs and database:** the ml-python image runs as non-root with a read-only root filesystem and only its data, models and logs volumes writable; no Docker socket mounted. Postgres uses `scram-sha-256`; the jobs connect as a role that can read and insert but owns nothing, and migrations run as a separate owner role. Passwords are Docker secrets.
 - **Images and updates:** on merge to `main`, CI builds the ml-python image, scans it (Trivy) and pushes it to GHCR; the host pulls a tagged release by digest. Dependabot or Renovate keeps base images and compose digests current. No image is built on the host.
-- **Backups:** a nightly `pg_dump`, encrypted (age) and copied off the machine, with a restore into a fresh Postgres tested in this phase. The forecast-version history cannot be downloaded again, so the backup is required, not optional.
 - **Alerting:** each job pings a free dead-man's switch on success, so a failed or missed job raises an alert.
 - **Public data:** before the site goes public, settle which data it may show. The HEnEx terms prohibit republishing their data without consent, so the actual-price line needs consent or a source that allows reuse; our own forecasts and scores are ours to publish.
 - The README gains run instructions, a hardening checklist matching this section, and the thesis vs new results.
-- **Done when:** on the maintainer's machine, `docker compose up` runs the daily cycle end to end and the site shows tomorrow's forecast through the tunnel; an external port scan of the machine's public IP finds nothing open; a header check passes on the site; the static server cannot connect to Postgres; a backup restores into a fresh Postgres; a stopped scheduler raises an alert.
+- **Done when:** on the maintainer's machine, `docker compose up` runs the daily cycle end to end and the site shows tomorrow's forecast through the tunnel; an external port scan of the machine's public IP finds nothing open; a header check passes on the site; the static server cannot connect to Postgres; after the database is dropped, `make migrate` and a full re-ingest rebuild it; a stopped scheduler raises an alert.
 
 ### Later (not in scope now)
 - A read-only public API or an MCP server (`get_prices`, `get_forecast`) if a real consumer appears, drift reports, S3-compatible artifact storage.
@@ -288,4 +287,4 @@ Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python own
 3. Leakage tests pass, and `docs/data-availability.md` matches the availability rules in code.
 4. `make backtest-all` over 2024-2025 produces the leaderboard report with DM tests, stating which models beat LEAR and the EPF naive on post-MTU MAE.
 5. In compose, the scheduled `epp forecast` writes 92-100 rows for tomorrow with p10 <= p50 <= p90, and `epp export` writes JSON that validates against the schemas; after publication, `epp score` writes the day's score.
-6. The Playwright smoke test on the built site, the header check, a backup restore, and an alert from a stopped scheduler.
+6. The Playwright smoke test on the built site, the header check, a rebuild from the sources, and an alert from a stopped scheduler.
