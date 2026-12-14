@@ -47,7 +47,7 @@ A best-practice review against the EPF (electricity price forecasting) literatur
 11. **Logs in containers:** JSON to stdout, plus the rotating file on a mounted `logs` volume.
 12. **Postgres backups** in Phase 7, and **data attribution** for ENTSO-E and Open-Meteo in the frontend.
 13. **Caddy instead of Nginx, no micro-cache.** Caddy gives automatic HTTPS with a few lines of config. The frontend is static, so a cache in front of it gains nothing.
-14. **Ideas from a sibling project (vreskourea):** an append-only decision log (`docs/decisions.md`), zizmor and actionlint on the workflows, an em dash pre-commit hook, `just verify`, and a pre-production "no compatibility shims" rule (Phase 1); Testcontainers for integration tests, and "where to change what" and pitfalls sections in AGENTS.md (Phase 2 on); the release-to-GHCR and Coolify deploy flow, and Renovate for image digests (Phase 7).
+14. **Ideas from a sibling project:** an append-only decision log (`docs/decisions.md`), zizmor and actionlint on the workflows, an em dash pre-commit hook, `just verify`, and a pre-production "no compatibility shims" rule (Phase 1); Testcontainers for integration tests, and "where to change what" and pitfalls sections in AGENTS.md (Phase 2 on); the release-to-GHCR and Coolify deploy flow, and Renovate for image digests (Phase 7).
 
 ## Architecture (decided)
 

@@ -10,7 +10,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Cancel superseded runs on pull requests only, so every push to main finishes.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   python:
@@ -63,6 +64,10 @@ jobs:
         with:
           just-version: "1.59.0"
       - run: just lint-workflows
+        env:
+          # Lets zizmor run its online audits (impostor commits, tag and SHA mismatches,
+          # known-vulnerable actions). Read-only, per the workflow permissions.
+          GH_TOKEN: ${{ github.token }}
 
   gitleaks:
     runs-on: ubuntu-latest

@@ -23,40 +23,33 @@ _STANDARD_ATTRS: Final = frozenset(
 _HANDLER_MARK: Final = "_epp_handler"
 
 
-class RedactingFilter(logging.Filter):
-    """Replace the plain value of known secrets in messages and string extras."""
+def _redact(text: str, secrets: tuple[str, ...]) -> str:
+    """Replace every occurrence of each secret in text with the mask."""
+    for secret in secrets:
+        text = text.replace(secret, MASK)
+    return text
+
+
+class ConsoleFormatter(logging.Formatter):
+    """Human-readable lines with known secret values masked."""
 
     def __init__(self, secrets: tuple[str, ...]) -> None:
-        super().__init__()
-        self._secrets = tuple(s for s in secrets if s)
+        super().__init__(CONSOLE_FORMAT)
+        self._secrets = secrets
 
-    def _redact(self, text: str) -> str:
-        for secret in self._secrets:
-            text = text.replace(secret, MASK)
-        return text
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if not self._secrets:
-            return True
-        record.msg = self._redact(record.getMessage())
-        record.args = None
-        # Exception text often carries secrets (for example a request URL with a token),
-        # so render it here, redact it, and let formatters use the cached text.
-        if record.exc_info:
-            record.exc_text = self._redact(logging.Formatter().formatException(record.exc_info))
-            record.exc_info = None
-        elif record.exc_text:
-            record.exc_text = self._redact(record.exc_text)
-        if record.stack_info:
-            record.stack_info = self._redact(record.stack_info)
-        for key, value in list(record.__dict__.items()):
-            if key not in _STANDARD_ATTRS and isinstance(value, str):
-                record.__dict__[key] = self._redact(value)
-        return True
+    def format(self, record: logging.LogRecord) -> str:
+        return _redact(super().format(record), self._secrets)
 
 
 class JsonFormatter(logging.Formatter):
-    """Format each record as one JSON object per line."""
+    """Format each record as one JSON object per line, with known secret values masked."""
+
+    def __init__(self, secrets: tuple[str, ...]) -> None:
+        super().__init__()
+        # json.dumps escapes quotes, backslashes and control characters, so also mask
+        # each secret in its escaped form.
+        escaped = (json.dumps(s, ensure_ascii=False)[1:-1] for s in secrets)
+        self._secrets = tuple(dict.fromkeys((*secrets, *escaped)))
 
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
@@ -75,7 +68,7 @@ class JsonFormatter(logging.Formatter):
             if key in _STANDARD_ATTRS or key in payload:
                 continue
             payload[key] = _jsonable(value)
-        return json.dumps(payload, ensure_ascii=False)
+        return _redact(json.dumps(payload, ensure_ascii=False), self._secrets)
 
 
 def _jsonable(value: object) -> object:
@@ -92,7 +85,7 @@ def _secret_values(settings: Settings) -> tuple[str, ...]:
         field_value = getattr(settings, name)
         if isinstance(field_value, SecretStr):
             values.append(field_value.get_secret_value())
-    return tuple(values)
+    return tuple(v for v in values if v)
 
 
 def _remove_epp_handlers(root: logging.Logger) -> None:
@@ -108,10 +101,10 @@ def configure_logging(settings: Settings) -> None:
     _remove_epp_handlers(root)
     root.setLevel(settings.log_level)
 
-    redactor = RedactingFilter(_secret_values(settings))
+    secrets = _secret_values(settings)
 
     console = logging.StreamHandler(sys.stderr)
-    console.setFormatter(logging.Formatter(CONSOLE_FORMAT))
+    console.setFormatter(ConsoleFormatter(secrets))
 
     settings.log_dir.mkdir(parents=True, exist_ok=True)
     file_handler = logging.handlers.RotatingFileHandler(
@@ -120,9 +113,8 @@ def configure_logging(settings: Settings) -> None:
         backupCount=settings.log_backup_count,
         encoding="utf-8",
     )
-    file_handler.setFormatter(JsonFormatter())
+    file_handler.setFormatter(JsonFormatter(secrets))
 
     for handler in (console, file_handler):
-        handler.addFilter(redactor)
         setattr(handler, _HANDLER_MARK, True)
         root.addHandler(handler)

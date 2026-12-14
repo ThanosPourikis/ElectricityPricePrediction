@@ -111,3 +111,27 @@ def test_secrets_in_exceptions_are_redacted(
     assert TOKEN not in record["exc_info"]
     assert TOKEN not in stderr
     assert "ConnectionError" in stderr
+
+
+def test_secrets_in_structured_extras_are_redacted(
+    monkeypatch: pytest.MonkeyPatch, isolated_env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("EPP_ENTSOE_API_TOKEN", TOKEN)
+    configure_logging(get_settings())
+    logging.getLogger("t").info("request", extra={"params": {"securityToken": TOKEN}})
+    text = (isolated_env / "logs" / "epp.log").read_text(encoding="utf-8")
+    assert TOKEN not in text
+    assert json.loads(text.splitlines()[-1])["params"]["securityToken"] == MASK
+    assert TOKEN not in capsys.readouterr().err
+
+
+def test_secrets_that_json_escapes_are_redacted(
+    monkeypatch: pytest.MonkeyPatch, isolated_env: Path
+) -> None:
+    token = 'tok"en\\with-escapes'  # noqa: S105
+    monkeypatch.setenv("EPP_ENTSOE_API_TOKEN", token)
+    configure_logging(get_settings())
+    logging.getLogger("t").info("token %s", token, extra={"header": token})
+    record = json.loads(_lines(isolated_env / "logs" / "epp.log")[-1])
+    assert record["message"] == f"token {MASK}"
+    assert record["header"] == MASK
