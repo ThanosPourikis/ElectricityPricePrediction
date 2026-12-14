@@ -47,3 +47,14 @@ def test_token_is_secret(monkeypatch: pytest.MonkeyPatch) -> None:
     assert TOKEN not in str(settings)
     assert TOKEN not in repr(settings)
     assert TOKEN not in str(settings.model_dump(mode="json"))
+
+
+def test_database_url_is_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    url = "postgresql://epp:db-password-xyz@127.0.0.1:55432/epp"
+    assert get_settings().database_url is None
+    monkeypatch.setenv("EPP_DATABASE_URL", url)
+    settings = Settings()
+    assert isinstance(settings.database_url, SecretStr)
+    assert settings.database_url.get_secret_value() == url
+    assert "db-password-xyz" not in repr(settings)
+    assert "db-password-xyz" not in str(settings.model_dump(mode="json"))

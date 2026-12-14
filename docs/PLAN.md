@@ -166,13 +166,13 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 - **Done when:** `make lint test` passes on a clean clone; `uv run epp --help` writes a rotating log under `logs/`; the redaction test passes; the audit is clean; CI is green.
 
 ### Phase 2: Data ingestion and storage
-- **Migrations:** pick one plain-SQL tool (dbmate or goose), add `db/migrations/` and a `make migrate` target. Python never creates tables.
-- `epp/ingest/entsoe.py`: day-ahead prices, day-ahead total load forecast, and day-ahead wind/solar forecast for Greece, via `entsoe-py`. Token from `.env` (the maintainer registers for it).
-- `epp/ingest/openmeteo.py`: weather **forecasts as issued** for the 6 thesis cities (Athens, Thessaloniki, Patra, Pireas, Hraklio, Larissa): temperature, wind, cloud cover, shortwave radiation. Use a source that keeps past forecast runs at the right lead time (Open-Meteo's Previous Runs API is the candidate, to be confirmed; check how far back it goes and what to do before that). Per-city values are stored; no aggregation at ingest.
+- **Migrations:** dbmate (DEC-010), plain SQL in `db/migrations/`, run from its pinned container image by `make migrate` against a dev Postgres 19 in `deploy/docker-compose.yml`. Python never creates tables.
+- `epp/ingest/entsoe.py`: day-ahead prices, day-ahead total load forecast, and day-ahead wind/solar forecast for Greece, through an own small client and XML parser (DEC-011). Token from `.env` (the maintainer registers for it).
+- `epp/ingest/openmeteo.py`: weather **forecasts as issued** for the 6 thesis cities (Athens, Thessaloniki, Patra, Pireas, Hraklio, Larissa): temperature, wind, cloud cover, shortwave radiation. Source: the 00 and 12 UTC runs of ECMWF IFS from Open-Meteo's Single Runs API, which go back to 2024-03-14; there is no as-issued weather before that (DEC-012). Per-city values are stored; no aggregation at ingest.
 - `epp/store/`: append-only tables keyed by `(ts_utc, series, available_at)` with `source` and `retrieved_at`, plus an "as of" query that returns the latest vintage with `available_at <= t`. Re-ingesting the same vintage is a no-op.
 - **Availability study (required output):** for each series, the measured publication time from live pulls and the documented deadline, written to `docs/data-availability.md`. It sets the availability rule each series uses in history (where the API gives no publication time) and confirms or moves the issue time. Also confirms the delivery-day time zone.
 - **Data checks** at ingest: rows per day (92/96/100, or 23/24/25 hourly), duplicates, gaps, prices inside the market's min/max clearing limits. A failed check stops the run with a clear log.
-- Fixtures: about 3 weeks of recorded responses, including a DST change and the Oct 2025 MTU change, under `tests/fixtures/`.
+- Fixtures: recorded responses for three short windows (the Oct 2025 MTU change, the Oct 2025 and Mar 2026 DST changes), under `tests/fixtures/`.
 - Integration tests start Postgres with Testcontainers, so `make test-integration` runs the same way locally and in CI. A `live` workflow (manual and nightly, token as a secret) runs a real 7-day ingest.
 - `make ingest` and `make test-integration` targets.
 - AGENTS.md gains a "Where to change what" table (add a data source, add a series) and a "Common pitfalls" section, extended in each later phase.
@@ -245,7 +245,7 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 
 ## Decisions
 
-Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML, thin Go API) to DEC-009 (WSL and `make`). New decisions are added there, not here.
+Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML, thin Go API) to DEC-012 (weather from Open-Meteo single runs). New decisions are added there, not here.
 
 ## Open questions (do not block Phase 1)
 

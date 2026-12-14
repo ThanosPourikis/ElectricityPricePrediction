@@ -135,3 +135,18 @@ def test_secrets_that_json_escapes_are_redacted(
     record = json.loads(_lines(isolated_env / "logs" / "epp.log")[-1])
     assert record["message"] == f"token {MASK}"
     assert record["header"] == MASK
+
+
+def test_database_url_is_redacted(
+    monkeypatch: pytest.MonkeyPatch, isolated_env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    url = "postgresql://epp:db-password-xyz@127.0.0.1:55432/epp"
+    monkeypatch.setenv("EPP_DATABASE_URL", url)
+    settings = Settings()
+    configure_logging(settings)
+    logging.getLogger("t").info("connecting to %s", url)
+    logging.getLogger("t").info("settings %s", settings.model_dump(mode="json"))
+    log_text = (isolated_env / "logs" / "epp.log").read_text(encoding="utf-8")
+    assert url not in log_text
+    assert url not in capsys.readouterr().err
+    assert MASK in log_text

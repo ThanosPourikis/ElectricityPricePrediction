@@ -115,3 +115,33 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Decision: develop inside WSL (Ubuntu) with the checkout on the Linux filesystem, and replace the `justfile` with a `Makefile` of phony recipes. CI uses the `make` that ships on the Ubuntu runners, so the `setup-just` step goes.
 - Evidence: in WSL, `make` needs no extra install, and the shell, paths and line endings match CI.
 - Revisit when: development has to happen natively on Windows again.
+
+### DEC-010: dbmate for migrations, run from its container image
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: tooling
+- Context: the schema is plain SQL shared by Python now and Go (sqlc) in Phase 6. Python never creates tables. Docker is already needed for Postgres and Testcontainers.
+- Decision: dbmate migrations in `db/migrations/`, run from the digest-pinned `ghcr.io/amacneil/dbmate` image by `make migrate`, and by the integration tests against their disposable Postgres. Postgres is the official image, major version 19.
+- Evidence: dbmate is a single binary with up and down sections in one plain SQL file, and sqlc reads its format. goose would need a Go toolchain or a downloaded binary before any Go exists.
+- Revisit when: the Go service needs to embed and run migrations itself.
+
+### DEC-011: Own ENTSO-E client instead of entsoe-py
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: data
+- Context: storage is bitemporal, and the parser must be tested on recorded responses across DST changes, curve types and the October 2025 MTU change. entsoe-py 1.0.0 (checked 2026-12-14) returns pandas objects without the document metadata, has no request timeout by default, waits 60 s between retries, and pulls in pandas, requests, pytz and beautifulsoup4.
+- Decision: a small client on httpx (explicit timeout, retries with backoff, request rate limit) and a parser on defusedxml that turns each TimeSeries Period into points at its own resolution, filling A03 curves. No pandas in Phase 2.
+- Evidence: the parser is unit tested on recorded XML for the MTU change and both DST changes.
+- Revisit when: ENTSO-E replaces the API, or the parser grows into a copy of entsoe-py.
+
+### DEC-012: Weather from Open-Meteo single runs of ECMWF IFS, from 2024-03-14
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: data
+- Context: features must use weather forecasts as issued before the issue time. The Historical Forecast API stitches the first hours of each run, so it holds short-lead values that were not known at issue time. The Previous Runs API is defined by lead time, not by run, and its archive starts in January 2024 for most models.
+- Decision: ingest the 00 UTC and 12 UTC runs of `ecmwf_ifs` from the Single Runs API (`run=` init time), 72 hours ahead, hourly, per city. Each run is a vintage: `available_at` is the run time plus a publication delay measured in the availability study. There is no as-issued weather before 2024-03-14, and observed or reanalysis weather is never used instead. Phase 3 handles the shorter weather history.
+- Evidence: probe on 2026-12-14: the 2024-03-14T00:00 run is served and 2024-03-13T00:00 is not; at 12:46 UTC the 06 UTC run of the day was served and the 12 UTC run was not. Data is CC BY 4.0 with the attribution "Weather data by Open-Meteo.com".
+- Revisit when: a source with longer as-issued history at the needed lead time appears, or the measured delay makes the 00 UTC run late for the issue time.

@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     log_max_bytes: PositiveInt = 5_000_000
     log_backup_count: NonNegativeInt = 5
     entsoe_api_token: SecretStr | None = None
+    database_url: SecretStr | None = None
 
 
 def get_settings() -> Settings:

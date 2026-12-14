@@ -3,17 +3,26 @@ name = "epp"
 version = "0.1.0"
 description = "Greek day-ahead electricity price forecasting"
 requires-python = ">=3.15"
-dependencies = ["pydantic-settings>=2.16.4"]
+dependencies = [
+    "defusedxml>=0.7.1",
+    "httpx>=0.29.0",
+    "psycopg[binary]>=3.3.10",
+    "pydantic-settings>=2.16.4",
+    "tenacity>=9.2.1",
+]
 
 [project.scripts]
 epp = "epp.cli:main"
 
 [dependency-groups]
 dev = [
+    "hypothesis>=6.173.3",
     "mypy>=2.4.1",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "ruff>=0.17.7",
+    "testcontainers>=4.15.0",
+    "types-defusedxml>=0.7.0.20260504",
 ]
 
 [build-system]
@@ -37,7 +46,7 @@ select = [
 strict = true
 python_version = "3.15"
 plugins = ["pydantic.mypy"]
-files = ["src", "tests"]
+files = ["src", "tests", "scripts"]
 
 [tool.pydantic-mypy]
 init_forbid_extra = true

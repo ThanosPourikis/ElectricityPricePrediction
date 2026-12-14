@@ -1,0 +1,32 @@
+# Dev database and migrations. `make migrate` brings both up. The integration tests read the
+# two image references below, so there is one place to bump them.
+services:
+  db:
+    image: postgres:19.0@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
+    environment:
+      POSTGRES_USER: epp
+      POSTGRES_DB: epp
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in deploy/.env}
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U epp -d epp"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  migrate:
+    image: ghcr.io/amacneil/dbmate:2.39.0@sha256:cf738768465232029c7f74bf0512f8e7d3a50e074ee59dcdc36843b5916b46a4
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ../db:/db:ro
+    environment:
+      DATABASE_URL: postgres://epp:${POSTGRES_PASSWORD}@db:5432/epp?sslmode=disable
+    command: --migrations-dir /db/migrations --no-dump-schema up
+
+volumes:
+  db-data:

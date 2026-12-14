@@ -1,0 +1,241 @@
+"""ENTSO-E Transparency Platform: a small client and a parser for its XML documents.
+
+The parser takes the raw document and returns points at the document's own resolution. It
+works on local element names, because the namespace URI differs per document type.
+"""
+
+import logging
+import time
+from collections.abc import Callable, Iterator
+from datetime import UTC, date, datetime, timedelta
+from typing import Final
+from xml.etree.ElementTree import Element
+
+import defusedxml.ElementTree as DefusedET
+import httpx
+from pydantic import SecretStr
+
+from epp.errors import EppError
+from epp.ingest.http import Fetcher
+from epp.timegrid import MARKET_TZ, Point, day_bounds
+
+logger = logging.getLogger(__name__)
+
+BASE_URL: Final = "https://web-api.tp.entsoe.eu/api"
+GREEK_ZONE: Final = "10YGR-HTSO-----Y"
+MAX_REQUESTS_PER_SECOND: Final = 4.0
+PERIOD_FORMAT: Final = "%Y%m%d%H%M"
+NO_MATCHING_DATA_CODE: Final = "999"
+
+PRICE_SERIES: Final = "entsoe.day_ahead_price"
+LOAD_SERIES: Final = "entsoe.load_forecast_day_ahead"
+SOLAR_SERIES: Final = "entsoe.solar_forecast_day_ahead"
+WIND_ONSHORE_SERIES: Final = "entsoe.wind_onshore_forecast_day_ahead"
+
+# Fixed query parameters per series. periodStart, periodEnd and the token are added per request.
+QUERIES: Final[dict[str, dict[str, str]]] = {
+    PRICE_SERIES: {"documentType": "A44", "in_Domain": GREEK_ZONE, "out_Domain": GREEK_ZONE},
+    LOAD_SERIES: {
+        "documentType": "A65",
+        "processType": "A01",
+        "outBiddingZone_Domain": GREEK_ZONE,
+    },
+    SOLAR_SERIES: {
+        "documentType": "A69",
+        "processType": "A01",
+        "in_Domain": GREEK_ZONE,
+        "psrType": "B16",
+    },
+    WIND_ONSHORE_SERIES: {
+        "documentType": "A69",
+        "processType": "A01",
+        "in_Domain": GREEK_ZONE,
+        "psrType": "B19",
+    },
+}
+
+_RESOLUTION_MINUTES: Final = {"PT15M": 15, "PT30M": 30, "PT60M": 60}
+_VALUE_TAGS: Final = ("price.amount", "quantity")
+
+
+class EntsoeError(EppError):
+    """An ENTSO-E response could not be used."""
+
+
+class NoDataError(EntsoeError):
+    """ENTSO-E answered that it holds no data for the query."""
+
+    def __init__(self, query: str) -> None:
+        super().__init__(f"ENTSO-E has no matching data for {query}")
+        self.query = query
+
+
+class ParseError(EntsoeError):
+    """An ENTSO-E document does not have the expected structure."""
+
+
+def _local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _children(element: Element, name: str) -> Iterator[Element]:
+    return (child for child in element if _local(child.tag) == name)
+
+
+def _child(element: Element, name: str) -> Element:
+    for child in _children(element, name):
+        return child
+    msg = f"<{_local(element.tag)}> has no <{name}>"
+    raise ParseError(msg)
+
+
+def _text(element: Element, name: str) -> str:
+    text = _child(element, name).text
+    if text is None or not text.strip():
+        msg = f"<{name}> is empty"
+        raise ParseError(msg)
+    return text.strip()
+
+
+def _utc(text: str) -> datetime:
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        msg = f"invalid timestamp {text!r}"
+        raise ParseError(msg) from None
+    if moment.tzinfo is None:
+        msg = f"timestamp {text!r} has no UTC marker"
+        raise ParseError(msg)
+    return moment.astimezone(UTC)
+
+
+def _parse_period(period: Element) -> list[Point]:
+    interval = _child(period, "timeInterval")
+    start = _utc(_text(interval, "start"))
+    end = _utc(_text(interval, "end"))
+    resolution = _text(period, "resolution")
+    if resolution not in _RESOLUTION_MINUTES:
+        msg = f"unsupported resolution {resolution!r}"
+        raise ParseError(msg)
+    minutes = _RESOLUTION_MINUTES[resolution]
+    step = timedelta(minutes=minutes)
+    count, remainder = divmod(end - start, step)
+    if remainder or count <= 0:
+        msg = (
+            f"period {start.isoformat()} to {end.isoformat()} is not a whole number of {resolution}"
+        )
+        raise ParseError(msg)
+
+    values: dict[int, float] = {}
+    for point in _children(period, "Point"):
+        position = int(_text(point, "position"))
+        value_element = next(
+            (c for c in point if _local(c.tag) in _VALUE_TAGS),
+            None,
+        )
+        if value_element is None or value_element.text is None:
+            msg = f"point {position} has no value"
+            raise ParseError(msg)
+        if not 1 <= position <= count:
+            msg = f"point position {position} is outside 1 to {count}"
+            raise ParseError(msg)
+        values[position] = float(value_element.text)
+
+    if 1 not in values:
+        msg = "the first position is missing, there is no value to repeat"
+        raise ParseError(msg)
+    points: list[Point] = []
+    current = values[1]
+    for position in range(1, count + 1):
+        # A missing position repeats the previous value (curve type A03).
+        current = values.get(position, current)
+        points.append(Point(start + (position - 1) * step, current, minutes))
+    return points
+
+
+def parse_document(document: str | bytes, query: str) -> list[Point]:
+    """Parse a raw ENTSO-E document into points, ordered by time.
+
+    ``query`` names the request for error messages and must not contain the token.
+    Raises ``NoDataError`` for an acknowledgement saying there is no matching data.
+    """
+    try:
+        root = DefusedET.fromstring(document)
+    except DefusedET.ParseError as exc:
+        msg = f"{query}: the response is not valid XML"
+        raise ParseError(msg) from exc
+    kind = _local(root.tag)
+    if kind == "Acknowledgement_MarketDocument":
+        reason = _child(root, "Reason")
+        code = _text(reason, "code")
+        if code == NO_MATCHING_DATA_CODE:
+            raise NoDataError(query)
+        msg = f"{query}: ENTSO-E answered code {code}: {_text(reason, 'text')}"
+        raise EntsoeError(msg)
+    points: list[Point] = []
+    for series in _children(root, "TimeSeries"):
+        for period in _children(series, "Period"):
+            points.extend(_parse_period(period))
+    if not points:
+        msg = f"{query}: the {kind} holds no points"
+        raise ParseError(msg)
+    return sorted(points, key=lambda p: p.ts_utc)
+
+
+def month_chunks(start: date, end: date) -> list[tuple[date, date]]:
+    """Split the delivery days ``[start, end)`` at calendar month boundaries."""
+    chunks: list[tuple[date, date]] = []
+    cursor = start
+    while cursor < end:
+        first_of_next = (cursor.replace(day=1) + timedelta(days=32)).replace(day=1)
+        stop = min(first_of_next, end)
+        chunks.append((cursor, stop))
+        cursor = stop
+    return chunks
+
+
+def describe_query(series_id: str, start: date, end: date) -> str:
+    """Name a request without the token."""
+    return f"{series_id} for delivery days {start.isoformat()} to {end.isoformat()} (exclusive)"
+
+
+class EntsoeClient:
+    """Fetches ENTSO-E documents. The token is only used as a query parameter."""
+
+    def __init__(
+        self,
+        token: SecretStr,
+        *,
+        transport: httpx.BaseTransport | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._token = token
+        self._fetcher = Fetcher(
+            max_per_second=MAX_REQUESTS_PER_SECOND, transport=transport, sleep=sleep, clock=clock
+        )
+
+    def __repr__(self) -> str:
+        return "EntsoeClient(token=**********)"
+
+    def close(self) -> None:
+        """Close the underlying HTTP client."""
+        self._fetcher.close()
+
+    def fetch_raw(self, series_id: str, start: date, end: date) -> bytes:
+        """Fetch the raw document for the delivery days ``[start, end)`` (Brussels days)."""
+        period_start = day_bounds(start, MARKET_TZ)[0]
+        period_end = day_bounds(end - timedelta(days=1), MARKET_TZ)[1]
+        params = {
+            **QUERIES[series_id],
+            "periodStart": period_start.strftime(PERIOD_FORMAT),
+            "periodEnd": period_end.strftime(PERIOD_FORMAT),
+        }
+        response = self._fetcher.get(
+            BASE_URL, params, secret_params={"securityToken": self._token.get_secret_value()}
+        )
+        if response.status_code != httpx.codes.OK:
+            query = describe_query(series_id, start, end)
+            msg = f"ENTSO-E answered HTTP {response.status_code} for {query}"
+            raise EntsoeError(msg)
+        return response.content

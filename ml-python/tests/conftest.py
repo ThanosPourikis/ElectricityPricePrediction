@@ -1,9 +1,15 @@
 import logging
 import os
-from collections.abc import Iterator
+import re
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
+import psycopg
 import pytest
+from helpers import REPO_ROOT
 
 
 @pytest.fixture(autouse=True)
@@ -21,3 +27,81 @@ def isolated_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Pa
             root.removeHandler(handler)
             handler.close()
     root.setLevel(level)
+
+
+# The Docker-backed fixtures below are only built by tests that ask for them (marked
+# integration or live). Their container images come from deploy/docker-compose.yml.
+_COMPOSE = REPO_ROOT / "deploy" / "docker-compose.yml"
+_DB_PASSWORD = "epp-test-password"  # noqa: S105
+_PG_ALIAS = "db"
+
+
+def _compose_image(prefix: str) -> str:
+    match = re.search(
+        rf"^\s+image:\s+({re.escape(prefix)}\S+)$", _COMPOSE.read_text(), re.MULTILINE
+    )
+    assert match is not None, f"no image starting with {prefix} in {_COMPOSE}"
+    return match.group(1)
+
+
+@dataclass(frozen=True)
+class Database:
+    """A disposable Postgres with the real migrations applied, and a way to run dbmate."""
+
+    url: str
+    dbmate: Callable[[str], int]
+
+
+@pytest.fixture(scope="session")
+def database() -> Iterator[Database]:
+    """Start the pinned Postgres on a network and migrate it with the pinned dbmate image."""
+    from testcontainers.core.container import DockerContainer  # noqa: PLC0415
+    from testcontainers.core.network import Network  # noqa: PLC0415
+
+    with Network() as network:
+        postgres = (
+            DockerContainer(_compose_image("postgres:"))
+            .with_network(network)
+            .with_network_aliases(_PG_ALIAS)
+            .with_env("POSTGRES_USER", "epp")
+            .with_env("POSTGRES_DB", "epp")
+            .with_env("POSTGRES_PASSWORD", _DB_PASSWORD)
+            .with_exposed_ports(5432)
+        )
+        with postgres:
+            deadline = time.monotonic() + 60
+            # TCP on 127.0.0.1 only answers once the real server is up, not during init.
+            while postgres.exec("pg_isready -h 127.0.0.1 -U epp -d epp").exit_code != 0:
+                assert time.monotonic() < deadline, "postgres did not become ready"
+                time.sleep(0.5)
+
+            def dbmate(command: str) -> int:
+                runner = (
+                    DockerContainer(_compose_image("ghcr.io/amacneil/dbmate:"))
+                    .with_network(network)
+                    .with_env(
+                        "DATABASE_URL",
+                        f"postgres://epp:{_DB_PASSWORD}@{_PG_ALIAS}:5432/epp?sslmode=disable",
+                    )
+                    .with_volume_mapping(REPO_ROOT / "db", "/db", "ro")
+                    .with_command(f"--migrations-dir /db/migrations --no-dump-schema {command}")
+                )
+                with runner:
+                    code = runner.wait()
+                    if code != 0:
+                        logging.getLogger("dbmate").error("%s", runner.get_logs())
+                    return code
+
+            assert dbmate("up") == 0
+            host = postgres.get_container_host_ip()
+            port = postgres.get_exposed_port(5432)
+            yield Database(f"postgresql://epp:{_DB_PASSWORD}@{host}:{port}/epp", dbmate)
+
+
+@pytest.fixture
+def conn(database: Database) -> Iterator[psycopg.Connection[tuple[Any, ...]]]:
+    """A connection to the migrated database with the observation table emptied."""
+    with psycopg.connect(database.url) as connection:
+        connection.execute("TRUNCATE observation")
+        connection.commit()
+        yield connection
