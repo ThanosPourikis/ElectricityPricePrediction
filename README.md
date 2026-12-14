@@ -1,6 +1,6 @@
 # Electricity Price Prediction
 
-Day-ahead electricity price forecasting for Greece. The project is being rewritten phase by phase: a Python ML core first, then a Go API and a frontend. Progress and decisions are tracked in [docs/PLAN.md](docs/PLAN.md).
+Day-ahead electricity price forecasting for Greece. The project is being rewritten phase by phase: a Python forecasting core that runs as scheduled batch jobs on Postgres, then a static site that shows the forecasts. Progress and decisions are tracked in [docs/PLAN.md](docs/PLAN.md).
 
 The original 2021 thesis code and results are at tag [`1.0.0`](https://github.com/ThanosPourikis/ElectricityPricePrediction/tree/1.0.0).
 
@@ -23,6 +23,30 @@ cp ml-python/.env.example ml-python/.env
 ```
 
 The `.env` file is read from the working directory, so the commands above (which run in `ml-python/`) pick it up. It is gitignored.
+
+## Dev database and data ingestion
+
+Needs Docker. Create the database password and apply the migrations:
+
+```sh
+cp deploy/.env.example deploy/.env      # set POSTGRES_PASSWORD
+make migrate                            # Postgres 19 on 127.0.0.1:55432, then dbmate up
+```
+
+Put the same password in `EPP_DATABASE_URL` in `ml-python/.env` (see `ml-python/.env.example`). Then ingest the delivery days `[START, END)`:
+
+```sh
+make ingest SOURCE=openmeteo START=2025-10-25 END=2025-10-27
+make ingest SOURCE=all START=2025-10-25 END=2025-10-27   # henex, admie and openmeteo
+```
+
+Ingesting the same data again inserts nothing. `make test-integration` runs the integration tests against a disposable Postgres (Testcontainers). `make test-live` runs a real 3-day ingest of all three sources. The HEnEx yearly archives are cached under `EPP_DATA_DIR` (default `data/`, gitignored).
+
+## Data sources
+
+- [HEnEx](https://www.enexgroup.gr/) (Hellenic Energy Exchange): the Greek day-ahead market results, used for the day-ahead price. Data belongs to EnEx Group; see its [terms of use](https://www.enexgroup.gr/en/terms-of-use).
+- [ADMIE / IPTO](https://www.admie.gr/) (Greek transmission system operator): the day-ahead load and RES forecasts, every published version.
+- Weather data by [Open-Meteo.com](https://open-meteo.com/), licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): ECMWF IFS model runs as issued.
 
 ## Logs
 

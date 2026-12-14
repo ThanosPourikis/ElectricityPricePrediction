@@ -28,7 +28,7 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 
 ### DEC-001: Python owns all ML; a thin Go API serves results
 
-- Status: Accepted
+- Status: Superseded by DEC-013
 - Date: 2026-12-14
 - Area: architecture
 - Context: the product is a forecaster. The ML ecosystem is Python; a Go API is wanted for the product layer.
@@ -78,7 +78,7 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 
 ### DEC-006: Caddy instead of Nginx, no micro-cache
 
-- Status: Accepted
+- Status: Superseded by DEC-014
 - Date: 2026-12-14
 - Area: architecture
 - Context: the 2024 plan used Nginx with a micro-cache on `/`.
@@ -115,3 +115,94 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Decision: develop inside WSL (Ubuntu) with the checkout on the Linux filesystem, and replace the `justfile` with a `Makefile` of phony recipes. CI uses the `make` that ships on the Ubuntu runners, so the `setup-just` step goes.
 - Evidence: in WSL, `make` needs no extra install, and the shell, paths and line endings match CI.
 - Revisit when: development has to happen natively on Windows again.
+
+### DEC-010: dbmate for migrations, run from its container image
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: tooling
+- Context: the schema is plain SQL shared by Python now and Go (sqlc) in Phase 6. Python never creates tables. Docker is already needed for Postgres and Testcontainers.
+- Decision: dbmate migrations in `db/migrations/`, run from the digest-pinned `ghcr.io/amacneil/dbmate` image by `make migrate`, and by the integration tests against their disposable Postgres. Postgres is the official image, major version 19.
+- Evidence: dbmate is a single binary with up and down sections in one plain SQL file, and sqlc reads its format. goose would need a Go toolchain or a downloaded binary before any Go exists.
+- Revisit when: the Go service needs to embed and run migrations itself.
+
+### DEC-011: Own ENTSO-E client instead of entsoe-py
+
+- Status: Superseded by DEC-016
+- Date: 2026-12-14
+- Area: data
+- Context: storage is bitemporal, and the parser must be tested on recorded responses across DST changes, curve types and the October 2025 MTU change. entsoe-py 1.0.0 (checked 2026-12-14) returns pandas objects without the document metadata, has no request timeout by default, waits 60 s between retries, and pulls in pandas, requests, pytz and beautifulsoup4.
+- Decision: a small client on httpx (explicit timeout, retries with backoff, request rate limit) and a parser on defusedxml that turns each TimeSeries Period into points at its own resolution, filling A03 curves. No pandas in Phase 2.
+- Evidence: the parser is unit tested on synthetic XML for the MTU change, both DST changes and A03 curves, to be replaced by real recordings once the token exists.
+- Revisit when: ENTSO-E replaces the API, or the parser grows into a copy of entsoe-py.
+
+### DEC-012: Weather from Open-Meteo single runs of ECMWF IFS, from 2024-03-14
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: data
+- Context: features must use weather forecasts as issued before the issue time. The Historical Forecast API stitches the first hours of each run, so it holds short-lead values that were not known at issue time. The Previous Runs API is defined by lead time, not by run, and its archive starts in January 2024 for most models.
+- Decision: ingest the 00 UTC and 12 UTC runs of `ecmwf_ifs` from the Single Runs API (`run=` init time), 72 hours ahead, hourly, per city. Each run is a vintage: `available_at` is the run time plus a publication delay measured in the availability study. There is no as-issued weather before 2024-03-14, and observed or reanalysis weather is never used instead. Phase 3 handles the shorter weather history.
+- Evidence: probe on 2026-12-14: the 2024-03-14T00:00 run is served and 2024-03-13T00:00 is not; at 12:46 UTC the 06 UTC run of the day was served and the 12 UTC run was not. Data is CC BY 4.0 with the attribution "Weather data by Open-Meteo.com".
+- Revisit when: a source with longer as-issued history at the needed lead time appears, or the measured delay makes the 00 UTC run late for the issue time.
+
+### DEC-013: Batch jobs on a schedule, Postgres as the only interface
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: architecture
+- Context: ingest, forecast, scoring and training are daily or weekly batch work. DEC-001 kept a Go API and gRPC control calls carried over from the earlier refactor plan, but nothing needs them: no model is in a request path, and no outside consumer triggers runs.
+- Decision: every task is an `epp` CLI command (`ingest`, `forecast`, `score`, `train`, `export`) that runs and exits. A scheduler container (supercronic, in the ml-python image) starts them. Postgres is the only store and the only interface between jobs. One training run at a time is enforced with a Postgres advisory lock. There is no long-running Python service, no gRPC and no Go API, and ml-python publishes no ports. Python still owns all ML. Supersedes DEC-001.
+- Evidence: the jobs are tested with the same Testcontainers setup as ingest, and a failed job is a non-zero exit code that the scheduler and the alerting see.
+- Revisit when: an outside consumer needs a queryable API or needs to trigger runs.
+
+### DEC-014: Static site built from a daily JSON export
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: architecture
+- Context: the site shows forecasts, scores and a leaderboard that change once a day. DEC-006 put Caddy in front of a Go API.
+- Decision: `epp export` writes versioned JSON, validated against JSON Schemas in `schemas/`. A static Vite and TypeScript site reads only that JSON and is published to static hosting with HTTPS and security headers. There is no API server, no write endpoint and no reverse proxy of our own, and the database is never reachable from outside the host. Supersedes DEC-006.
+- Evidence: daily data needs no per-request server; a static site has no server to patch, authenticate or rate limit.
+- Revisit when: data must be queried per request (custom ranges, several zones) or an outside consumer needs an API.
+
+### DEC-015: Run tracking and the model registry in Postgres, no MLflow
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: ml
+- Context: DEC-002 kept MLflow with artifacts on a local volume. With no services left (DEC-013), MLflow would be the only server besides Postgres.
+- Decision: every backtest and training run is a Postgres row with its reproducibility metadata (git SHA, `uv.lock` hash, data window, dataset hash, config, seed) and metrics. Model artifacts are files on a volume, referenced by checksum. The `production` alias is a row guarded by a unique index. A generated report gives the leaderboard with Diebold-Mariano tests. This replaces the MLflow part of DEC-002.
+- Evidence: one target and a handful of model families; the comparison needed is a leaderboard with significance tests, which a query and a report produce.
+- Revisit when: experiment comparisons become frequent enough that a tracking UI pays for itself.
+
+### DEC-016: Greek sources: HEnEx for the price, ADMIE for the forecasts
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: data
+- Context: the thesis already fetched the price from HEnEx result files and the forecasts from the ADMIE file API with short scripts (tag `1.0.0`: `data/get_SMP_files.py`, `data/ADMHE_files.py`, `data/isp_data.py`). They were removed in Phase 1, and Phase 2 first used ENTSO-E instead. The ENTSO-E API returns only the latest version of a forecast and no publication time, needs a token, and led to about 500 lines of client, parser and HTTP code. HEnEx and ADMIE are the original publishers (ENTSO-E republishes their data).
+- Decision: the day-ahead price comes from the HEnEx day-ahead result files, and the day-ahead load and RES forecasts from the ADMIE file API. Every published version is kept, and its `available_at` is the publication time the source records. The code follows the thesis scripts: `requests` with a timeout and retries, BeautifulSoup where a page must be read, `pandas.read_excel` for the files. ENTSO-E and its token are dropped. Supersedes DEC-011.
+- Evidence: probe on 2026-12-14: ADMIE lists both versions of `ISP1DayAheadLoadForecast` for 2020-11-02 and 2023-06-01 with `file_published` times on D-1 (09:20 and 13:20), and for 2026-12-14 (09:25 and 13:25). The HEnEx day-ahead archive page answers. Checked in Phase 2 (see `docs/data-availability.md`): the RES categories do answer JSON (the probe hit ADMIE's occasional HTML answer, which is retried), they are published about 09:20 to 09:25 and 13:20 to 13:25 Athens time, the files have two layouts split at 2025-10-01, and HEnEx files exist back to 2020-11-01.
+- Revisit when: a source stops publishing, its history has gaps the other could fill, or a series is needed that only ENTSO-E has.
+
+### DEC-017: Zero running cost
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: architecture
+- Context: this is a personal, non-commercial project. Nothing should need a paid API, a paid plan or a paid server.
+- Decision: only free data sources (HEnEx and ADMIE public files; Open-Meteo's free non-commercial tier, within its limits of 10,000 calls a day) and free hosting (the maintainer's own machine or a free tier for the jobs and Postgres; free static hosting such as GitHub Pages for the site). A source or service that needs payment is not added.
+- Evidence: the data volume is small (one bidding zone, a few series, daily batch jobs), well inside free limits.
+- Revisit when: a free tier disappears or its limits are reached.
+
+### DEC-018: Real HEnEx and ADMIE files as test fixtures
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: testing
+- Context: the parsers need tests on the real file layouts (both ADMIE layouts, the MTU change, both DST days). The HEnEx terms of use (https://www.enexgroup.gr/en/terms-of-use, section II) allow download and own analysis but prohibit republishing or redistribution without written consent. The ADMIE terms (https://www.admie.gr/en/terms-and-services) give no reuse licence. Generated files in the same layout were the alternative.
+- Decision: the maintainer chose to commit a small set of real files (5 HEnEx results files, 20 ADMIE forecast files with their listings, about 790 KB) under `ml-python/tests/fixtures/`, with the source and its terms named in the fixtures README.
+- Evidence: real files catch layout details that generated files would only copy from our own reading of them (for example the border assets that carry a neighbouring zone's price).
+- Revisit when: HEnEx or ADMIE objects, in which case the files are removed and replaced by generated ones.
+

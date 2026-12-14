@@ -5,27 +5,62 @@ Electricity Price Prediction: forecasting the Greek day-ahead electricity price.
 ## Layout (today)
 
 ```
-ml-python/   uv project, package epp in src/epp/ (config, logging, cli), tests in tests/
+ml-python/   uv project, package epp in src/epp/, tests in tests/, scripts/record_fixtures.py
+  src/epp/   config, logging, cli, timegrid, errors; ingest/ (henex, admie, openmeteo, web,
+             availability, checks, pipeline); store/ (db, observations)
+db/          migrations/ (dbmate, plain SQL; the only place tables are created)
+deploy/      docker-compose.yml (dev Postgres and the migrate job), .env.example
 docs/        PLAN.md (plan), decisions.md (decision log), archive/ (notes from the thesis)
 Makefile     task runner (`make` lists the recipes)
 ```
 
-The target layout (Go API, frontend, deploy, db) is in docs/PLAN.md. Directories are added in the phase that first needs them.
+The target layout (frontend, schemas, the scheduler in deploy) and the architecture (scheduled batch jobs, Postgres, a static site) are in docs/PLAN.md. Directories are added in the phase that first needs them.
 
 ## Commands
 
-Develop inside WSL (Ubuntu) with the checkout on the Linux filesystem, not under `/mnt/c`. Run from the repo root. Needs `make` and `uv`.
+Develop inside WSL (Ubuntu) with the checkout on the Linux filesystem, not under `/mnt/c`. Run from the repo root. Needs `make` and `uv`; Docker (Desktop with WSL integration) for the database and the integration tests.
 
 - `make setup`: install locked dependencies and the pre-commit hooks
 - `make lint`: ruff check, ruff format --check, mypy
 - `make fmt`: apply formatting and autofixes
-- `make test`: pytest with coverage
+- `make test`: unit tests with coverage (no Docker)
+- `make test-integration`: tests against a disposable Postgres (Testcontainers) migrated by the pinned dbmate image
+- `make test-live`: real ingest of the last 3 delivery days from HEnEx, ADMIE and Open-Meteo; needs Docker and the network
 - `make audit`: `uv audit` on the locked dependencies (fails on any known vulnerability)
 - `make lint-workflows`: actionlint and zizmor on `.github/workflows`
-- `make verify`: everything CI runs (lint, test, audit, lint-workflows). Run it before every push.
+- `make verify`: everything CI runs (lint, test, test-integration, audit, lint-workflows). Run it before every push.
+- `make migrate`: start the dev database (`deploy/docker-compose.yml`) and apply `db/migrations`. Needs `deploy/.env` (copy `deploy/.env.example`).
+- `make ingest SOURCE=all|henex|admie|openmeteo START=YYYY-MM-DD END=YYYY-MM-DD`: migrate, then ingest the delivery days `[START, END)`
 - `uv --directory ml-python run epp info`: run the CLI
 
 Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-python/.env.example`). The `.env` file is read from the working directory, and the commands above run in `ml-python/`.
+
+## Where to change what
+
+- **Add a series:** add a row to `series` in a new migration (never edit an applied one). For an ADMIE series also add its file category to `CATEGORIES` in `ingest/admie.py` and a rule in `ingest/availability.py`; for weather change `CITIES` or `VARIABLES` in `ingest/openmeteo.py` (a test checks they match the migration).
+- **Add a data source:** a fetcher and a parser in `ingest/<source>.py` (parser separate from the fetcher, input is the raw file or response; HTTP goes through `ingest/web.py`), an availability rule in `ingest/availability.py`, checks in `ingest/checks.py`, a flow in `ingest/pipeline.py`, a `--source` choice in `cli.py`, recorded fixtures with attribution in `tests/fixtures/README.md`.
+- **Change an availability rule:** only `ingest/availability.py`. Rows already stored keep their old `available_at`, and re-ingesting identical data inserts nothing, so record in `docs/decisions.md` how stored rows are handled.
+- **Add a migration:** a new file in `db/migrations/` with `-- migrate:up` and `-- migrate:down` (dbmate), named `YYYYMMDDHHMMSS_name.sql`. Python never creates or alters tables. Test it with `make test-integration` (it runs the real migrations, and down then up).
+- **Bump the Postgres or dbmate image:** only `deploy/docker-compose.yml`; the integration tests read the image references from it.
+
+## Common pitfalls
+
+- Naive datetimes. Every datetime is timezone-aware; the store rejects naive ones.
+- The delivery day is a Brussels (SDAC market time) day, not an Athens day. The boundary differs by one hour. Use `epp.timegrid`.
+- DST days have 92 or 100 quarter-hours (23 or 25 hourly values). Never assume 96 or 24 rows per day.
+- Prices before 2025-10-01 are hourly; from that day they are 15 minute. Parsers keep the document's resolution; expansion to 15 minutes is explicit (`expand_to_quarter_hours`).
+- HEnEx and ADMIE file times are Brussels wall-clock labels, while ADMIE `file_published` is Athens time. Never mix them: `file_published` is converted from Athens, `DELIVERY_MTU` and the ADMIE positions are localised in Brussels.
+- HEnEx rows include border assets (GR-IT, IT-GR, GR-BG, BG-GR) that carry a neighbouring zone's price. The price is the `LOAD` and `SUPPLY` rows, which always agree.
+- ADMIE has two layouts: a 4-row sheet with 48 half-hours up to 2025-09-30 and a 2-row sheet with 96 quarter-hours from 2025-10-01. Both have a blank spacer column, so read the positions from the header numbers, never from the column index.
+- ADMIE gives one value per position on DST days (new layout: always 96 positions). The nonexistent spring hour is dropped and the value of the repeated autumn hour is stored for both occurrences.
+- A day with no file is a warning until it is overdue (the day's publication lead plus 24 hours), then an error (`MissingDataError`) for 7 days; an older gap is a source gap and only a warning. `epp ingest --source all` runs every source and exits non-zero naming the failed ones.
+- ADMIE `file_published` has minute resolution and is in the stored key, so only the highest `_NN` upload per day and minute is kept.
+- ADMIE answers HTTP 200 with an HTML page instead of JSON when it is busy, so the listing is retried. Its firewall blocks an IP after bursts of downloads (HTTP 403, then refused connections), so downloads are paced.
+- The HEnEx yearly archives are 15 to 30 MB. They are cached under `EPP_DATA_DIR` (gitignored `data/`) and downloaded once. The current year has no archive and is read from the daily page.
+- Never UPDATE or DELETE `observation` rows. A revision is a new row with a later `available_at`.
+- Weather must be as issued. Never use the Historical Forecast or Previous Runs API, or observed or reanalysis data, as forecast inputs.
+- Open-Meteo runs not yet published (or older than 2024-03-14) answer HTTP 400. Recent ones are skipped with a warning; older ones are an error.
+- Secrets never reach logs or exceptions: only `SecretStr` settings are masked, so never put a credential in a URL that is logged.
 
 ## Rules
 

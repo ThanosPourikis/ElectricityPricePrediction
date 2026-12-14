@@ -1,8 +1,10 @@
 # Run `make` with no target to list the recipes. Recipes run from the repo root.
 .DEFAULT_GOAL := help
 UV := uv --directory ml-python
+COMPOSE := docker compose -f deploy/docker-compose.yml --env-file deploy/.env
+SOURCE ?= all
 
-.PHONY: help setup lint fmt test audit lint-workflows verify
+.PHONY: help setup lint fmt test test-integration test-live audit lint-workflows verify migrate ingest
 
 help: ## List the recipes
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -23,6 +25,12 @@ fmt: ## Apply formatting and autofixes
 test: ## Run the unit tests with a coverage report
 	$(UV) run pytest
 
+test-integration: ## Run the integration tests (needs Docker: Postgres and dbmate containers)
+	$(UV) run pytest -m integration
+
+test-live: ## Run the live tests against the real APIs (needs Docker and the network)
+	$(UV) run pytest -m live
+
 audit: ## Audit the locked dependencies for known vulnerabilities (uv audit is a preview feature)
 	$(UV) audit --locked --preview-features audit-command
 
@@ -30,4 +38,13 @@ lint-workflows: ## Lint the GitHub Actions workflows (actionlint) and audit them
 	uvx --from actionlint-py@1.7.12.25 actionlint
 	uvx zizmor@1.33.1 --no-progress .github/workflows
 
-verify: lint test audit lint-workflows ## Everything CI runs. Run before every push
+verify: lint test test-integration audit lint-workflows ## Everything CI runs. Run before every push
+
+migrate: ## Start the dev database and apply the migrations (needs deploy/.env)
+	$(COMPOSE) run --rm migrate
+
+ingest: ## Ingest data: make ingest SOURCE=all|henex|admie|openmeteo START=YYYY-MM-DD END=YYYY-MM-DD
+	@test -n "$(START)" || { echo "START is required, e.g. START=2025-10-25"; exit 1; }
+	@test -n "$(END)" || { echo "END is required, e.g. END=2025-10-27"; exit 1; }
+	@$(MAKE) --no-print-directory migrate
+	$(UV) run epp ingest --source $(SOURCE) --start $(START) --end $(END)
