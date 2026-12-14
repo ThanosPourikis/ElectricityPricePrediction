@@ -1,0 +1,107 @@
+# Decision log
+
+Append-only record of consequential decisions: architecture, ML method, data, security and tooling. [PLAN.md](PLAN.md) says what gets built and when; this file says why a choice was made and what evidence would change it.
+
+## How to use it
+
+- Read this log before reopening a recorded decision. If its conditions still hold, follow it.
+- Add a new entry for each consequential choice. Do not rewrite old entries: to change one, add a new entry, mark the old one `Superseded by DEC-NNN`, and say what evidence changed.
+- Keep entries short and concrete. Link code, tests, backtest runs or docs. Separate verified facts from assumptions.
+- ML decisions cite evidence: a backtest run, a metric table or a Diebold-Mariano result. A decision made before the evidence exists is `Proposed`.
+- Status is one of `Proposed`, `Accepted`, `Rejected`, `Superseded by DEC-NNN`.
+
+### Template
+
+```md
+### DEC-NNN: Short title
+
+- Status: Proposed | Accepted | Rejected | Superseded by DEC-NNN
+- Date: YYYY-MM-DD
+- Area: architecture | ml | data | security | tooling
+- Context: the problem and the constraints
+- Decision: what was chosen
+- Evidence: what supports it (links, numbers), or what would confirm it
+- Revisit when: the condition that would reopen it
+```
+
+## Decisions
+
+### DEC-001: Python owns all ML; a thin Go API serves results
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: architecture
+- Context: the product is a forecaster. The ML ecosystem is Python; a Go API is wanted for the product layer.
+- Decision: Python does ingestion, features, training, backtesting and the daily forecast, and writes results to Postgres. Go reads Postgres and serves the API. gRPC is used only for control calls (train, forecast, score, health). Phases 1 to 4 build the forecaster with no Go.
+- Evidence: forecasts are daily batch output, so serving needs no model in the request path.
+- Revisit when: a use case needs online inference per request.
+
+### DEC-002: No Feast, Redis or Garage
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: architecture
+- Context: the 2024 refactor plan (docs/archive/READMETODO.md) listed a feature store, Redis and S3-compatible storage.
+- Decision: leave them out. Features are built "as of" the issue time from Postgres; MLflow artifacts go on a local volume.
+- Evidence: one bidding zone, one daily batch forecast; three more services add no forecast quality.
+- Revisit when: online features or several deployments sharing artifacts are needed.
+
+### DEC-003: Thesis models are recreated, not ported
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: ml
+- Context: the 2021 code used a shuffled train/test split on time series and mismatched LSTM windows and scalers.
+- Decision: rebuild Ridge, KNN, XGBoost and LSTM from the problem definition. The thesis numbers are not a baseline.
+- Evidence: the leakage is in the 2021 code at tag `1.0.0`.
+- Revisit when: never; the old numbers cannot be made valid.
+
+### DEC-004: Keep 2020-2025 hourly history, expanded to 15 minutes
+
+- Status: Proposed
+- Date: 2026-12-14
+- Area: ml
+- Context: the day-ahead market moved to 15-minute periods for delivery from 1 Oct 2025, so post-change history is short.
+- Decision: expand hourly prices to 15 minutes, mark them `mtu_minutes=60`, and train on the full history.
+- Evidence: to come from the Phase 3 backtest, which compares this with training on post-change data only.
+- Revisit when: the Phase 3 comparison is in.
+
+### DEC-005: LEAR is the benchmark to beat
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: ml
+- Context: naive forecasts are easy to beat and say little about a model's value.
+- Decision: every model is compared with the EPF naive forecast and with LEAR (lasso autoregressive), with Diebold-Mariano tests. A model "wins" only if it beats LEAR significantly.
+- Evidence: LEAR is the standard open benchmark in the electricity price forecasting literature.
+- Revisit when: a stronger open benchmark becomes standard.
+
+### DEC-006: Caddy instead of Nginx, no micro-cache
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: architecture
+- Context: the 2024 plan used Nginx with a micro-cache on `/`.
+- Decision: use Caddy as the reverse proxy (automatic HTTPS, short config). No micro-cache. If the host already runs a proxy (for example Coolify), use it.
+- Evidence: the frontend is static files, so a cache in front of it gains nothing.
+- Revisit when: a page is rendered per request and is expensive.
+
+### DEC-007: GitHub-hosted runners
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: security
+- Context: self-hosted runners are used elsewhere.
+- Decision: CI runs on GitHub-hosted runners.
+- Evidence: the repository is public, so hosted minutes are free, and a self-hosted runner would run code from fork pull requests.
+- Revisit when: the repository becomes private. A deploy-only runner that never runs pull request code is a separate decision.
+
+### DEC-008: `uv audit` for the dependency audit
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: tooling
+- Context: pip-audit with `--strict` fails on the local editable package, and the workaround uninstalled it after every audit.
+- Decision: use `uv audit --locked` (a uv preview feature) on the lock file.
+- Evidence: checked on 2026-12-14 that it exits non-zero for a lock file with a known-vulnerable package.
+- Revisit when: `uv audit` changes behaviour, or leaves preview.

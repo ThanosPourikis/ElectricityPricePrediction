@@ -1,19 +1,33 @@
-# Thesis
-## Data Visualtion Platform and Electricity Price Prediction
-### Using Sk-learn(Linear Regression,K-NN),XGBOOST,LSTM
-### For a live demo [click here](https://thanospourikis.pythonanywhere.com)
+# Electricity Price Prediction
 
-### Data Visualization
-![alt text](static/index.png)
-### Corrolation
-![alt text](static/cor.png)
-### Linear Model
-![alt text](static/linear.png)
-### KnnR Model
-![alt text](static/KnnR.png)
-### Xgboost Model
-![alt text](static/XgBoost.png)
-### Lstm Model
-![alt text](static/lstm.png)
-### Hybrid Model
-![alt text](static/hybrid.png)
+Day-ahead electricity price forecasting for Greece. The project is being rewritten phase by phase: a Python ML core first, then a Go API and a frontend. Progress and decisions are tracked in [docs/PLAN.md](docs/PLAN.md).
+
+The original 2021 thesis code and results are at tag [`1.0.0`](https://github.com/ThanosPourikis/ElectricityPricePrediction/tree/1.0.0).
+
+## Quickstart
+
+Prerequisites: [uv](https://docs.astral.sh/uv/) and [just](https://github.com/casey/just).
+
+```sh
+just setup
+just verify
+uv --directory ml-python run epp info
+```
+
+## Configuration
+
+Settings are read from `EPP_*` environment variables or from `ml-python/.env`. Copy the example and edit it:
+
+```sh
+cp ml-python/.env.example ml-python/.env
+```
+
+The `.env` file is read from the working directory, so the commands above (which run in `ml-python/`) pick it up. It is gitignored.
+
+## Logs
+
+Each run writes a rotating JSON log to `ml-python/logs/epp.log` (path, level and rotation size come from the `EPP_LOG_*` settings) and a readable log to stderr. Secret values are masked.
+
+## Contributing
+
+See [AGENTS.md](AGENTS.md) for commands and rules, and [docs/decisions.md](docs/decisions.md) for why things are the way they are.

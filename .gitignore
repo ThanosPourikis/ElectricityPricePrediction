@@ -1,20 +1,28 @@
-/venv/
-/Untitled 1.ods
-/lstm_single_input
-/all_files_isp1/
+# Python
 __pycache__/
-.idea/dataSources.local.xml
-.idea/dataSources.xml
-.vscode
-/isp1_results/
-export.csv
-test.csv
-smp_files
-config.py
-test.json
-units/
-*\.log
-tet.txt
-/metrics
-test.py
-/.idea/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+dist/
+build/
+
+# Project output
+logs/
+data/
+mlruns/
+*.db
+*.sqlite
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
