@@ -128,7 +128,7 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 
 ### DEC-011: Own ENTSO-E client instead of entsoe-py
 
-- Status: Accepted
+- Status: Superseded by DEC-016
 - Date: 2026-12-14
 - Area: data
 - Context: storage is bitemporal, and the parser must be tested on recorded responses across DST changes, curve types and the October 2025 MTU change. entsoe-py 1.0.0 (checked 2026-12-14) returns pandas objects without the document metadata, has no request timeout by default, waits 60 s between retries, and pulls in pandas, requests, pytz and beautifulsoup4.
@@ -175,3 +175,23 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Decision: every backtest and training run is a Postgres row with its reproducibility metadata (git SHA, `uv.lock` hash, data window, dataset hash, config, seed) and metrics. Model artifacts are files on a volume, referenced by checksum. The `production` alias is a row guarded by a unique index. A generated report gives the leaderboard with Diebold-Mariano tests. This replaces the MLflow part of DEC-002.
 - Evidence: one target and a handful of model families; the comparison needed is a leaderboard with significance tests, which a query and a report produce.
 - Revisit when: experiment comparisons become frequent enough that a tracking UI pays for itself.
+
+### DEC-016: Greek sources: HEnEx for the price, ADMIE for the forecasts
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: data
+- Context: the thesis already fetched the price from HEnEx result files and the forecasts from the ADMIE file API with short scripts (tag `1.0.0`: `data/get_SMP_files.py`, `data/ADMHE_files.py`, `data/isp_data.py`). They were removed in Phase 1, and Phase 2 first used ENTSO-E instead. The ENTSO-E API returns only the latest version of a forecast and no publication time, needs a token, and led to about 500 lines of client, parser and HTTP code. HEnEx and ADMIE are the original publishers (ENTSO-E republishes their data).
+- Decision: the day-ahead price comes from the HEnEx day-ahead result files, and the day-ahead load and RES forecasts from the ADMIE file API. Every published version is kept, and its `available_at` is the publication time the source records. The code follows the thesis scripts: `requests` with a timeout and retries, BeautifulSoup where a page must be read, `pandas.read_excel` for the files. ENTSO-E and its token are dropped. Supersedes DEC-011.
+- Evidence: probe on 2026-12-14: ADMIE lists both versions of `ISP1DayAheadLoadForecast` for 2020-11-02 and 2023-06-01 with `file_published` times on D-1 (09:20 and 13:20), and for 2026-12-14 (09:25 and 13:25). The HEnEx day-ahead archive page answers. To check in Phase 2: the RES forecast categories (they gave no JSON in the probe), the time zone of `file_published`, the file layouts around the October 2025 MTU change, and HEnEx files back to 2020-11.
+- Revisit when: a source stops publishing, its history has gaps the other could fill, or a series is needed that only ENTSO-E has.
+
+### DEC-017: Zero running cost
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: architecture
+- Context: this is a personal, non-commercial project. Nothing should need a paid API, a paid plan or a paid server.
+- Decision: only free data sources (HEnEx and ADMIE public files; Open-Meteo's free non-commercial tier, within its limits of 10,000 calls a day) and free hosting (the maintainer's own machine or a free tier for the jobs and Postgres; free static hosting such as GitHub Pages for the site). A source or service that needs payment is not added.
+- Evidence: the data volume is small (one bidding zone, a few series, daily batch jobs), well inside free limits.
+- Revisit when: a free tier disappears or its limits are reached.

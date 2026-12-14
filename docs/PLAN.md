@@ -21,7 +21,7 @@ The repo started as a 2021 thesis: forecasting the Greek day-ahead electricity p
 A best-practice review against the EPF (electricity price forecasting) literature and standard engineering practice. Each item is folded into the sections below; this list is only the changelog.
 
 **ML**
-1. **Availability rules per series.** The issue time must come after each input is actually published. Reading of the ENTSO-E transparency rules (to be confirmed): the day-ahead load forecast is due 2 h before gate closure, but the day-ahead wind/solar forecast is only due by 18:00 Brussels time on D-1, after gate closure. Phase 2 measures real publication times, and the issue time or the feature set is adjusted to match. The load forecast deadline (D-1 10:00 Brussels) is 11:00 Athens, after the planned 10:00 Athens issue time, so the study decides between a later issue time and dropping that input.
+1. **Availability rules per series.** The issue time must come after each input is actually published. ADMIE records the publication time of every forecast version (for example 09:20 and 13:20 Athens on D-1, to be confirmed), so `available_at` is the real publication time, not a rule. Phase 2 confirms the issue time against these times.
 2. **Vintages are kept (bitemporal storage).** Upserts that overwrite revised values destroy what was known at issue time. Raw data is append-only with `available_at`, and features read "the latest vintage available at issue time".
 3. **Weather as forecast, never as observed.** Features for day D use weather forecasts as issued before the issue time (lead about 14-38 h). Reanalysis or observed weather for day D is leakage. Per-city values are stored; aggregation is a feature choice tested in the backtest. As-issued weather exists only from 2024-03-14 (DEC-012).
 4. **Stronger benchmarks.** Add the standard EPF naive (same hour last week for Mon/Sat/Sun, yesterday otherwise) and LEAR (lasso autoregressive), the usual open benchmark. A model only "wins" if it beats LEAR.
@@ -31,13 +31,13 @@ A best-practice review against the EPF (electricity price forecasting) literatur
 8. **Reproducible runs.** Every training and backtest run records git SHA, `uv.lock` hash, data window, dataset hash, config and seed.
 9. **Data quality and missing inputs.** Ingest checks (rows per day 92/96/100, duplicates, price bounds, gaps). If an input is missing at issue time, the job falls back to the naive forecast and flags it.
 10. **Daily live scoring** once day D prices are published, stored in a table and shown in the frontend. This is the cheap monitoring that replaces Evidently for now.
-11. **Delivery-day time zone.** Storage, checks and availability rules use Brussels (SDAC market time) days. Athens and Brussels change DST at the same UTC instant, so both have the same 92/96/100-row days; only the day boundary differs by one hour. Which day all four series follow (price, load forecast, wind and solar) is confirmed on the first real ENTSO-E recordings, not only for the price document.
+11. **Delivery-day time zone.** Storage and checks use Brussels (SDAC market time) days. Athens and Brussels change DST at the same UTC instant, so both have the same 92/96/100-row days; only the day boundary differs by one hour. Phase 2 confirms which day and time zone the HEnEx and ADMIE files use.
 
 **Engineering**
 1. **YAGNI in Phase 1:** only the dependencies and `make` targets that Phase 1 uses. Each later phase adds its own.
 2. **`docs/PLAN.md` is public:** neutral voice. From Phase 1 the repo copy is the source of truth.
 3. **One migration tool, plain SQL:** dbmate (DEC-010). Python never creates tables.
-4. **CI split:** unit tests plus integration tests on a disposable Postgres (Testcontainers) on every PR (fixtures only). Live-API tests run in a manual or nightly workflow that holds the ENTSO-E token.
+4. **CI split:** unit tests plus integration tests on a disposable Postgres (Testcontainers) on every PR (fixtures only). Live tests against the real sources run in a manual or nightly workflow.
 5. **Property-based tests** (hypothesis) for the time grid and DST code, and a coverage report.
 6. **torch in its own dependency group** from the CPU wheel index, so core installs and CI stay light.
 7. **Branch protection on `main`** once CI exists: PR required, CI green, linear history. The maintainer sets it in the GitHub UI.
@@ -45,7 +45,7 @@ A best-practice review against the EPF (electricity price forecasting) literatur
 9. **Robust ingestion:** timeouts, retries with backoff, and API rate limits respected.
 10. **Idempotent jobs:** a forecast rerun for the same issue date and model replaces its rows; only one training job runs at a time.
 11. **Logs in containers:** JSON to stdout, plus the rotating file on a mounted `logs` volume.
-12. **Postgres backups** in Phase 7, and **data attribution** for ENTSO-E and Open-Meteo in the frontend.
+12. **Postgres backups** in Phase 7, and **data attribution** for HEnEx, ADMIE and Open-Meteo in the frontend.
 13. **Caddy instead of Nginx, no micro-cache.** Superseded by the architecture review below: with a static site there is no reverse proxy of our own.
 14. **Ideas from a sibling project:** an append-only decision log (`docs/decisions.md`), zizmor and actionlint on the workflows, an em dash pre-commit hook, `make verify`, and a pre-production "no compatibility shims" rule (Phase 1); Testcontainers for integration tests, and "where to change what" and pitfalls sections in AGENTS.md (Phase 2 on); the release-to-GHCR deploy flow, and Renovate for image digests (Phase 7).
 15. **Development in WSL, `make` instead of `just`.** Development moves into WSL (Ubuntu), with the checkout on the Linux filesystem. There `make` is native and matches the maintainer's other projects, so the `justfile` becomes a `Makefile` (DEC-009).
@@ -57,7 +57,8 @@ The earlier architecture (a Go API, gRPC control calls to a Python service, Cadd
 1. **Batch jobs, no services (DEC-013).** Every task is an `epp` CLI command started by a scheduler. No gRPC, no long-running Python service, no Go API.
 2. **Static site from a daily JSON export (DEC-014).** No API server, no write endpoints, no reverse proxy of our own.
 3. **Run tracking and the model registry in Postgres (DEC-015).** No MLflow server.
-4. **One small host.** Postgres, the scheduler and backups run with Docker Compose on one host; the site is on static hosting.
+4. **One small host, zero cost (DEC-017).** Postgres, the scheduler and backups run with Docker Compose on one free host (the maintainer's machine or a free tier); the site is on free static hosting.
+5. **Greek sources back (DEC-016).** The price comes from HEnEx and the forecasts from ADMIE, as in the thesis, with every published version kept. ENTSO-E is dropped.
 
 ## Architecture (decided)
 
@@ -79,7 +80,7 @@ scheduler (supercronic) ─► epp ingest | forecast | score | train | export
 
 ## Forecasting problem (being confirmed in Phase 2)
 
-- **Target:** Greek day-ahead clearing price, bidding zone `10YGR-HTSO-----Y`.
+- **Target:** the Greek day-ahead market clearing price, as published by HEnEx.
 - **Issue time:** D-1 at 10:00 Europe/Athens, before the 13:00 Athens (12:00 CET) gate closure. **Horizon:** every quarter-hour of day D. Phase 2 checks this against the measured publication time of every input and moves the issue time (or drops the late input) if needed. Known conflict: the day-ahead load forecast is only due at 11:00 Athens.
 - **Grid:**
   - The canonical grid is 15 minutes, in UTC (`timestamptz`). Delivery days are Brussels days. DST days have 92 or 100 quarter-hours.
@@ -99,7 +100,7 @@ db/migrations/    plain SQL (dbmate)
 AGENTS.md  CLAUDE.md (-> @AGENTS.md)  Makefile  .github/workflows/  docs/PLAN.md (this plan)
 ```
 
-Directories appear in the phase that first needs them, not earlier. The old code is removed in Phase 1. The thesis stays available at tag `1.0.0`.
+Directories appear in the phase that first needs them, not earlier. The old code was removed in Phase 1 and stays available at tag `1.0.0`; its HEnEx and ADMIE scripts are the base for Phase 2 ingestion.
 
 ## Development environment
 
@@ -116,7 +117,9 @@ Directories appear in the phase that first needs them, not earlier. The old code
 
 ## Engineering standards (apply to every phase)
 
-- **The old code is not a reference.** Recreate the behaviour from the problem definition in this plan. Old code is read only to recover domain knowledge (data sources, file formats, column meanings).
+- **Reuse what worked in the old code.** The thesis data acquisition (HEnEx and ADMIE scripts at tag `1.0.0`) is the base for ingestion. Its ML code is not reused: it had leakage (DEC-003).
+- **Libraries before own code.** Use established libraries (pandas, requests, BeautifulSoup, statsmodels, scikit-learn) instead of writing parsers, HTTP layers or date logic ourselves. Own code is for what no library does: the availability rules, the bitemporal store, the features and the evaluation.
+- **Zero cost (DEC-017).** Only free data sources and free hosting.
 - **YAGNI.** Each phase adds only the dependencies, targets, directories and config it uses.
 - **Current versions everywhere:**
   - The newest stable CPython that the heavy ML wheels support (check torch, xgboost and lightgbm wheels before pinning; fall back one minor version if needed).
@@ -134,7 +137,7 @@ Directories appear in the phase that first needs them, not earlier. The old code
   - One setup in `epp/logging.py` (stdlib `logging`), configured once at the entry points.
   - Human-readable console output, plus rotating JSON log files under `logs/` (size-based rotation, path and level from settings). In containers: JSON to stdout, and the file on a mounted volume.
   - `logs/` is gitignored. Secret settings are `SecretStr`, and a test checks they are redacted.
-- **External calls:** explicit timeouts, retries with exponential backoff on transient errors, rate limits respected, and every failure logged with the request context (never the token).
+- **External calls:** explicit timeouts, retries with exponential backoff on transient errors, rate limits respected, and every failure logged with the request context (never a secret).
 - **Testing:** unit tests use only fixtures. `integration` tests use a disposable Postgres. `live` tests call real APIs and run only manually or nightly.
 - **Security:**
   - Secrets only from the environment or `.env` (gitignored). Commit only `.env.example`.
@@ -142,7 +145,7 @@ Directories appear in the phase that first needs them, not earlier. The old code
   - Dependabot keeps uv, GitHub Actions and the compose images updated, and later npm and the Dockerfile base image.
   - GitHub Actions pinned to commit SHAs, least-privilege `permissions:` per workflow.
   - Parameterised SQL only.
-- **Data licensing:** Open-Meteo data is CC BY 4.0, attributed as "Weather data by Open-Meteo.com". Check the ENTSO-E terms before committing recorded ENTSO-E fixtures. Show attribution in the README and the frontend.
+- **Data licensing:** Open-Meteo data is CC BY 4.0, attributed as "Weather data by Open-Meteo.com". Check the HEnEx and ADMIE terms before committing their files as fixtures. Show attribution in the README and the frontend.
 - **Decision log:** consequential choices go in `docs/decisions.md` (append-only, with evidence). The plan says what and when; the log says why.
 
 ## Phases
@@ -176,14 +179,15 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 
 ### Phase 2: Data ingestion and storage (in progress)
 - **Migrations:** dbmate (DEC-010), plain SQL in `db/migrations/`, run from its pinned container image by `make migrate` against a dev Postgres 19 in `deploy/docker-compose.yml`. Python never creates tables.
-- `epp/ingest/entsoe.py`: day-ahead prices, day-ahead total load forecast, and day-ahead wind/solar forecast for Greece, through an own small client and XML parser (DEC-011). Token from `.env` (the maintainer registers for it).
+- `epp/ingest/henex.py`: the day-ahead market clearing price from the HEnEx day-ahead result files (yearly archives and the daily publications page), based on the thesis script `data/get_SMP_files.py`. `epp/ingest/admie.py`: the day-ahead load and RES forecasts from the ADMIE file API (`getOperationMarketFilewRange`), every published version with its `file_published` time, based on `data/ADMHE_files.py` and `data/isp_data.py` (DEC-016). Built on `requests`, BeautifulSoup and `pandas.read_excel`. No token.
 - `epp/ingest/openmeteo.py`: weather **forecasts as issued** for the 6 thesis cities (Athens, Thessaloniki, Patra, Pireas, Hraklio, Larissa): temperature, wind, cloud cover, shortwave radiation. Source: the 00 and 12 UTC runs of ECMWF IFS from Open-Meteo's Single Runs API, which go back to 2024-03-14; there is no as-issued weather before that (DEC-012). Per-city values are stored; no aggregation at ingest.
-- `epp/store/`: a `series` table (id, source, unit) and an append-only `observation` table keyed by `(series_id, ts_utc, available_at)`, with `resolution_minutes`, `issued_at` (weather model run) and `retrieved_at`. Weather rows are one vintage per run. An ENTSO-E value gets its rule time when first seen; a changed value later is a new vintage stamped with the later of its fetch time and the rule time. Re-ingesting identical data is a no-op. An "as of" query returns the latest vintage with `available_at <= t`. `epp/ingest/availability.py` is the one place that sets `available_at`.
-- **Availability study (required output):** for each series, the measured publication time from live pulls and the documented deadline, written to `docs/data-availability.md`. It sets the availability rule each series uses in history (where the API gives no publication time) and confirms or moves the issue time. Also confirms the delivery-day time zone.
+- `epp/store/`: a `series` table (id, source, unit) and an append-only `observation` table keyed by `(series_id, ts_utc, available_at)`, with `resolution_minutes`, `issued_at` (the publication time of an ADMIE version, or the weather model run) and `retrieved_at`. Every ADMIE version and every weather run is its own vintage. A HEnEx price gets its publication time. Re-ingesting identical data is a no-op. An "as of" query returns the latest vintage with `available_at <= t`. `epp/ingest/availability.py` is the one place that sets `available_at`.
+- **Availability study (required output):** for each series, the publication times the sources record (ADMIE versions over the whole history) and how HEnEx results are timed, written to `docs/data-availability.md`. It confirms or moves the issue time and confirms the delivery-day time zone. First checks: the ADMIE RES forecast categories, the time zone of `file_published`, the file layouts around the October 2025 MTU change, and HEnEx files back to 2020-11.
 - **Data checks** at ingest: every delivery day covered exactly once (92/96/100 quarter-hours, or 23/24/25 hourly), duplicates, prices inside the SDAC limits (-600 and 4000 EUR/MWh). A failed check stops the run with a clear log; months and model runs already written stay.
-- Fixtures under `tests/fixtures/`: recorded Open-Meteo runs, and ENTSO-E responses for three short windows (the Oct 2025 MTU change, the Oct 2025 and Mar 2026 DST changes), recorded with `scripts/record_fixtures.py`. Until the token exists, the ENTSO-E fixtures are synthetic.
-- Integration tests start Postgres with Testcontainers, so `make test-integration` runs the same way locally and in CI. A `live` workflow (manual and nightly, token as a secret) runs a real 7-day ingest.
+- Fixtures under `tests/fixtures/`: real HEnEx and ADMIE files and Open-Meteo runs for three short windows (the Oct 2025 MTU change, the Oct 2025 and Mar 2026 DST changes), kept small.
+- Integration tests start Postgres with Testcontainers, so `make test-integration` runs the same way locally and in CI. A `live` workflow (manual and nightly, no secrets needed) runs a real 7-day ingest.
 - `make migrate`, `make ingest`, `make test-integration` and `make test-live` targets. `make verify` includes the integration tests.
+- **Rework on this branch:** the first implementation used ENTSO-E with an own client, parser and HTTP layer. It is replaced by the HEnEx and ADMIE ingestion above, with pandas and existing libraries, so the code shrinks; the store, availability module, checks, Open-Meteo ingestion and tests are kept where they still fit.
 - AGENTS.md gains a "Where to change what" table (add a data source, add a series) and a "Common pitfalls" section, extended in each later phase.
 - **Done when:** unit tests (with hypothesis) cover parsing, time zones, DST and the MTU change; the integration test loads fixtures into Postgres and checks row counts and the "as of" query; the live workflow passes once with the live test run, not skipped; the availability doc exists.
 
@@ -227,11 +231,11 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 
 ### Phase 6: Export and static site
 - `epp export`: versioned JSON (a schema version in every file) for recent prices with forecasts and the P10-P90 band, daily scores, the leaderboard, and data status (last ingest, fallback days). Written atomically to an output directory, and validated against the JSON Schemas in `schemas/`.
-- `frontend/` (Vite, TypeScript strict, eslint, committed lockfile, audit in CI): actual vs forecast with the band, the leaderboard, recent live scores, the feature/driver view, and attribution for ENTSO-E and Open-Meteo. It reads only the exported JSON.
+- `frontend/` (Vite, TypeScript strict, eslint, committed lockfile, audit in CI): actual vs forecast with the band, the leaderboard, recent live scores, the feature/driver view, and attribution for HEnEx, ADMIE and Open-Meteo. It reads only the exported JSON.
 - **Done when:** the export test validates against the schemas; the frontend builds and its tests pass against fixture JSON validated by the same schemas; a Playwright smoke test loads the built site.
 
 ### Phase 7: Deploy
-- Hosting chosen at phase start: one small Linux host with Docker for Postgres, the scheduler and backups, and static hosting for the site with HTTPS and security headers (CSP, `X-Content-Type-Options`, `Referrer-Policy`, HSTS).
+- Hosting chosen at phase start, at zero cost (DEC-017): the maintainer's own always-on machine or a free tier for Postgres, the scheduler and backups, and free static hosting (for example GitHub Pages) for the site with HTTPS and security headers (CSP, `X-Content-Type-Options`, `Referrer-Policy`, HSTS).
 - After each export the scheduler publishes the JSON to the static host with a credential scoped to that site only. The site itself is published on release.
 - On merge to `main`, CI builds the ml-python image, scans it and pushes it to GHCR; the host runs a tagged release. Consider Renovate then, for image digests and a weekly lock file refresh.
 - Scheduled `pg_dump` backups to a volume, with a tested restore.
@@ -252,17 +256,15 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 
 ## Decisions
 
-Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML) to DEC-015 (run tracking in Postgres). DEC-001 and DEC-006 are superseded by DEC-013 and DEC-014. New decisions are added there, not here.
+Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML) to DEC-017 (zero running cost). DEC-001, DEC-006 and DEC-011 are superseded by DEC-013, DEC-014 and DEC-016. New decisions are added there, not here.
 
 ## Open questions
 
-- An ENTSO-E API token is needed to finish Phase 2 (real fixtures, the live workflow, the availability study).
-- Phase 2 availability study: the issue time, given the load forecast deadline at 11:00 Athens, and whether the day-ahead wind and solar forecasts are published before gate closure.
-- The ENTSO-E terms for committing recorded responses as fixtures.
-- Backfilled ENTSO-E values get the rule time as `available_at` even when ENTSO-E holds a later resubmission (a corrected price, or a TSO forecast resubmitted after D-1). The API returns only the latest version, so history can contain values that were not knowable at issue time. The availability study measures how often this happens, and the Phase 3 leakage review decides how to handle it.
+- Phase 2 availability study: the issue time, given the ADMIE versions published at about 09:20 and 13:20 on D-1.
+- The HEnEx and ADMIE terms for committing their files as fixtures.
 - Gas (TTF) and carbon (EUA) prices drive Greek prices, but no free, clean source is known. Worth looking for one in Phase 3, or skip?
 - A LICENSE for the public repo (MIT, or none)?
-- Hosting target for Phase 7 (the host for the jobs and the static hosting for the site), and whether to retire the old pythonanywhere demo.
+- Hosting target for Phase 7 at zero cost (the host for the jobs and Postgres, and the static hosting for the site), and whether to retire the old pythonanywhere demo.
 
 ## Verification (end to end)
 
