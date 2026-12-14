@@ -22,3 +22,11 @@ repos:
       - id: detect-private-key
       - id: mixed-line-ending
         args: [--fix=lf]
+  - repo: local
+    hooks:
+      - id: no-em-dash
+        name: no em dashes
+        language: pygrep
+        # The UTF-8 bytes of an em dash (pygrep matches bytes).
+        entry: '\xe2\x80\x94'
+        types: [text]

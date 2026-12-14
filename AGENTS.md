@@ -6,7 +6,7 @@ Electricity Price Prediction: forecasting the Greek day-ahead electricity price.
 
 ```
 ml-python/   uv project, package epp in src/epp/ (config, logging, cli), tests in tests/
-docs/        PLAN.md (plan), archive/ (notes from the thesis)
+docs/        PLAN.md (plan), decisions.md (decision log), archive/ (notes from the thesis)
 justfile     task runner
 ```
 
@@ -21,12 +21,17 @@ Run from the repo root. Needs `uv` and `just`.
 - `just fmt`: apply formatting and autofixes
 - `just test`: pytest with coverage
 - `just audit`: `uv audit` on the locked dependencies (fails on any known vulnerability)
+- `just lint-workflows`: actionlint and zizmor on `.github/workflows`
+- `just verify`: everything CI runs (lint, test, audit, lint-workflows). Run it before every push.
 - `uv --directory ml-python run epp info`: run the CLI
 
 Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-python/.env.example`). The `.env` file is read from the working directory, and the commands above run in `ml-python/`.
 
 ## Rules
 
+- Read [docs/decisions.md](docs/decisions.md) before reopening a recorded decision. Record each new consequential choice there; ML decisions cite backtest evidence.
+- Update together: a change of direction updates `docs/PLAN.md` (and `docs/decisions.md` if it changes a decision) in the same PR. A new setting updates `ml-python/.env.example`. A new command updates the `justfile`, this file and the README.
+- Pre-production: nothing is deployed yet. Do not add compatibility shims, aliases, fallbacks or migrations kept only to preserve old behaviour or the 2021 code. Change to one intended design and update code, tests and docs together. Real resilience (retries, fallback forecasts on missing inputs) is not a shim.
 - uv only: no pip, no `requirements*.txt`. Commit `uv.lock`.
 - Python: mypy strict, ruff clean, pydantic-settings for config, `pathlib`, `zoneinfo`, timezone-aware datetimes only.
 - No `print`. Log through `epp.logging` (configured once at the entry point). No bare `except` and no swallowed exceptions.
@@ -35,4 +40,4 @@ Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-p
 - Test fixtures live under `ml-python/tests/fixtures/` and stay small.
 - Add only the dependencies, directories and `just` targets the current phase uses (YAGNI).
 - Conventional Commits. One PR per phase, squash merge. No AI attribution in commits or PRs.
-- No em dashes in any written text.
+- No em dashes in any written text (a pre-commit hook rejects them).

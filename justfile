@@ -26,3 +26,11 @@ test:
 # Audit the locked dependencies for known vulnerabilities (uv audit is still a preview feature).
 audit:
     uv --directory ml-python audit --locked --preview-features audit-command
+
+# Lint the GitHub Actions workflows (actionlint) and audit them for security problems (zizmor).
+lint-workflows:
+    uvx --from actionlint-py@1.7.12.25 actionlint
+    uvx zizmor@1.33.1 --no-progress .github/workflows
+
+# Everything CI runs. Run before every push.
+verify: lint test audit lint-workflows

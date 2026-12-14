@@ -37,7 +37,7 @@ A best-practice review against the EPF (electricity price forecasting) literatur
 1. **YAGNI in Phase 1:** only the dependencies and `just` targets that Phase 1 uses. Each later phase adds its own.
 2. **`docs/PLAN.md` is public:** neutral voice. From Phase 1 the repo copy is the source of truth.
 3. **One migration tool, plain SQL**, chosen in Phase 2. Python never creates tables.
-4. **CI split:** unit tests plus integration tests on a Postgres service container on every PR (fixtures only). Live-API tests run in a manual or nightly workflow that holds the ENTSO-E token.
+4. **CI split:** unit tests plus integration tests on a disposable Postgres (Testcontainers) on every PR (fixtures only). Live-API tests run in a manual or nightly workflow that holds the ENTSO-E token.
 5. **Property-based tests** (hypothesis) for the time grid and DST code, and a coverage report.
 6. **torch in its own dependency group** from the CPU wheel index, so core installs and CI stay light.
 7. **Branch protection on `main`** once CI exists: PR required, CI green, linear history. The maintainer sets it in the GitHub UI.
@@ -47,6 +47,7 @@ A best-practice review against the EPF (electricity price forecasting) literatur
 11. **Logs in containers:** JSON to stdout, plus the rotating file on a mounted `logs` volume.
 12. **Postgres backups** in Phase 7, and **data attribution** for ENTSO-E and Open-Meteo in the frontend.
 13. **Caddy instead of Nginx, no micro-cache.** Caddy gives automatic HTTPS with a few lines of config. The frontend is static, so a cache in front of it gains nothing.
+14. **Ideas from a sibling project (vreskourea):** an append-only decision log (`docs/decisions.md`), zizmor and actionlint on the workflows, an em dash pre-commit hook, `just verify`, and a pre-production "no compatibility shims" rule (Phase 1); Testcontainers for integration tests, and "where to change what" and pitfalls sections in AGENTS.md (Phase 2 on); the release-to-GHCR and Coolify deploy flow, and Renovate for image digests (Phase 7).
 
 ## Architecture (decided)
 
@@ -126,6 +127,7 @@ Directories appear in the phase that first needs them, not earlier. The old code
   - GitHub Actions pinned to commit SHAs, least-privilege `permissions:` per workflow.
   - Parameterised SQL only. No debug mode in any server config.
 - **Data licensing:** check the ENTSO-E and Open-Meteo terms before committing fixtures, and show attribution in the frontend.
+- **Decision log:** consequential choices go in `docs/decisions.md` (append-only, with evidence). The plan says what and when; the log says why.
 
 ## Phases
 
@@ -150,8 +152,9 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 - `justfile` targets: `setup`, `lint`, `fmt`, `test`, `audit`. Later phases add theirs.
 - `AGENTS.md`: commands, layout, the "no leakage" and availability rules, where fixtures live, "never commit data or secrets". `CLAUDE.md` points to it.
 - `.gitignore` for `data/`, `logs/`, `mlruns/`, `.env`. Commit only `.env.example`.
-- CI (SHA-pinned, least-privilege, uv cache): `uv sync --locked`, ruff, mypy, pytest with coverage report, gitleaks, dependency audit.
-- Dependabot for `uv` and `github-actions`. pre-commit: ruff, gitleaks, a 500 KB file limit.
+- CI (SHA-pinned, least-privilege, uv cache): `uv sync --locked`, ruff, mypy, pytest with coverage report, gitleaks, dependency audit, and actionlint plus zizmor on the workflows. Tool versions (uv, just) are pinned in the workflow.
+- Dependabot for `uv` and `github-actions`. pre-commit: ruff, gitleaks, a 500 KB file limit, and an em dash check.
+- `just verify` runs everything CI runs. `docs/decisions.md` records the decisions made so far.
 - **After merge (maintainer, GitHub UI):** a ruleset on `main` requiring a PR, the CI checks and linear history.
 - **Done when:** `just lint test` passes on a clean clone; `uv run epp --help` writes a rotating log under `logs/`; the redaction test passes; the audit is clean; CI is green.
 
@@ -163,8 +166,9 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 - **Availability study (required output):** for each series, the measured publication time from live pulls and the documented deadline, written to `docs/data-availability.md`. It sets the availability rule each series uses in history (where the API gives no publication time) and confirms or moves the issue time. Also confirms the delivery-day time zone.
 - **Data checks** at ingest: rows per day (92/96/100, or 23/24/25 hourly), duplicates, gaps, prices inside the market's min/max clearing limits. A failed check stops the run with a clear log.
 - Fixtures: about 3 weeks of recorded responses, including a DST change and the Oct 2025 MTU change, under `tests/fixtures/`.
-- CI: integration tests against a Postgres service container. A `live` workflow (manual and nightly, token as a secret) runs a real 7-day ingest.
+- Integration tests start Postgres with Testcontainers, so `just test-integration` runs the same way locally and in CI. A `live` workflow (manual and nightly, token as a secret) runs a real 7-day ingest.
 - `just ingest` and `just test-integration` targets.
+- AGENTS.md gains a "Where to change what" table (add a data source, add a series) and a "Common pitfalls" section, extended in each later phase.
 - **Done when:** unit tests (with hypothesis) cover parsing, time zones, DST and the MTU change; the integration test loads fixtures into Postgres and checks row counts and the "as of" query; the live workflow passes once; the availability doc exists.
 
 ### Phase 3: Features, baselines and walk-forward backtesting
@@ -219,6 +223,7 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 - Docker networks: `app` and `ml_net` (internal). Containers run as non-root, base images pinned by digest, an image scan in CI.
 - Scheduled `pg_dump` backups to a volume, with a tested restore.
 - A healthcheck for each service, and a README with run instructions and thesis vs new results.
+- If the host is Coolify: on merge to `main`, tag a release and push images to GHCR; a self-hosted deploy-only runner (it never runs pull request code) deploys the tagged release. Consider Renovate then, for digest pinning of images and a weekly lock file refresh.
 - **Done when:** `docker compose up` from a clean clone works end to end; `curl -I /` shows the security headers; fetching the ML service from the Caddy container fails; a backup restores into a fresh Postgres.
 
 ### Later (not in scope now)
@@ -233,11 +238,7 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 
 ## Decisions
 
-1. **Python data and modelling come before any Go.** Phases 1-4 give a correct forecaster with no Go.
-2. **No Feast, Redis or Garage yet.** Three more services with no gain in forecast quality for one bidding zone.
-3. **The thesis models are recreated, not ported.** The old numbers have leakage, so they are not a baseline.
-4. **Keep 2021-2025 hourly history** expanded to 15 minutes; the Phase 3 backtest compares it with post-MTU-only training.
-5. **LEAR is the bar**, not the naive forecast. It is the standard open EPF benchmark and is often hard to beat.
+Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML, thin Go API) to DEC-008 (`uv audit`). New decisions are added there, not here.
 
 ## Open questions (do not block Phase 1)
 

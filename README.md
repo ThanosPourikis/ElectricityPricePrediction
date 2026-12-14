@@ -10,7 +10,7 @@ Prerequisites: [uv](https://docs.astral.sh/uv/) and [just](https://github.com/ca
 
 ```sh
 just setup
-just lint test
+just verify
 uv --directory ml-python run epp info
 ```
 
@@ -30,4 +30,4 @@ Each run writes a rotating JSON log to `ml-python/logs/epp.log` (path, level and
 
 ## Contributing
 
-See [AGENTS.md](AGENTS.md) for commands and rules.
+See [AGENTS.md](AGENTS.md) for commands and rules, and [docs/decisions.md](docs/decisions.md) for why things are the way they are.

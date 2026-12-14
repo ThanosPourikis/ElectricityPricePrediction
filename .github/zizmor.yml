@@ -1,0 +1,6 @@
+# zizmor configuration. Run by `just lint-workflows` locally and in CI.
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "*": hash-pin
