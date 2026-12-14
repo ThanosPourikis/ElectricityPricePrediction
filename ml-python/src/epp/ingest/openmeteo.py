@@ -13,7 +13,7 @@ from typing import Any, Final
 import requests
 
 from epp.errors import EppError
-from epp.ingest.web import FetchError, get, make_session
+from epp.ingest.web import FetchError, LimitedSession, get, make_session
 from epp.timegrid import Point
 
 logger = logging.getLogger(__name__)
@@ -56,6 +56,13 @@ VARIABLES: Final = {
 # start of their interval, so they move back one hour. The other variables are instantaneous
 # values at the label time.
 PRECEDING_HOUR_MEANS: Final = frozenset({"shortwave_radiation"})
+
+# The calls one request counts as against the limits of ``ratelimit.HOST_RATES``. The pricing
+# page (https://open-meteo.com/en/pricing) counts a request as one call, and as more only for over
+# 10 variables or over 14 days, which this request stays under (4 variables, 72 hours). It does not
+# document locations. A backfill on 2026-12-14 hit the hourly limit (HTTP 429), so a request counts
+# as one call per location, the safe reading.
+CALLS_PER_REQUEST: Final = len(CITIES)
 
 
 def series_id(city: str, variable: str) -> str:
@@ -157,7 +164,7 @@ def _reason(response: requests.Response) -> str | None:
 class OpenMeteoClient:
     """Fetches model runs for all cities in one request."""
 
-    def __init__(self, session: requests.Session | None = None) -> None:
+    def __init__(self, session: LimitedSession | None = None) -> None:
         self._session = session or make_session()
 
     def fetch_raw(self, run: datetime) -> bytes:
@@ -173,7 +180,7 @@ class OpenMeteoClient:
             "forecast_hours": FORECAST_HOURS,
         }
         try:
-            return get(self._session, BASE_URL, params).content
+            return get(self._session, BASE_URL, params, weight=CALLS_PER_REQUEST).content
         except FetchError as err:
             response = err.response
             if response is None or response.status_code != requests.codes.bad_request:

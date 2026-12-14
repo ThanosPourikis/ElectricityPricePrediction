@@ -39,6 +39,8 @@ WHERE series_id = ANY(%(series_ids)s)
 ORDER BY series_id, ts_utc, available_at DESC
 """
 
+_SELECT_ISSUED = "SELECT DISTINCT issued_at FROM observation WHERE series_id = %s"
+
 
 @dataclass(frozen=True)
 class Observation:
@@ -108,3 +110,10 @@ def read_as_of(
             {"series_ids": list(series_ids), "start": start, "end": end, "as_of": as_of},
         )
         return [Observation(*row) for row in cursor.fetchall()]
+
+
+def stored_issues(conn: Connection, series_id: str) -> set[datetime]:
+    """Return the ``issued_at`` of every vintage of ``series_id`` already stored."""
+    with _store_errors("stored_issues", series_id), conn.cursor() as cursor:
+        cursor.execute(_SELECT_ISSUED, (series_id,))
+        return {row[0] for row in cursor.fetchall()}

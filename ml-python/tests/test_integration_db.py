@@ -21,8 +21,7 @@ from requests import PreparedRequest
 from test_henex import ARCHIVE_PAGE, _zip
 
 from epp.errors import StoreError
-from epp.ingest import admie, henex, openmeteo, pipeline
-from epp.ingest.checks import DataCheckError
+from epp.ingest import henex, openmeteo, pipeline
 from epp.ingest.openmeteo import SERIES_IDS, OpenMeteoClient, series_id
 from epp.ingest.web import make_session
 from epp.store.observations import read_as_of, write_issued
@@ -49,11 +48,6 @@ SHORTWAVE = series_id("athens", "shortwave_radiation")
 # 09:25 and 13:25 Athens time (UTC+2) on the day before 2026-03-29.
 V1 = datetime(2026, 3, 28, 7, 25, tzinfo=UTC)
 V2 = datetime(2026, 3, 28, 11, 25, tzinfo=UTC)
-
-
-@pytest.fixture(autouse=True)
-def no_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(admie, "sleep", lambda _seconds: None)
 
 
 def _at(moment: datetime) -> Callable[[], datetime]:
@@ -121,11 +115,11 @@ def test_files_written_before_a_failed_one_stay_in_the_table(conn: Conn) -> None
     url = next(item["file_path"] for item in listing if item["file_path"].endswith("_01.xlsx"))
     wrong_day = (ADMIE / "20251001_ISP1DayAheadLoadForecast_01.xlsx").read_bytes()
     responses.replace(responses.GET, url, body=wrong_day)
-    with pytest.raises(admie.AdmieError, match="holds the day"):
+    with pytest.raises(pipeline.MissingDataError, match=r"admie.load_forecast: 1 bad files"):
         pipeline.ingest_admie(conn, make_session(), DAY, NEXT_DAY, now=_at(RETRIEVED))
-    # The files are written in listing order (newest version first): version 2 was committed.
+    # The bad file is skipped: version 2 of the load and both versions of the RES are written.
     assert _count(conn, LOAD) == 92
-    assert _count(conn, RES) == 0
+    assert _count(conn, RES) == 184
 
 
 @responses.activate
@@ -229,9 +223,10 @@ def test_naive_datetimes_are_rejected(conn: Conn) -> None:
 def test_failed_check_leaves_the_table_empty(conn: Conn, tmp_path: Path) -> None:
     raw = henex_workbook([("LOAD", hour, 99999.0) for hour in range(24)])
     _mock_henex_archive("20250930_EL-DAM_Results_EN_v01.xlsx", raw, "2025")
-    with pytest.raises(DataCheckError, match="outside the limits"):
+    now = _at(datetime(2025, 10, 1, 12, tzinfo=UTC))
+    with pytest.raises(pipeline.MissingDataError, match="1 bad files"):
         pipeline.ingest_henex(
-            conn, make_session(), date(2025, 9, 30), date(2025, 10, 1), tmp_path, now=_at(RETRIEVED)
+            conn, make_session(), date(2025, 9, 30), date(2025, 10, 1), tmp_path, now=now
         )
     assert _count(conn) == 0
 

@@ -3,17 +3,17 @@
 import logging
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Final
-
-import requests
 
 from epp.errors import EppError
 from epp.ingest import admie, henex
 from epp.ingest.availability import WEATHER_PUBLICATION_DELAY
-from epp.ingest.checks import run_checks
+from epp.ingest.checks import DataCheckError, run_checks
 from epp.ingest.openmeteo import OpenMeteoClient, RunNotAvailableError, parse_run, run_times
-from epp.store.observations import Connection, write_issued
+from epp.ingest.web import LimitedSession
+from epp.store.observations import Connection, stored_issues, write_issued
 from epp.timegrid import MARKET_TZ, Point, Vintage, day_bounds, days_between
 
 logger = logging.getLogger(__name__)
@@ -36,8 +36,17 @@ class MissingDataError(EppError):
     """Files that should have been published for some days are missing."""
 
 
-# Overdue days older than this are old source gaps: logged, not an error.
+# Overdue days older than this are old source problems: logged, not an error.
 GAP_ERROR_WINDOW: Final = timedelta(days=7)
+
+
+def _due(day: date) -> datetime:
+    return day_bounds(day, MARKET_TZ)[0] - PUBLICATION_LEAD + RUN_GRACE
+
+
+def _is_old(day: date, moment: datetime) -> bool:
+    """Whether ``day`` is overdue by more than ``GAP_ERROR_WINDOW``, so only a warning is due."""
+    return _due(day) + GAP_ERROR_WINDOW < moment
 
 
 def _missing(label: str, start: date, end: date, got: set[date], now: Clock) -> str | None:
@@ -49,10 +58,9 @@ def _missing(label: str, start: date, end: date, got: set[date], now: Clock) -> 
     moment = now()
     overdue: list[date] = []
     for day in (d for d in days_between(start, end) if d not in got):
-        due = day_bounds(day, MARKET_TZ)[0] - PUBLICATION_LEAD + RUN_GRACE
-        if due >= moment:
+        if _due(day) >= moment:
             logger.warning("%s: no file for %s yet, skipped", label, day.isoformat())
-        elif due + GAP_ERROR_WINDOW >= moment:
+        elif not _is_old(day, moment):
             overdue.append(day)
         else:
             logger.warning("%s: the source has no file for %s", label, day.isoformat())
@@ -61,17 +69,46 @@ def _missing(label: str, start: date, end: date, got: set[date], now: Clock) -> 
     return None
 
 
-def _write_vintage(
-    conn: Connection, series_id: str, vintage: Vintage, retrieved_at: datetime
-) -> int:
-    """Check one published file, then write it as a vintage. A failed check writes nothing."""
-    run_checks(series_id, vintage.points, vintage.day, vintage.day + timedelta(days=1))
-    return write_issued(conn, series_id, vintage.points, vintage.issued_at, retrieved_at)
+class _BadFiles:
+    """Source files that cannot be used, skipped so the other files still get written.
+
+    A bad file of a day overdue by more than ``GAP_ERROR_WINDOW`` (ADMIE published one with the
+    data of another day) is a warning. A recent one is an error, reported by ``error`` once the
+    other files are written.
+    """
+
+    def __init__(self, now: Clock) -> None:
+        self._now = now
+        self._recent: list[str] = []
+        self.skipped = 0
+
+    def read(
+        self, series_id: str, name: str, day: date, parse: Callable[[], Vintage]
+    ) -> Vintage | None:
+        """Parse and check one file. A bad file is logged and counted and gives ``None``."""
+        try:
+            vintage = parse()
+            run_checks(series_id, vintage.points, vintage.day, vintage.day + timedelta(days=1))
+        except (admie.AdmieError, henex.HenexError, DataCheckError) as err:
+            self.skipped += 1
+            if _is_old(day, self._now()):
+                logger.warning("%s: skipped the bad old file %s: %s", series_id, name, err)
+            else:
+                logger.exception("%s: skipped the bad file %s", series_id, name)
+                self._recent.append(name)
+            return None
+        return vintage
+
+    def error(self, series_id: str) -> str | None:
+        """Return an error text if a recent file was bad."""
+        if self._recent:
+            return f"{series_id}: {len(self._recent)} bad files, first {self._recent[0]}"
+        return None
 
 
 def ingest_henex(  # noqa: PLR0913
     conn: Connection,
-    session: requests.Session,
+    session: LimitedSession,
     start: date,
     end: date,
     data_dir: Path,
@@ -80,59 +117,79 @@ def ingest_henex(  # noqa: PLR0913
 ) -> dict[str, int]:
     """Ingest the day-ahead price files for the delivery days ``[start, end)``.
 
-    ``retrieved_at`` is ``now()`` taken right after each file is fetched. Files written before
-    a failed check stay. A day with no file is an error once it is overdue, a warning before.
-    Returns the rows inserted per series.
+    ``retrieved_at`` is ``now()`` taken right after each file is fetched. A bad file is skipped
+    (see ``_BadFiles``), and the run fails after the other files are written if a recent one was
+    bad. A day with no file is an error once it is overdue, a warning before. Returns the rows
+    inserted per series.
     """
     inserted = 0
     got: set[date] = set()
+    bad = _BadFiles(now)
     for name, raw in henex.fetch_results(session, start, end, data_dir):
         retrieved_at = now()
-        vintage = henex.parse_results(raw, name)
-        got.add(vintage.day)
-        inserted += _write_vintage(conn, henex.SERIES_ID, vintage, retrieved_at)
+        day = date.fromisoformat(name[:8])
+        got.add(day)
+        parse = partial(henex.parse_results, raw, name)
+        if vintage := bad.read(henex.SERIES_ID, name, day, parse):
+            points, issued_at = vintage.points, vintage.issued_at
+            inserted += write_issued(conn, henex.SERIES_ID, points, issued_at, retrieved_at)
     logger.info(
-        "ingested %s: %d rows inserted",
+        "ingested %s: %d rows inserted, %d bad files skipped",
         henex.SERIES_ID,
         inserted,
-        extra={"series": henex.SERIES_ID, "inserted": inserted},
+        bad.skipped,
+        extra={"series": henex.SERIES_ID, "inserted": inserted, "skipped": bad.skipped},
     )
-    if error := _missing(henex.SERIES_ID, start, end, got, now):
+    if error := bad.error(henex.SERIES_ID) or _missing(henex.SERIES_ID, start, end, got, now):
         raise MissingDataError(error)
     return {henex.SERIES_ID: inserted}
 
 
 def ingest_admie(
     conn: Connection,
-    session: requests.Session,
+    session: LimitedSession,
     start: date,
     end: date,
     now: Clock = utc_now,
 ) -> dict[str, int]:
     """Ingest every published version of the load and RES forecasts for ``[start, end)``.
 
-    A day with no file is an error once it is overdue, a warning before, but only after both
-    categories were ingested. ``retrieved_at`` is ``now()`` taken right after each file is
-    fetched. Returns the rows inserted per series.
+    A bad file is skipped (see ``_BadFiles``). A recent bad file, and a day with no file once it
+    is overdue (a warning before), are errors, raised only after both categories were ingested.
+    ``retrieved_at`` is ``now()`` taken right after each file is fetched. Returns the rows
+    inserted per series.
     """
     inserted: dict[str, int] = {}
     errors: list[str] = []
     for category, series_id in admie.CATEGORIES.items():
         got: set[date] = set()
         inserted[series_id] = 0
+        bad = _BadFiles(now)
         listed = admie.list_files(session, category, start, end)
-        for item, raw in admie.fetch_files(session, listed):
+        # Versions already stored are not downloaded again, so a rerun after a stop only
+        # fetches what is new.
+        stored = stored_issues(conn, series_id)
+        got.update(item.day for item in listed if item.published in stored)
+        new = [item for item in listed if item.published not in stored]
+        for item, raw in admie.fetch_files(session, new):
             retrieved_at = now()
-            vintage = admie.parse_forecast(raw, item)
-            got.add(vintage.day)
-            inserted[series_id] += _write_vintage(conn, series_id, vintage, retrieved_at)
+            got.add(item.day)
+            name = item.url.rsplit("/", 1)[-1]
+            if vintage := bad.read(
+                series_id, name, item.day, partial(admie.parse_forecast, raw, item)
+            ):
+                points, issued_at = vintage.points, vintage.issued_at
+                inserted[series_id] += write_issued(
+                    conn, series_id, points, issued_at, retrieved_at
+                )
         logger.info(
-            "ingested %s: %d rows inserted",
+            "ingested %s: %d rows inserted, %d bad files skipped",
             series_id,
             inserted[series_id],
-            extra={"series": series_id, "inserted": inserted[series_id]},
+            bad.skipped,
+            extra={"series": series_id, "inserted": inserted[series_id], "skipped": bad.skipped},
         )
-        if error := _missing(series_id, start, end, got, now):
+        if error := bad.error(series_id) or _missing(series_id, start, end, got, now):
             errors.append(error)
     if errors:
         raise MissingDataError("; ".join(errors))
