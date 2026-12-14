@@ -206,3 +206,12 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Evidence: real files catch layout details that generated files would only copy from our own reading of them (for example the border assets that carry a neighbouring zone's price).
 - Revisit when: HEnEx or ADMIE objects, in which case the files are removed and replaced by generated ones.
 
+### DEC-019: Self-hosted behind a Cloudflare Tunnel, Postgres stays
+
+- Status: Accepted
+- Date: 2026-12-14
+- Area: architecture
+- Context: DEC-017 left the host open (the maintainer's machine or a free tier). The maintainer will host everything on their own machine and expose the site through Cloudflare. Turso (hosted SQLite) was suggested as the database.
+- Decision: Postgres, the scheduler, backups and a static file server run with Docker Compose on the maintainer's machine. The site is exposed only through a Cloudflare Tunnel, with no inbound port, and nothing else is routed through it. Phase 7 in docs/PLAN.md lists the hardening steps and the checks that prove them. Postgres stays the store; Turso is not adopted.
+- Evidence: the Cloudflare Tunnel is free and connects outbound only, so the home network needs no open port. Turso's free plan (5 GB, 500 million rows read and 10 million rows written a month, per its pricing page on 2026-12-14) would hold the data, but: the store relies on Postgres features (`DISTINCT ON` for the as-of query, `timestamptz`, the dbmate and Testcontainers setup), so moving means rewriting the store, migrations and integration tests; reads are metered per row scanned, and walk-forward backtests rescan the history for every forecast origin, which could reach the monthly read limit; and with the jobs on the same machine as the data, a cloud database adds a network dependency and gives nothing back. Cloudflare Pages was the alternative for the site; the tunnel was chosen to keep everything on one machine.
+- Revisit when: the machine cannot stay on, or the data must be reachable from somewhere else.

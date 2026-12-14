@@ -57,7 +57,7 @@ The earlier architecture (a Go API, gRPC control calls to a Python service, Cadd
 1. **Batch jobs, no services (DEC-013).** Every task is an `epp` CLI command started by a scheduler. No gRPC, no long-running Python service, no Go API.
 2. **Static site from a daily JSON export (DEC-014).** No API server, no write endpoints, no reverse proxy of our own.
 3. **Run tracking and the model registry in Postgres (DEC-015).** No MLflow server.
-4. **One small host, zero cost (DEC-017).** Postgres, the scheduler and backups run with Docker Compose on one free host (the maintainer's machine or a free tier); the site is on free static hosting.
+4. **Self-hosted, zero cost (DEC-017, DEC-019).** Postgres, the scheduler, backups and the static site run with Docker Compose on the maintainer's own machine. The site is exposed only through a Cloudflare Tunnel; no port is opened to the internet. Postgres stays the store (Turso was checked and not adopted, DEC-019).
 5. **Greek sources back (DEC-016).** The price comes from HEnEx and the forecasts from ADMIE, as in the thesis, with every published version kept. ENTSO-E is dropped.
 
 ## Architecture (decided)
@@ -75,7 +75,7 @@ scheduler (supercronic) ─► epp ingest | forecast | score | train | export
 - Every job is an `epp` CLI command that runs, writes to Postgres and exits (DEC-013). Nothing listens on a port.
 - Postgres is the only store and the only interface between jobs. Model artifacts are files on a volume, referenced from the model registry table (DEC-015).
 - The site is static: `epp export` writes versioned JSON after each forecast and score, and the frontend reads only that JSON (DEC-014). The database is never reachable from outside the host.
-- One small host runs Postgres, the scheduler and backups with Docker Compose. A failed or missed job raises an alert.
+- The maintainer's machine runs Postgres, the scheduler, backups, a static file server and `cloudflared` with Docker Compose (DEC-019). Only the static site is reachable from the internet, through the Cloudflare Tunnel. A failed or missed job raises an alert.
 - **Not used:** gRPC, a Go API, a reverse proxy of our own, MLflow, Feast, Redis, Garage, Evidently. Each decision record names when to reconsider.
 
 ## Forecasting problem (being confirmed in Phase 2)
@@ -234,14 +234,19 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 - `frontend/` (Vite, TypeScript strict, eslint, committed lockfile, audit in CI): actual vs forecast with the band, the leaderboard, recent live scores, the feature/driver view, and attribution for HEnEx, ADMIE and Open-Meteo. It reads only the exported JSON.
 - **Done when:** the export test validates against the schemas; the frontend builds and its tests pass against fixture JSON validated by the same schemas; a Playwright smoke test loads the built site.
 
-### Phase 7: Deploy
-- Hosting chosen at phase start, at zero cost (DEC-017): the maintainer's own always-on machine or a free tier for Postgres, the scheduler and backups, and free static hosting (for example GitHub Pages) for the site with HTTPS and security headers (CSP, `X-Content-Type-Options`, `Referrer-Policy`, HSTS).
-- After each export the scheduler publishes the JSON to the static host with a credential scoped to that site only. The site itself is published on release.
-- On merge to `main`, CI builds the ml-python image, scans it and pushes it to GHCR; the host runs a tagged release. Consider Renovate then, for image digests and a weekly lock file refresh.
-- Scheduled `pg_dump` backups to a volume, with a tested restore.
-- Alerting: each job pings a dead-man's switch on success, so a failed or missed job raises an alert (service chosen with the host).
-- The README gains run instructions and the thesis vs new results.
-- **Done when:** on a clean host, `docker compose up` runs the daily cycle end to end and the site shows tomorrow's forecast; a header check passes on the site; a backup restores into a fresh Postgres; a stopped scheduler raises an alert.
+### Phase 7: Deploy (self-hosted behind Cloudflare, DEC-019)
+- **Host:** the maintainer's own always-on machine, with Docker Compose. Automatic OS security updates, an up-to-date Docker engine, full-disk encryption, and the compose project under a non-admin user. The data directory and backups live on that machine and in an off-machine backup.
+- **Exposure:** a remotely managed Cloudflare Tunnel (`cloudflared` container, outbound connections only) with one public hostname that routes to the static file server. No inbound port is opened on the router or the host firewall, and no other service is routed through the tunnel. The tunnel token is a Docker secret (a file readable only by its owner), never an environment variable in the compose file or in git.
+- **Network isolation:** two Docker networks. `edge` holds `cloudflared` and the static server; `internal` (with `internal: true`, so no internet route) holds Postgres and the jobs, except that the jobs container also has egress to fetch HEnEx, ADMIE and Open-Meteo. The static server and `cloudflared` cannot reach Postgres. Postgres publishes no port on the host in production.
+- **Static server:** an unprivileged web server image pinned by digest, serving only the export directory, mounted read-only. Read-only root filesystem, non-root user, `cap_drop: [ALL]`, `no-new-privileges`, memory and process limits, only `GET` and `HEAD`, no directory listing. Security headers: CSP (`default-src 'self'`), HSTS, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, `frame-ancestors 'none'`.
+- **Cloudflare settings:** always HTTPS, minimum TLS 1.2, the free managed WAF rules, a rate-limiting rule, Bot Fight Mode, caching of the JSON with a short TTL. A Cloudflare API token, if one is needed, is scoped to that one zone and tunnel.
+- **Jobs and database:** the ml-python image runs as non-root with a read-only root filesystem and only its data, models and logs volumes writable; no Docker socket mounted. Postgres uses `scram-sha-256`; the jobs connect as a role that can read and insert but owns nothing, and migrations run as a separate owner role. Passwords are Docker secrets.
+- **Images and updates:** on merge to `main`, CI builds the ml-python image, scans it (Trivy) and pushes it to GHCR; the host pulls a tagged release by digest. Dependabot or Renovate keeps base images and compose digests current. No image is built on the host.
+- **Backups:** a nightly `pg_dump`, encrypted (age) and copied off the machine, with a restore into a fresh Postgres tested in this phase. The forecast-version history cannot be downloaded again, so the backup is required, not optional.
+- **Alerting:** each job pings a free dead-man's switch on success, so a failed or missed job raises an alert.
+- **Public data:** before the site goes public, settle which data it may show. The HEnEx terms prohibit republishing their data without consent, so the actual-price line needs consent or a source that allows reuse; our own forecasts and scores are ours to publish.
+- The README gains run instructions, a hardening checklist matching this section, and the thesis vs new results.
+- **Done when:** on the maintainer's machine, `docker compose up` runs the daily cycle end to end and the site shows tomorrow's forecast through the tunnel; an external port scan of the machine's public IP finds nothing open; a header check passes on the site; the static server cannot connect to Postgres; a backup restores into a fresh Postgres; a stopped scheduler raises an alert.
 
 ### Later (not in scope now)
 - A read-only public API or an MCP server (`get_prices`, `get_forecast`) if a real consumer appears, drift reports, S3-compatible artifact storage.
@@ -256,14 +261,14 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 
 ## Decisions
 
-Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML) to DEC-018 (real source files as test fixtures). DEC-001, DEC-006 and DEC-011 are superseded by DEC-013, DEC-014 and DEC-016. New decisions are added there, not here.
+Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML) to DEC-019 (self-hosted behind a Cloudflare Tunnel). DEC-001, DEC-006 and DEC-011 are superseded by DEC-013, DEC-014 and DEC-016. New decisions are added there, not here.
 
 ## Open questions
 
 - Phase 2 availability study: the issue time, given the ADMIE versions published at about 09:20 and 13:20 on D-1.
 - Gas (TTF) and carbon (EUA) prices drive Greek prices, but no free, clean source is known. Worth looking for one in Phase 3, or skip?
 - A LICENSE for the public repo (MIT, or none)?
-- Hosting target for Phase 7 at zero cost (the host for the jobs and Postgres, and the static hosting for the site), and whether to retire the old pythonanywhere demo.
+- Which data the public site may show (the HEnEx terms prohibit republishing their prices), and whether to retire the old pythonanywhere demo.
 
 ## Verification (end to end)
 
