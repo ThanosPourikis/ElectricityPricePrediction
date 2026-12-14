@@ -1,4 +1,4 @@
-# zizmor configuration. Run by `just lint-workflows` locally and in CI.
+# zizmor configuration. Run by `make lint-workflows` locally and in CI.
 rules:
   unpinned-uses:
     config:

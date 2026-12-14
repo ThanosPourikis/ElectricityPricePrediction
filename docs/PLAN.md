@@ -34,7 +34,7 @@ A best-practice review against the EPF (electricity price forecasting) literatur
 11. **Delivery-day time zone checked** in Phase 2: whether day D runs in CET (SDAC market time) or Athens local time decides the 92/100-row days.
 
 **Engineering**
-1. **YAGNI in Phase 1:** only the dependencies and `just` targets that Phase 1 uses. Each later phase adds its own.
+1. **YAGNI in Phase 1:** only the dependencies and `make` targets that Phase 1 uses. Each later phase adds its own.
 2. **`docs/PLAN.md` is public:** neutral voice. From Phase 1 the repo copy is the source of truth.
 3. **One migration tool, plain SQL**, chosen in Phase 2. Python never creates tables.
 4. **CI split:** unit tests plus integration tests on a disposable Postgres (Testcontainers) on every PR (fixtures only). Live-API tests run in a manual or nightly workflow that holds the ENTSO-E token.
@@ -47,7 +47,8 @@ A best-practice review against the EPF (electricity price forecasting) literatur
 11. **Logs in containers:** JSON to stdout, plus the rotating file on a mounted `logs` volume.
 12. **Postgres backups** in Phase 7, and **data attribution** for ENTSO-E and Open-Meteo in the frontend.
 13. **Caddy instead of Nginx, no micro-cache.** Caddy gives automatic HTTPS with a few lines of config. The frontend is static, so a cache in front of it gains nothing.
-14. **Ideas from a sibling project:** an append-only decision log (`docs/decisions.md`), zizmor and actionlint on the workflows, an em dash pre-commit hook, `just verify`, and a pre-production "no compatibility shims" rule (Phase 1); Testcontainers for integration tests, and "where to change what" and pitfalls sections in AGENTS.md (Phase 2 on); the release-to-GHCR and Coolify deploy flow, and Renovate for image digests (Phase 7).
+14. **Ideas from a sibling project:** an append-only decision log (`docs/decisions.md`), zizmor and actionlint on the workflows, an em dash pre-commit hook, `make verify`, and a pre-production "no compatibility shims" rule (Phase 1); Testcontainers for integration tests, and "where to change what" and pitfalls sections in AGENTS.md (Phase 2 on); the release-to-GHCR and Coolify deploy flow, and Renovate for image digests (Phase 7).
+15. **Development in WSL, `make` instead of `just`.** Development moves into WSL (Ubuntu), with the checkout on the Linux filesystem. There `make` is native and matches the maintainer's other projects, so the `justfile` becomes a `Makefile` (DEC-009).
 
 ## Architecture (decided)
 
@@ -86,10 +87,16 @@ contracts/proto/  epp/v1/ml.proto  buf.yaml  buf.gen.yaml
 frontend/         (Vite + TypeScript, chart lib TBD in Phase 6)
 deploy/           docker-compose.yml  caddy/Caddyfile  .env.example
 db/migrations/    (plain SQL, one tool, used by both Python and Go)
-AGENTS.md  CLAUDE.md (-> @AGENTS.md)  justfile  .github/workflows/  docs/PLAN.md (this plan)
+AGENTS.md  CLAUDE.md (-> @AGENTS.md)  Makefile  .github/workflows/  docs/PLAN.md (this plan)
 ```
 
 Directories appear in the phase that first needs them, not earlier. The old code is removed in Phase 1. The thesis stays available at tag `1.0.0`.
+
+## Development environment
+
+- Develop inside WSL (Ubuntu 26.04) with the checkout on the Linux filesystem (`~/Projects/ElectricityPricePrediction`), not under `/mnt/c`: file watching and I/O are faster, and paths, line endings and shell match the Linux CI runners.
+- Tools inside WSL: git, `make`, `uv` (it installs the pinned Python), `gh`, and Docker Desktop's WSL integration for Testcontainers from Phase 2.
+- The task runner is `make` (DEC-009). Every recipe is a phony target that runs a command; `make` with no target lists them.
 
 ## Phase workflow (decided)
 
@@ -149,25 +156,25 @@ Each phase follows the workflow above, and each has a "done" check that an agent
   - Python 3.15 (checked 2026-12-14: torch 2.15 ships cp315 wheels for Windows and Linux; xgboost and lightgbm ship py3 wheels).
   - The logging module, and a minimal `epp` CLI that loads settings and logs.
 - `docs/PLAN.md`: this plan.
-- `justfile` targets: `setup`, `lint`, `fmt`, `test`, `audit`. Later phases add theirs.
+- `Makefile` targets: `setup`, `lint`, `fmt`, `test`, `audit`. Later phases add theirs.
 - `AGENTS.md`: commands, layout, the "no leakage" and availability rules, where fixtures live, "never commit data or secrets". `CLAUDE.md` points to it.
 - `.gitignore` for `data/`, `logs/`, `mlruns/`, `.env`. Commit only `.env.example`.
-- CI (SHA-pinned, least-privilege, uv cache): `uv sync --locked`, ruff, mypy, pytest with coverage report, gitleaks, dependency audit, and actionlint plus zizmor on the workflows. Tool versions (uv, just) are pinned in the workflow.
+- CI (SHA-pinned, least-privilege, uv cache): `uv sync --locked`, ruff, mypy, pytest with coverage report, gitleaks, dependency audit, and actionlint plus zizmor on the workflows. The uv version is pinned in the workflow.
 - Dependabot for `uv` and `github-actions`. pre-commit: ruff, gitleaks, a 500 KB file limit, and an em dash check.
-- `just verify` runs everything CI runs. `docs/decisions.md` records the decisions made so far.
+- `make verify` runs everything CI runs. `docs/decisions.md` records the decisions made so far.
 - **After merge (maintainer, GitHub UI):** a ruleset on `main` requiring a PR, the CI checks and linear history.
-- **Done when:** `just lint test` passes on a clean clone; `uv run epp --help` writes a rotating log under `logs/`; the redaction test passes; the audit is clean; CI is green.
+- **Done when:** `make lint test` passes on a clean clone; `uv run epp --help` writes a rotating log under `logs/`; the redaction test passes; the audit is clean; CI is green.
 
 ### Phase 2: Data ingestion and storage
-- **Migrations:** pick one plain-SQL tool (dbmate or goose), add `db/migrations/` and a `just migrate` target. Python never creates tables.
+- **Migrations:** pick one plain-SQL tool (dbmate or goose), add `db/migrations/` and a `make migrate` target. Python never creates tables.
 - `epp/ingest/entsoe.py`: day-ahead prices, day-ahead total load forecast, and day-ahead wind/solar forecast for Greece, via `entsoe-py`. Token from `.env` (the maintainer registers for it).
 - `epp/ingest/openmeteo.py`: weather **forecasts as issued** for the 6 thesis cities (Athens, Thessaloniki, Patra, Pireas, Hraklio, Larissa): temperature, wind, cloud cover, shortwave radiation. Use a source that keeps past forecast runs at the right lead time (Open-Meteo's Previous Runs API is the candidate, to be confirmed; check how far back it goes and what to do before that). Per-city values are stored; no aggregation at ingest.
 - `epp/store/`: append-only tables keyed by `(ts_utc, series, available_at)` with `source` and `retrieved_at`, plus an "as of" query that returns the latest vintage with `available_at <= t`. Re-ingesting the same vintage is a no-op.
 - **Availability study (required output):** for each series, the measured publication time from live pulls and the documented deadline, written to `docs/data-availability.md`. It sets the availability rule each series uses in history (where the API gives no publication time) and confirms or moves the issue time. Also confirms the delivery-day time zone.
 - **Data checks** at ingest: rows per day (92/96/100, or 23/24/25 hourly), duplicates, gaps, prices inside the market's min/max clearing limits. A failed check stops the run with a clear log.
 - Fixtures: about 3 weeks of recorded responses, including a DST change and the Oct 2025 MTU change, under `tests/fixtures/`.
-- Integration tests start Postgres with Testcontainers, so `just test-integration` runs the same way locally and in CI. A `live` workflow (manual and nightly, token as a secret) runs a real 7-day ingest.
-- `just ingest` and `just test-integration` targets.
+- Integration tests start Postgres with Testcontainers, so `make test-integration` runs the same way locally and in CI. A `live` workflow (manual and nightly, token as a secret) runs a real 7-day ingest.
+- `make ingest` and `make test-integration` targets.
 - AGENTS.md gains a "Where to change what" table (add a data source, add a series) and a "Common pitfalls" section, extended in each later phase.
 - **Done when:** unit tests (with hypothesis) cover parsing, time zones, DST and the MTU change; the integration test loads fixtures into Postgres and checks row counts and the "as of" query; the live workflow passes once; the availability doc exists.
 
@@ -183,7 +190,7 @@ Each phase follows the workflow above, and each has a "done" check that an agent
   - Perturbing all data after the issue time must not change any feature or prediction for that origin.
   - Every feature row has `available_at <= issue_time`.
   - Scalers and transforms are fitted inside the training fold only.
-- `just backtest` target.
+- `make backtest` target.
 - **Done when:** the backtest on fixture data runs in under 60 s in CI, and a real backtest over 2024-2025 produces a results table for the baselines with DM tests.
 
 ### Phase 4: Models and MLflow
@@ -196,8 +203,8 @@ Each phase follows the workflow above, and each has a "done" check that an agent
   - One time-series foundation model, chosen at phase start for covariate support (Chronos-2 is the first candidate). Test windows inside its pretraining period are excluded from its scores.
 - MLflow (Postgres backend, local artifact volume). Each run logs params, metrics, a forecast-vs-actual plot, git SHA, `uv.lock` hash, data window, dataset hash and seed. Models are logged with a signature.
 - Registry: `promote.py` sets the alias `production` on the best model by post-MTU MAE, only if it beats the incumbent with a significant DM test.
-- `just backtest-all` target.
-- **Done when:** `just backtest-all` produces an MLflow leaderboard with DM tests, and the report states which models beat LEAR and the EPF naive (and says so honestly if none do).
+- `make backtest-all` target.
+- **Done when:** `make backtest-all` produces an MLflow leaderboard with DM tests, and the report states which models beat LEAR and the EPF naive (and says so honestly if none do).
 
 ### Phase 5: ML service, gRPC contract, daily jobs
 - `contracts/proto/epp/v1/ml.proto` with `Train`, `GetJob`, `Forecast(as_of)`, `Score(day)` and `Health`, generated with `buf` for Go and Python. CI fails if generated code is stale, and runs `buf lint` and `buf breaking`.
@@ -206,7 +213,7 @@ Each phase follows the workflow above, and each has a "done" check that an agent
   - `Forecast` loads the `production` model and writes one `forecasts` row per quarter-hour with `p10/p50/p90`, `model_version`, `issued_at`, `run_id`. A rerun for the same issue date and model replaces its rows. If an input is missing or the model cannot load, it writes the EPF naive forecast with a `fallback` flag and logs an error.
   - `Score` runs after day D prices are published and writes realised MAE, rMAE and coverage to a `forecast_scores` table.
 - A scheduler container (cron-style) calling Forecast daily at the issue time, Score after publication, Train weekly.
-- `just proto` and `just up` targets.
+- `make proto` and `make up` targets.
 - **Done when:** in docker compose, `grpcurl Forecast` writes the next day's rows, a rerun leaves the same row count, and integration tests cover Forecast, the fallback path and Score.
 
 ### Phase 6: Go API and frontend
@@ -232,13 +239,13 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 ## Working with agents
 
 - A **brief per phase** is written from this plan: files, interfaces, done checks, AGENTS.md rules. An implementer agent builds it on the phase branch.
-- **Every diff is reviewed** against this plan and AGENTS.md, and the phase's `just` checks are run, before a phase counts as done. Agent reports are not proof.
+- **Every diff is reviewed** against this plan and AGENTS.md, and the phase's `make` checks are run, before a phase counts as done. Agent reports are not proof.
 - Parallel work only when files don't overlap (Phase 4 model families, each in its own module and test file). Phases 1-3 are sequential.
 - **Never delegated:** destructive git operations, leakage review in Phase 3, the availability rules in Phase 2, choosing the production model, anything that pushes or posts.
 
 ## Decisions
 
-Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML, thin Go API) to DEC-008 (`uv audit`). New decisions are added there, not here.
+Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML, thin Go API) to DEC-009 (WSL and `make`). New decisions are added there, not here.
 
 ## Open questions (do not block Phase 1)
 
@@ -249,9 +256,9 @@ Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python own
 
 ## Verification (end to end)
 
-1. `just lint test` green on a fresh clone, and CI green on each phase PR.
-2. `just test-integration`: fixtures into a disposable Postgres, the "as of" query, features, then a backtest on that window. The `live` workflow does the same with a real 7-day ingest.
+1. `make lint test` green on a fresh clone, and CI green on each phase PR.
+2. `make test-integration`: fixtures into a disposable Postgres, the "as of" query, features, then a backtest on that window. The `live` workflow does the same with a real 7-day ingest.
 3. Leakage tests pass, and `docs/data-availability.md` matches the availability rules in code.
-4. `just backtest-all` over 2024-2025 shows an MLflow leaderboard with DM tests, and the report states which models beat LEAR and the EPF naive on post-MTU MAE.
+4. `make backtest-all` over 2024-2025 shows an MLflow leaderboard with DM tests, and the report states which models beat LEAR and the EPF naive on post-MTU MAE.
 5. `docker compose up`, `grpcurl Forecast`, then `curl /api/forecasts?date=<tomorrow>` returns 92-100 rows with p10 <= p50 <= p90; after publication, `/api/scores` has the day's score.
 6. Playwright smoke test, the Caddy header check, the ML network isolation check, and a backup restore.
