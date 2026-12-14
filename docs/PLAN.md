@@ -21,9 +21,9 @@ The repo started as a 2021 thesis: forecasting the Greek day-ahead electricity p
 A best-practice review against the EPF (electricity price forecasting) literature and standard engineering practice. Each item is folded into the sections below; this list is only the changelog.
 
 **ML**
-1. **Availability rules per series.** The issue time must come after each input is actually published. Reading of the ENTSO-E transparency rules (to be confirmed): the day-ahead load forecast is due 2 h before gate closure, but the day-ahead wind/solar forecast is only due by 18:00 Brussels time on D-1, after gate closure. Phase 2 measures real publication times, and the issue time or the feature set is adjusted to match.
+1. **Availability rules per series.** The issue time must come after each input is actually published. Reading of the ENTSO-E transparency rules (to be confirmed): the day-ahead load forecast is due 2 h before gate closure, but the day-ahead wind/solar forecast is only due by 18:00 Brussels time on D-1, after gate closure. Phase 2 measures real publication times, and the issue time or the feature set is adjusted to match. The load forecast deadline (D-1 10:00 Brussels) is 11:00 Athens, after the planned 10:00 Athens issue time, so the study decides between a later issue time and dropping that input.
 2. **Vintages are kept (bitemporal storage).** Upserts that overwrite revised values destroy what was known at issue time. Raw data is append-only with `available_at`, and features read "the latest vintage available at issue time".
-3. **Weather as forecast, never as observed.** Features for day D use weather forecasts as issued before the issue time (lead about 14-38 h). Reanalysis or observed weather for day D is leakage. Per-city values are stored; aggregation is a feature choice tested in the backtest.
+3. **Weather as forecast, never as observed.** Features for day D use weather forecasts as issued before the issue time (lead about 14-38 h). Reanalysis or observed weather for day D is leakage. Per-city values are stored; aggregation is a feature choice tested in the backtest. As-issued weather exists only from 2024-03-14 (DEC-012).
 4. **Stronger benchmarks.** Add the standard EPF naive (same hour last week for Mon/Sat/Sun, yesterday otherwise) and LEAR (lasso autoregressive), the usual open benchmark. A model only "wins" if it beats LEAR.
 5. **Metrics fit for negative prices.** Drop sMAPE (Greek prices go to zero and below). Use MAE, RMSE, rMAE (relative to naive), pinball loss, interval coverage, and the Diebold-Mariano test for significance.
 6. **No tuning on the test window.** Hyperparameters are tuned only on a validation window before each test window. Promotion needs a significant DM result against the incumbent. Live daily scoring is the true holdout.
@@ -31,12 +31,12 @@ A best-practice review against the EPF (electricity price forecasting) literatur
 8. **Reproducible runs.** Every MLflow run logs git SHA, `uv.lock` hash, data window, dataset hash, config and seed.
 9. **Data quality and missing inputs.** Ingest checks (rows per day 92/96/100, duplicates, price bounds, gaps). If an input is missing at issue time, the job falls back to the naive forecast and flags it.
 10. **Daily live scoring** once day D prices are published, stored in a table and shown in the frontend. This is the cheap monitoring that replaces Evidently for now.
-11. **Delivery-day time zone checked** in Phase 2: whether day D runs in CET (SDAC market time) or Athens local time decides the 92/100-row days.
+11. **Delivery-day time zone.** Storage, checks and availability rules use Brussels (SDAC market time) days. Athens and Brussels change DST at the same UTC instant, so both have the same 92/96/100-row days; only the day boundary differs by one hour. Which day the Greek price document follows is confirmed on the first real ENTSO-E recordings.
 
 **Engineering**
 1. **YAGNI in Phase 1:** only the dependencies and `make` targets that Phase 1 uses. Each later phase adds its own.
 2. **`docs/PLAN.md` is public:** neutral voice. From Phase 1 the repo copy is the source of truth.
-3. **One migration tool, plain SQL**, chosen in Phase 2. Python never creates tables.
+3. **One migration tool, plain SQL:** dbmate (DEC-010). Python never creates tables.
 4. **CI split:** unit tests plus integration tests on a disposable Postgres (Testcontainers) on every PR (fixtures only). Live-API tests run in a manual or nightly workflow that holds the ENTSO-E token.
 5. **Property-based tests** (hypothesis) for the time grid and DST code, and a coverage report.
 6. **torch in its own dependency group** from the CPU wheel index, so core installs and CI stay light.
@@ -67,13 +67,13 @@ scheduler ──gRPC──► ml-python  (daily Forecast and Score, weekly Train
 - The frontend and Caddy are never on `ml_net`, and ml-python publishes no ports.
 - **Dropped from the earlier refactor plan for now** (kept in `docs/archive/READMETODO.md`): Feast and Redis (no need for online features), Garage (a local volume is enough; S3 is a later config change), Evidently (replaced by the daily scoring table until forecasts have run for a while).
 
-## Forecasting problem (to be confirmed in Phase 2)
+## Forecasting problem (being confirmed in Phase 2)
 
 - **Target:** Greek day-ahead clearing price, bidding zone `10YGR-HTSO-----Y`.
-- **Issue time:** D-1 at 10:00 Europe/Athens, before the 13:00 Athens (12:00 CET) gate closure. **Horizon:** every quarter-hour of day D. Phase 2 checks this against the measured publication time of every input and moves the issue time (or drops the late input) if needed.
+- **Issue time:** D-1 at 10:00 Europe/Athens, before the 13:00 Athens (12:00 CET) gate closure. **Horizon:** every quarter-hour of day D. Phase 2 checks this against the measured publication time of every input and moves the issue time (or drops the late input) if needed. Known conflict: the day-ahead load forecast is only due at 11:00 Athens.
 - **Grid:**
-  - The canonical grid is 15 minutes, stored in UTC (`timestamptz`). DST days have 92 or 100 quarter-hours. Which zone defines the delivery day is checked in Phase 2.
-  - Prices before Oct 2025 are hourly. They are expanded to 15 minutes and marked with `mtu_minutes=60`. The backtest compares this with training on post-MTU data only.
+  - The canonical grid is 15 minutes, in UTC (`timestamptz`). Delivery days are Brussels days. DST days have 92 or 100 quarter-hours.
+  - Prices before Oct 2025 are hourly. They are stored at their own resolution (`resolution_minutes=60`) and expanded to 15 minutes when read (`epp.timegrid.expand_to_quarter_hours`). The backtest compares this with training on post-MTU data only.
   - Metrics are reported separately for the period after the change, and per year (the 2021-2023 crisis is its own regime).
 - **Features:** only data available at issue time. Every row carries `available_at`, and a test enforces `available_at <= issue_time`.
 - **History starts** 2020-11-01 (Greek target model go-live, same start as the thesis).
@@ -81,7 +81,7 @@ scheduler ──gRPC──► ml-python  (daily Forecast and Score, weekly Train
 ## Repository layout
 
 ```
-ml-python/        pyproject.toml  src/epp/{config,ingest,store,features,models,backtest,registry,serve}/  tests/
+ml-python/        pyproject.toml  src/epp/{config,ingest,store,features,models,backtest,registry,serve}/  tests/  scripts/
 backend-go/       cmd/api/  internal/{http,store,mlclient}/  sqlc.yaml  queries/
 contracts/proto/  epp/v1/ml.proto  buf.yaml  buf.gen.yaml
 frontend/         (Vite + TypeScript, chart lib TBD in Phase 6)
@@ -130,10 +130,10 @@ Directories appear in the phase that first needs them, not earlier. The old code
 - **Security:**
   - Secrets only from the environment or `.env` (gitignored). Commit only `.env.example`.
   - gitleaks in pre-commit and CI; `uv audit` (preview) in CI on the locked dependencies.
-  - Dependabot keeps uv, GitHub Actions and later Go, npm and Docker updated.
+  - Dependabot keeps uv, GitHub Actions and the compose images updated, and later Go and npm.
   - GitHub Actions pinned to commit SHAs, least-privilege `permissions:` per workflow.
   - Parameterised SQL only. No debug mode in any server config.
-- **Data licensing:** check the ENTSO-E and Open-Meteo terms before committing fixtures, and show attribution in the frontend.
+- **Data licensing:** Open-Meteo data is CC BY 4.0, attributed as "Weather data by Open-Meteo.com". Check the ENTSO-E terms before committing recorded ENTSO-E fixtures. Show attribution in the README and the frontend.
 - **Decision log:** consequential choices go in `docs/decisions.md` (append-only, with evidence). The plan says what and when; the log says why.
 
 ## Phases
@@ -146,9 +146,9 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 - The thesis is preserved at tag `1.0.0`.
 - Merges are squash-only and branches are deleted on merge.
 
-### Phase 1: Agent-ready skeleton (in progress)
+### Phase 1: Agent-ready skeleton (done)
 
-- Branch `phase-1-skeleton`, cut from `main`.
+- Branch `phase-1-skeleton`, cut from `main`. Merged, followed by the switch to WSL and `make` (DEC-009).
 - **Remove the old code** (`src/`, `static/`, root `*.db`, `requirements_*.txt`, `build_*`, `yaml.yaml`, `.flake8`, the old pre-commit config). It stays in history and at tag `1.0.0`. The README is rewritten for the new project and links the thesis at `1.0.0`.
 - `docs/archive/`: the `READMETODO.md` text, and notes on the ENEX archive scraper and the ADMIE file API endpoints.
 - `ml-python/` package `epp`, following the engineering standards:
@@ -156,30 +156,30 @@ Each phase follows the workflow above, and each has a "done" check that an agent
   - Python 3.15 (checked 2026-12-14: torch 2.15 ships cp315 wheels for Windows and Linux; xgboost and lightgbm ship py3 wheels).
   - The logging module, and a minimal `epp` CLI that loads settings and logs.
 - `docs/PLAN.md`: this plan.
-- `Makefile` targets: `setup`, `lint`, `fmt`, `test`, `audit`. Later phases add theirs.
+- `Makefile` targets: `setup`, `lint`, `fmt`, `test`, `audit`, `lint-workflows`, `verify`. Later phases add theirs.
 - `AGENTS.md`: commands, layout, the "no leakage" and availability rules, where fixtures live, "never commit data or secrets". `CLAUDE.md` points to it.
 - `.gitignore` for `data/`, `logs/`, `mlruns/`, `.env`. Commit only `.env.example`.
 - CI (SHA-pinned, least-privilege, uv cache): `uv sync --locked`, ruff, mypy, pytest with coverage report, gitleaks, dependency audit, and actionlint plus zizmor on the workflows. The uv version is pinned in the workflow.
 - Dependabot for `uv` and `github-actions`. pre-commit: ruff, gitleaks, a 500 KB file limit, and an em dash check.
 - `make verify` runs everything CI runs. `docs/decisions.md` records the decisions made so far.
-- **After merge (maintainer, GitHub UI):** a ruleset on `main` requiring a PR, the CI checks and linear history.
+- **After merge (maintainer, GitHub UI, still open):** a ruleset on `main` requiring a PR, the CI checks (python, audit, workflows, gitleaks, and integration from Phase 2) and linear history.
 - **Done when:** `make lint test` passes on a clean clone; `uv run epp --help` writes a rotating log under `logs/`; the redaction test passes; the audit is clean; CI is green.
 
-### Phase 2: Data ingestion and storage
+### Phase 2: Data ingestion and storage (in progress)
 - **Migrations:** dbmate (DEC-010), plain SQL in `db/migrations/`, run from its pinned container image by `make migrate` against a dev Postgres 19 in `deploy/docker-compose.yml`. Python never creates tables.
 - `epp/ingest/entsoe.py`: day-ahead prices, day-ahead total load forecast, and day-ahead wind/solar forecast for Greece, through an own small client and XML parser (DEC-011). Token from `.env` (the maintainer registers for it).
 - `epp/ingest/openmeteo.py`: weather **forecasts as issued** for the 6 thesis cities (Athens, Thessaloniki, Patra, Pireas, Hraklio, Larissa): temperature, wind, cloud cover, shortwave radiation. Source: the 00 and 12 UTC runs of ECMWF IFS from Open-Meteo's Single Runs API, which go back to 2024-03-14; there is no as-issued weather before that (DEC-012). Per-city values are stored; no aggregation at ingest.
-- `epp/store/`: append-only tables keyed by `(ts_utc, series, available_at)` with `source` and `retrieved_at`, plus an "as of" query that returns the latest vintage with `available_at <= t`. Re-ingesting the same vintage is a no-op.
+- `epp/store/`: a `series` table (id, source, unit) and an append-only `observation` table keyed by `(series_id, ts_utc, available_at)`, with `resolution_minutes`, `issued_at` (weather model run) and `retrieved_at`. Weather rows are one vintage per run. An ENTSO-E value gets its rule time when first seen; a changed value later is a new vintage stamped with the later of its fetch time and the rule time. Re-ingesting identical data is a no-op. An "as of" query returns the latest vintage with `available_at <= t`. `epp/ingest/availability.py` is the one place that sets `available_at`.
 - **Availability study (required output):** for each series, the measured publication time from live pulls and the documented deadline, written to `docs/data-availability.md`. It sets the availability rule each series uses in history (where the API gives no publication time) and confirms or moves the issue time. Also confirms the delivery-day time zone.
-- **Data checks** at ingest: rows per day (92/96/100, or 23/24/25 hourly), duplicates, gaps, prices inside the market's min/max clearing limits. A failed check stops the run with a clear log.
-- Fixtures: recorded responses for three short windows (the Oct 2025 MTU change, the Oct 2025 and Mar 2026 DST changes), under `tests/fixtures/`.
+- **Data checks** at ingest: every delivery day covered exactly once (92/96/100 quarter-hours, or 23/24/25 hourly), duplicates, prices inside the SDAC limits (-600 and 4000 EUR/MWh). A failed check stops the run with a clear log; months and model runs already written stay.
+- Fixtures under `tests/fixtures/`: recorded Open-Meteo runs, and ENTSO-E responses for three short windows (the Oct 2025 MTU change, the Oct 2025 and Mar 2026 DST changes), recorded with `scripts/record_fixtures.py`. Until the token exists, the ENTSO-E fixtures are synthetic.
 - Integration tests start Postgres with Testcontainers, so `make test-integration` runs the same way locally and in CI. A `live` workflow (manual and nightly, token as a secret) runs a real 7-day ingest.
-- `make ingest` and `make test-integration` targets.
+- `make migrate`, `make ingest`, `make test-integration` and `make test-live` targets. `make verify` includes the integration tests.
 - AGENTS.md gains a "Where to change what" table (add a data source, add a series) and a "Common pitfalls" section, extended in each later phase.
 - **Done when:** unit tests (with hypothesis) cover parsing, time zones, DST and the MTU change; the integration test loads fixtures into Postgres and checks row counts and the "as of" query; the live workflow passes once; the availability doc exists.
 
 ### Phase 3: Features, baselines and walk-forward backtesting
-- `epp/features/`: price lags (D-1 and D-7 same quarter-hour), rolling stats over windows ending at issue time, calendar and Greek holidays, the exogenous forecasts, weather (per city and aggregated variants). All built through the "as of" query.
+- `epp/features/`: price lags (D-1 and D-7 same quarter-hour), rolling stats over windows ending at issue time, calendar and Greek holidays, the exogenous forecasts, weather (per city and aggregated variants, available only from 2024-03-14, so weather models train on that window or treat earlier weather as missing). All built through the "as of" query.
 - `epp/backtest/`:
   - Rolling-origin backtest: retrain weekly, forecast each day D using only data available at the issue time. Calibration window length is a parameter (expanding or rolling).
   - **Nested evaluation:** hyperparameters are tuned only on a validation window before each test window. The test window is never used for tuning.
@@ -240,6 +240,7 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 
 - A **brief per phase** is written from this plan: files, interfaces, done checks, AGENTS.md rules. An implementer agent builds it on the phase branch.
 - **Every diff is reviewed** against this plan and AGENTS.md, and the phase's `make` checks are run, before a phase counts as done. Agent reports are not proof.
+- **Independent review:** before a phase PR is opened, a separate reviewer agent that did not write the code reviews the whole branch against `main`, including any fixes made after an earlier review. Its findings are fixed in new commits.
 - Parallel work only when files don't overlap (Phase 4 model families, each in its own module and test file). Phases 1-3 are sequential.
 - **Never delegated:** destructive git operations, leakage review in Phase 3, the availability rules in Phase 2, choosing the production model, anything that pushes or posts.
 
@@ -247,9 +248,11 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 
 Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML, thin Go API) to DEC-012 (weather from Open-Meteo single runs). New decisions are added there, not here.
 
-## Open questions (do not block Phase 1)
+## Open questions
 
-- An ENTSO-E API token is needed for Phase 2.
+- An ENTSO-E API token is needed to finish Phase 2 (real fixtures, the live workflow, the availability study).
+- Phase 2 availability study: the issue time, given the load forecast deadline at 11:00 Athens, and whether the day-ahead wind and solar forecasts are published before gate closure.
+- The ENTSO-E terms for committing recorded responses as fixtures.
 - Gas (TTF) and carbon (EUA) prices drive Greek prices, but no free, clean source is known. Worth looking for one in Phase 3, or skip?
 - A LICENSE for the public repo (MIT, or none)?
 - Hosting target for Phase 7, and whether to retire the old pythonanywhere demo.
