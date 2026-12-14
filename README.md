@@ -1,6 +1,6 @@
 # Electricity Price Prediction
 
-Day-ahead electricity price forecasting for Greece. The project is being rewritten phase by phase: a Python ML core first, then a Go API and a frontend. Progress and decisions are tracked in [docs/PLAN.md](docs/PLAN.md).
+Day-ahead electricity price forecasting for Greece. The project is being rewritten phase by phase: a Python forecasting core that runs as scheduled batch jobs on Postgres, then a static site that shows the forecasts. Progress and decisions are tracked in [docs/PLAN.md](docs/PLAN.md).
 
 The original 2021 thesis code and results are at tag [`1.0.0`](https://github.com/ThanosPourikis/ElectricityPricePrediction/tree/1.0.0).
 

@@ -14,7 +14,7 @@ docs/        PLAN.md (plan), decisions.md (decision log), archive/ (notes from t
 Makefile     task runner (`make` lists the recipes)
 ```
 
-The target layout (Go API, frontend, deploy, db) is in docs/PLAN.md. Directories are added in the phase that first needs them.
+The target layout (frontend, schemas, the scheduler in deploy) and the architecture (scheduled batch jobs, Postgres, a static site) are in docs/PLAN.md. Directories are added in the phase that first needs them.
 
 ## Commands
 

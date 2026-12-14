@@ -14,7 +14,7 @@ The repo started as a 2021 thesis: forecasting the Greek day-ahead electricity p
 - **Security:** request args were put straight into SQL f-strings, and the app ran with `debug=True`.
 - **The market changed:** the EU day-ahead market moved to 15-minute periods (MTU) for delivery from 1 Oct 2025. Every "24 rows per day" assumption is now wrong.
 
-**Outcome:** a correct, tested, reproducible Greek day-ahead price forecaster. Python owns all ML. A thin Go API serves the results. The repo is set up so agents can build and check their own work.
+**Outcome:** a correct, tested, reproducible Greek day-ahead price forecaster. Python does all the work as scheduled batch jobs that write to Postgres, and a static site shows the results from a daily JSON export. The repo is set up so agents can build and check their own work.
 
 ## Review changes (2026-12-14)
 
@@ -28,7 +28,7 @@ A best-practice review against the EPF (electricity price forecasting) literatur
 5. **Metrics fit for negative prices.** Drop sMAPE (Greek prices go to zero and below). Use MAE, RMSE, rMAE (relative to naive), pinball loss, interval coverage, and the Diebold-Mariano test for significance.
 6. **No tuning on the test window.** Hyperparameters are tuned only on a validation window before each test window. Promotion needs a significant DM result against the incumbent. Live daily scoring is the true holdout.
 7. **Foundation model chosen when Phase 4 starts**, with covariate support checked (Chronos-Bolt has none; Chronos-2 is believed to, to be confirmed). Test periods that fall inside its pretraining data are excluded from its comparison.
-8. **Reproducible runs.** Every MLflow run logs git SHA, `uv.lock` hash, data window, dataset hash, config and seed.
+8. **Reproducible runs.** Every training and backtest run records git SHA, `uv.lock` hash, data window, dataset hash, config and seed.
 9. **Data quality and missing inputs.** Ingest checks (rows per day 92/96/100, duplicates, price bounds, gaps). If an input is missing at issue time, the job falls back to the naive forecast and flags it.
 10. **Daily live scoring** once day D prices are published, stored in a table and shown in the frontend. This is the cheap monitoring that replaces Evidently for now.
 11. **Delivery-day time zone.** Storage, checks and availability rules use Brussels (SDAC market time) days. Athens and Brussels change DST at the same UTC instant, so both have the same 92/96/100-row days; only the day boundary differs by one hour. Which day all four series follow (price, load forecast, wind and solar) is confirmed on the first real ENTSO-E recordings, not only for the price document.
@@ -41,31 +41,41 @@ A best-practice review against the EPF (electricity price forecasting) literatur
 5. **Property-based tests** (hypothesis) for the time grid and DST code, and a coverage report.
 6. **torch in its own dependency group** from the CPU wheel index, so core installs and CI stay light.
 7. **Branch protection on `main`** once CI exists: PR required, CI green, linear history. The maintainer sets it in the GitHub UI.
-8. **Security for later phases:** auth on POST endpoints, a read-only DB role for Go, security headers at the reverse proxy, non-root containers with digest-pinned base images and an image scan, golangci-lint plus govulncheck for Go, TypeScript strict plus lockfile audit for the frontend.
+8. **Security for later phases:** non-root containers with digest-pinned base images and an image scan, no inbound ports for the jobs or the database, security headers on the static site, TypeScript strict plus lockfile audit for the frontend.
 9. **Robust ingestion:** timeouts, retries with backoff, and API rate limits respected.
 10. **Idempotent jobs:** a forecast rerun for the same issue date and model replaces its rows; only one training job runs at a time.
 11. **Logs in containers:** JSON to stdout, plus the rotating file on a mounted `logs` volume.
 12. **Postgres backups** in Phase 7, and **data attribution** for ENTSO-E and Open-Meteo in the frontend.
-13. **Caddy instead of Nginx, no micro-cache.** Caddy gives automatic HTTPS with a few lines of config. The frontend is static, so a cache in front of it gains nothing.
-14. **Ideas from a sibling project:** an append-only decision log (`docs/decisions.md`), zizmor and actionlint on the workflows, an em dash pre-commit hook, `make verify`, and a pre-production "no compatibility shims" rule (Phase 1); Testcontainers for integration tests, and "where to change what" and pitfalls sections in AGENTS.md (Phase 2 on); the release-to-GHCR and Coolify deploy flow, and Renovate for image digests (Phase 7).
+13. **Caddy instead of Nginx, no micro-cache.** Superseded by the architecture review below: with a static site there is no reverse proxy of our own.
+14. **Ideas from a sibling project:** an append-only decision log (`docs/decisions.md`), zizmor and actionlint on the workflows, an em dash pre-commit hook, `make verify`, and a pre-production "no compatibility shims" rule (Phase 1); Testcontainers for integration tests, and "where to change what" and pitfalls sections in AGENTS.md (Phase 2 on); the release-to-GHCR deploy flow, and Renovate for image digests (Phase 7).
 15. **Development in WSL, `make` instead of `just`.** Development moves into WSL (Ubuntu), with the checkout on the Linux filesystem. There `make` is native and matches the maintainer's other projects, so the `justfile` becomes a `Makefile` (DEC-009).
+
+## Architecture review (2026-12-14)
+
+The earlier architecture (a Go API, gRPC control calls to a Python service, Caddy, MLflow) came from the 2024 refactor plan. Reviewed from what the forecaster needs, it was replaced:
+
+1. **Batch jobs, no services (DEC-013).** Every task is an `epp` CLI command started by a scheduler. No gRPC, no long-running Python service, no Go API.
+2. **Static site from a daily JSON export (DEC-014).** No API server, no write endpoints, no reverse proxy of our own.
+3. **Run tracking and the model registry in Postgres (DEC-015).** No MLflow server.
+4. **One small host.** Postgres, the scheduler and backups run with Docker Compose on one host; the site is on static hosting.
 
 ## Architecture (decided)
 
 ```
-Browser ─► Caddy ─┬─► frontend (static)
-                  └─► go-api /api/*  ──reads──► Postgres
-                         │ gRPC (control only: Train, GetJob, Forecast, Score, Health)
-        private ml_net   ▼
-                     ml-python ──► Postgres (prices, features, forecasts, scores)
-                         │    └──► MLflow (Postgres backend + artifact volume)
-                         └── ingest: ENTSO-E, Open-Meteo, (ADMIE/ENEX if needed)
-scheduler ──gRPC──► ml-python  (daily Forecast and Score, weekly Train)
+scheduler (supercronic) ─► epp ingest | forecast | score | train | export
+                                 │                                   │
+                                 ▼                                   ▼
+                         Postgres: data, forecasts,          versioned JSON ─► static site ─► browser
+                         scores, runs, model registry
+                                 │
+                         model artifacts (volume)
 ```
 
-- Forecasts are **batch**: written to Postgres once a day, and Go only reads them. gRPC is used only for actions.
-- The frontend and Caddy are never on `ml_net`, and ml-python publishes no ports.
-- **Dropped from the earlier refactor plan for now** (kept in `docs/archive/READMETODO.md`): Feast and Redis (no need for online features), Garage (a local volume is enough; S3 is a later config change), Evidently (replaced by the daily scoring table until forecasts have run for a while).
+- Every job is an `epp` CLI command that runs, writes to Postgres and exits (DEC-013). Nothing listens on a port.
+- Postgres is the only store and the only interface between jobs. Model artifacts are files on a volume, referenced from the model registry table (DEC-015).
+- The site is static: `epp export` writes versioned JSON after each forecast and score, and the frontend reads only that JSON (DEC-014). The database is never reachable from outside the host.
+- One small host runs Postgres, the scheduler and backups with Docker Compose. A failed or missed job raises an alert.
+- **Not used:** gRPC, a Go API, a reverse proxy of our own, MLflow, Feast, Redis, Garage, Evidently. Each decision record names when to reconsider.
 
 ## Forecasting problem (being confirmed in Phase 2)
 
@@ -81,12 +91,11 @@ scheduler ──gRPC──► ml-python  (daily Forecast and Score, weekly Train
 ## Repository layout
 
 ```
-ml-python/        pyproject.toml  src/epp/{config,ingest,store,features,models,backtest,registry,serve}/  tests/  scripts/
-backend-go/       cmd/api/  internal/{http,store,mlclient}/  sqlc.yaml  queries/
-contracts/proto/  epp/v1/ml.proto  buf.yaml  buf.gen.yaml
-frontend/         (Vite + TypeScript, chart lib TBD in Phase 6)
-deploy/           docker-compose.yml  caddy/Caddyfile  .env.example
-db/migrations/    (plain SQL, one tool, used by both Python and Go)
+ml-python/        pyproject.toml  Dockerfile  src/epp/{config,ingest,store,features,models,backtest,jobs,export}/  tests/  scripts/
+frontend/         static site (Vite + TypeScript) that reads the exported JSON
+schemas/          JSON Schemas for the export, used by `epp export` and the frontend tests
+deploy/           docker-compose.yml  crontab  .env.example
+db/migrations/    plain SQL (dbmate)
 AGENTS.md  CLAUDE.md (-> @AGENTS.md)  Makefile  .github/workflows/  docs/PLAN.md (this plan)
 ```
 
@@ -130,9 +139,9 @@ Directories appear in the phase that first needs them, not earlier. The old code
 - **Security:**
   - Secrets only from the environment or `.env` (gitignored). Commit only `.env.example`.
   - gitleaks in pre-commit and CI; `uv audit` (preview) in CI on the locked dependencies.
-  - Dependabot keeps uv, GitHub Actions and the compose images updated, and later Go and npm.
+  - Dependabot keeps uv, GitHub Actions and the compose images updated, and later npm and the Dockerfile base image.
   - GitHub Actions pinned to commit SHAs, least-privilege `permissions:` per workflow.
-  - Parameterised SQL only. No debug mode in any server config.
+  - Parameterised SQL only.
 - **Data licensing:** Open-Meteo data is CC BY 4.0, attributed as "Weather data by Open-Meteo.com". Check the ENTSO-E terms before committing recorded ENTSO-E fixtures. Show attribution in the README and the frontend.
 - **Decision log:** consequential choices go in `docs/decisions.md` (append-only, with evidence). The plan says what and when; the log says why.
 
@@ -193,7 +202,7 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 - `make backtest` target.
 - **Done when:** the backtest on fixture data runs in under 60 s in CI, and a real backtest over 2024-2025 produces a results table for the baselines with DM tests.
 
-### Phase 4: Models and MLflow
+### Phase 4: Models, run tracking and the model registry
 - A common interface `Model.fit(X, y)` / `predict_quantiles(X, qs)`. Quantiles are sorted after prediction, so they never cross.
 - Models:
   - **LEAR** (lasso autoregressive, with the asinh price transform it normally uses) as the benchmark to beat.
@@ -201,40 +210,37 @@ Each phase follows the workflow above, and each has a "done" check that an agent
   - XGBoost and LightGBM with quantile objectives.
   - LSTM in PyTorch (`deep` dependency group), trained on windows that match inference, scalers fitted on training data only.
   - One time-series foundation model, chosen at phase start for covariate support (Chronos-2 is the first candidate). Test windows inside its pretraining period are excluded from its scores.
-- MLflow (Postgres backend, local artifact volume). Each run logs params, metrics, a forecast-vs-actual plot, git SHA, `uv.lock` hash, data window, dataset hash and seed. Models are logged with a signature.
-- Registry: `promote.py` sets the alias `production` on the best model by post-MTU MAE, only if it beats the incumbent with a significant DM test.
+- Run tracking in Postgres (DEC-015): each backtest and training run is a row with git SHA, `uv.lock` hash, data window, dataset hash, config, seed and metrics. Model artifacts are files on a volume, referenced by checksum.
+- `epp report` writes the leaderboard (post-MTU MAE, rMAE, pinball loss, coverage) with Diebold-Mariano tests as Markdown.
+- `epp promote` sets the `production` alias on a model version only if it beats the incumbent with a significant DM test. The alias is a row guarded by a unique index.
 - `make backtest-all` target.
-- **Done when:** `make backtest-all` produces an MLflow leaderboard with DM tests, and the report states which models beat LEAR and the EPF naive (and says so honestly if none do).
+- **Done when:** `make backtest-all` produces the leaderboard report with DM tests, and it states which models beat LEAR and the EPF naive (and says so honestly if none do).
 
-### Phase 5: ML service, gRPC contract, daily jobs
-- `contracts/proto/epp/v1/ml.proto` with `Train`, `GetJob`, `Forecast(as_of)`, `Score(day)` and `Health`, generated with `buf` for Go and Python. CI fails if generated code is stale, and runs `buf lint` and `buf breaking`.
-- `epp/serve/grpc_server.py`:
-  - Training runs as a job in a `training_jobs` table; only one runs at a time.
-  - `Forecast` loads the `production` model and writes one `forecasts` row per quarter-hour with `p10/p50/p90`, `model_version`, `issued_at`, `run_id`. A rerun for the same issue date and model replaces its rows. If an input is missing or the model cannot load, it writes the EPF naive forecast with a `fallback` flag and logs an error.
-  - `Score` runs after day D prices are published and writes realised MAE, rMAE and coverage to a `forecast_scores` table.
-- A scheduler container (cron-style) calling Forecast daily at the issue time, Score after publication, Train weekly.
-- `make proto` and `make up` targets.
-- **Done when:** in docker compose, `grpcurl Forecast` writes the next day's rows, a rerun leaves the same row count, and integration tests cover Forecast, the fallback path and Score.
+### Phase 5: Daily jobs and the scheduler
+- `epp forecast --issue-date`: loads the `production` model, builds features as of the issue time, and writes one `forecasts` row per quarter-hour with `p10/p50/p90`, `model_version`, `issued_at` and a `fallback` flag. A rerun for the same issue date and model replaces its rows in one transaction (forecasts are derived output, not raw data). If an input is missing or the model cannot load, it writes the EPF naive forecast with `fallback` set and logs an error.
+- `epp score --day`: after day D prices are published, writes realised MAE, rMAE and interval coverage to `forecast_scores`.
+- `epp train`: the weekly retrain. A Postgres advisory lock allows one run at a time.
+- `ml-python/Dockerfile`: `uv sync --locked`, non-root user, digest-pinned base image.
+- Scheduler: supercronic in the ml-python image, with `deploy/crontab` (ingest through the day, forecast at the issue time, score after publication, train weekly), as a compose service next to Postgres.
+- `make up` target (compose with Postgres, migrate and the scheduler).
+- **Done when:** in compose, the scheduled forecast writes the next day's rows, a rerun leaves the same row count, and integration tests cover forecast, the fallback path, score and the training lock.
 
-### Phase 6: Go API and frontend
-- `backend-go`:
-  - net/http (or chi), `sqlc` against `db/migrations`, a **read-only DB role** for reads.
-  - `GET /api/prices`, `/api/forecasts`, `/api/models`, `/api/backtests`, `/api/scores`. `POST /api/train` and `/api/forecast` need an admin token and are rate limited.
-  - Validated query params, request timeouts, Prometheus `/metrics`.
-  - CI: `go test -race`, golangci-lint, govulncheck.
-- `frontend` (TypeScript strict, eslint, committed lockfile, audit in CI): actual vs forecast with the P10-P90 band, the model leaderboard, recent live scores, the feature/driver view, and data attribution.
-- **Done when:** Go tests use httptest with a test Postgres; a Playwright smoke test loads the pages against compose; POST without the token returns 401.
+### Phase 6: Export and static site
+- `epp export`: versioned JSON (a schema version in every file) for recent prices with forecasts and the P10-P90 band, daily scores, the leaderboard, and data status (last ingest, fallback days). Written atomically to an output directory, and validated against the JSON Schemas in `schemas/`.
+- `frontend/` (Vite, TypeScript strict, eslint, committed lockfile, audit in CI): actual vs forecast with the band, the leaderboard, recent live scores, the feature/driver view, and attribution for ENTSO-E and Open-Meteo. It reads only the exported JSON.
+- **Done when:** the export test validates against the schemas; the frontend builds and its tests pass against fixture JSON validated by the same schemas; a Playwright smoke test loads the built site.
 
-### Phase 7: Deploy hardening
-- Caddy reverse proxy with automatic HTTPS: serves the static frontend, proxies `/api/*` to the Go API with no caching, and sets security headers (CSP, `X-Content-Type-Options`, `Referrer-Policy`, HSTS). No micro-cache: the frontend is static files. If the hosting target already runs a proxy (for example Coolify), use it and keep only the routing and headers.
-- Docker networks: `app` and `ml_net` (internal). Containers run as non-root, base images pinned by digest, an image scan in CI.
+### Phase 7: Deploy
+- Hosting chosen at phase start: one small Linux host with Docker for Postgres, the scheduler and backups, and static hosting for the site with HTTPS and security headers (CSP, `X-Content-Type-Options`, `Referrer-Policy`, HSTS).
+- After each export the scheduler publishes the JSON to the static host with a credential scoped to that site only. The site itself is published on release.
+- On merge to `main`, CI builds the ml-python image, scans it and pushes it to GHCR; the host runs a tagged release. Consider Renovate then, for image digests and a weekly lock file refresh.
 - Scheduled `pg_dump` backups to a volume, with a tested restore.
-- A healthcheck for each service, and a README with run instructions and thesis vs new results.
-- If the host is Coolify: on merge to `main`, tag a release and push images to GHCR; a self-hosted deploy-only runner (it never runs pull request code) deploys the tagged release. Consider Renovate then, for digest pinning of images and a weekly lock file refresh.
-- **Done when:** `docker compose up` from a clean clone works end to end; `curl -I /` shows the security headers; fetching the ML service from the Caddy container fails; a backup restores into a fresh Postgres.
+- Alerting: each job pings a dead-man's switch on success, so a failed or missed job raises an alert (service chosen with the host).
+- The README gains run instructions and the thesis vs new results.
+- **Done when:** on a clean host, `docker compose up` runs the daily cycle end to end and the site shows tomorrow's forecast; a header check passes on the site; a backup restores into a fresh Postgres; a stopped scheduler raises an alert.
 
 ### Later (not in scope now)
-- An MCP server in Go (`get_prices`, `get_forecast`, `run_backtest`), an in-app assistant, Evidently drift reports, S3/Garage artifacts, the hosting target.
+- A read-only public API or an MCP server (`get_prices`, `get_forecast`) if a real consumer appears, drift reports, S3-compatible artifact storage.
 
 ## Working with agents
 
@@ -246,7 +252,7 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 
 ## Decisions
 
-Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML, thin Go API) to DEC-012 (weather from Open-Meteo single runs). New decisions are added there, not here.
+Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML) to DEC-015 (run tracking in Postgres). DEC-001 and DEC-006 are superseded by DEC-013 and DEC-014. New decisions are added there, not here.
 
 ## Open questions
 
@@ -256,13 +262,13 @@ Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python own
 - Backfilled ENTSO-E values get the rule time as `available_at` even when ENTSO-E holds a later resubmission (a corrected price, or a TSO forecast resubmitted after D-1). The API returns only the latest version, so history can contain values that were not knowable at issue time. The availability study measures how often this happens, and the Phase 3 leakage review decides how to handle it.
 - Gas (TTF) and carbon (EUA) prices drive Greek prices, but no free, clean source is known. Worth looking for one in Phase 3, or skip?
 - A LICENSE for the public repo (MIT, or none)?
-- Hosting target for Phase 7, and whether to retire the old pythonanywhere demo.
+- Hosting target for Phase 7 (the host for the jobs and the static hosting for the site), and whether to retire the old pythonanywhere demo.
 
 ## Verification (end to end)
 
-1. `make lint test` green on a fresh clone, and CI green on each phase PR.
+1. `make verify` green on a fresh clone, and CI green on each phase PR.
 2. `make test-integration`: fixtures into a disposable Postgres, the "as of" query, features, then a backtest on that window. The `live` workflow does the same with a real 7-day ingest.
 3. Leakage tests pass, and `docs/data-availability.md` matches the availability rules in code.
-4. `make backtest-all` over 2024-2025 shows an MLflow leaderboard with DM tests, and the report states which models beat LEAR and the EPF naive on post-MTU MAE.
-5. `docker compose up`, `grpcurl Forecast`, then `curl /api/forecasts?date=<tomorrow>` returns 92-100 rows with p10 <= p50 <= p90; after publication, `/api/scores` has the day's score.
-6. Playwright smoke test, the Caddy header check, the ML network isolation check, and a backup restore.
+4. `make backtest-all` over 2024-2025 produces the leaderboard report with DM tests, stating which models beat LEAR and the EPF naive on post-MTU MAE.
+5. In compose, the scheduled `epp forecast` writes 92-100 rows for tomorrow with p10 <= p50 <= p90, and `epp export` writes JSON that validates against the schemas; after publication, `epp score` writes the day's score.
+6. The Playwright smoke test on the built site, the header check, a backup restore, and an alert from a stopped scheduler.
