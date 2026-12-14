@@ -41,16 +41,17 @@ A best-practice review against the EPF (electricity price forecasting) literatur
 5. **Property-based tests** (hypothesis) for the time grid and DST code, and a coverage report.
 6. **torch in its own dependency group** from the CPU wheel index, so core installs and CI stay light.
 7. **Branch protection on `main`** once CI exists: PR required, CI green, linear history. The maintainer sets it in the GitHub UI.
-8. **Security for later phases:** auth on POST endpoints, a read-only DB role for Go, Nginx security headers, non-root containers with digest-pinned base images and an image scan, golangci-lint plus govulncheck for Go, TypeScript strict plus lockfile audit for the frontend.
+8. **Security for later phases:** auth on POST endpoints, a read-only DB role for Go, security headers at the reverse proxy, non-root containers with digest-pinned base images and an image scan, golangci-lint plus govulncheck for Go, TypeScript strict plus lockfile audit for the frontend.
 9. **Robust ingestion:** timeouts, retries with backoff, and API rate limits respected.
 10. **Idempotent jobs:** a forecast rerun for the same issue date and model replaces its rows; only one training job runs at a time.
 11. **Logs in containers:** JSON to stdout, plus the rotating file on a mounted `logs` volume.
 12. **Postgres backups** in Phase 7, and **data attribution** for ENTSO-E and Open-Meteo in the frontend.
+13. **Caddy instead of Nginx, no micro-cache.** Caddy gives automatic HTTPS with a few lines of config. The frontend is static, so a cache in front of it gains nothing.
 
 ## Architecture (decided)
 
 ```
-Browser ─► Nginx ─┬─► frontend (static)
+Browser ─► Caddy ─┬─► frontend (static)
                   └─► go-api /api/*  ──reads──► Postgres
                          │ gRPC (control only: Train, GetJob, Forecast, Score, Health)
         private ml_net   ▼
@@ -61,7 +62,7 @@ scheduler ──gRPC──► ml-python  (daily Forecast and Score, weekly Train
 ```
 
 - Forecasts are **batch**: written to Postgres once a day, and Go only reads them. gRPC is used only for actions.
-- The frontend and Nginx are never on `ml_net`, and ml-python publishes no ports.
+- The frontend and Caddy are never on `ml_net`, and ml-python publishes no ports.
 - **Dropped from the earlier refactor plan for now** (kept in `docs/archive/READMETODO.md`): Feast and Redis (no need for online features), Garage (a local volume is enough; S3 is a later config change), Evidently (replaced by the daily scoring table until forecasts have run for a while).
 
 ## Forecasting problem (to be confirmed in Phase 2)
@@ -82,7 +83,7 @@ ml-python/        pyproject.toml  src/epp/{config,ingest,store,features,models,b
 backend-go/       cmd/api/  internal/{http,store,mlclient}/  sqlc.yaml  queries/
 contracts/proto/  epp/v1/ml.proto  buf.yaml  buf.gen.yaml
 frontend/         (Vite + TypeScript, chart lib TBD in Phase 6)
-deploy/           docker-compose.yml  nginx/nginx.conf  .env.example
+deploy/           docker-compose.yml  caddy/Caddyfile  .env.example
 db/migrations/    (plain SQL, one tool, used by both Python and Go)
 AGENTS.md  CLAUDE.md (-> @AGENTS.md)  justfile  .github/workflows/  docs/PLAN.md (this plan)
 ```
@@ -214,11 +215,11 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 - **Done when:** Go tests use httptest with a test Postgres; a Playwright smoke test loads the pages against compose; POST without the token returns 401.
 
 ### Phase 7: Deploy hardening
-- Nginx reverse proxy: micro-cache on `/` (`X-Cache-Status`), no caching on `/api/*`, security headers (CSP, `X-Content-Type-Options`, `Referrer-Policy`, HSTS once TLS is on).
+- Caddy reverse proxy with automatic HTTPS: serves the static frontend, proxies `/api/*` to the Go API with no caching, and sets security headers (CSP, `X-Content-Type-Options`, `Referrer-Policy`, HSTS). No micro-cache: the frontend is static files. If the hosting target already runs a proxy (for example Coolify), use it and keep only the routing and headers.
 - Docker networks: `app` and `ml_net` (internal). Containers run as non-root, base images pinned by digest, an image scan in CI.
 - Scheduled `pg_dump` backups to a volume, with a tested restore.
 - A healthcheck for each service, and a README with run instructions and thesis vs new results.
-- **Done when:** `docker compose up` from a clean clone works end to end; `curl -I /` shows MISS then HIT; fetching the ML service from the nginx container fails; a backup restores into a fresh Postgres.
+- **Done when:** `docker compose up` from a clean clone works end to end; `curl -I /` shows the security headers; fetching the ML service from the Caddy container fails; a backup restores into a fresh Postgres.
 
 ### Later (not in scope now)
 - An MCP server in Go (`get_prices`, `get_forecast`, `run_backtest`), an in-app assistant, Evidently drift reports, S3/Garage artifacts, the hosting target.
@@ -252,4 +253,4 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 3. Leakage tests pass, and `docs/data-availability.md` matches the availability rules in code.
 4. `just backtest-all` over 2024-2025 shows an MLflow leaderboard with DM tests, and the report states which models beat LEAR and the EPF naive on post-MTU MAE.
 5. `docker compose up`, `grpcurl Forecast`, then `curl /api/forecasts?date=<tomorrow>` returns 92-100 rows with p10 <= p50 <= p90; after publication, `/api/scores` has the day's score.
-6. Playwright smoke test, the Nginx cache and header checks, the ML network isolation check, and a backup restore.
+6. Playwright smoke test, the Caddy header check, the ML network isolation check, and a backup restore.
