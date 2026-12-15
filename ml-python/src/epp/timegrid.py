@@ -17,6 +17,10 @@ import pandas as pd
 
 MARKET_TZ: Final = ZoneInfo("Europe/Brussels")
 QUARTER_HOUR_MINUTES: Final = 15
+# The forecast for delivery day D is issued at this Athens time on D-1, before the gate closure
+# at 13:00. docs/data-availability.md has the evidence that the inputs are out by then.
+ISSUE_TZ: Final = ZoneInfo("Europe/Athens")
+ISSUE_TIME: Final = time(10)
 
 
 @dataclass(frozen=True)
@@ -55,6 +59,11 @@ def day_bounds(day: date, tz: ZoneInfo) -> tuple[datetime, datetime]:
     start = datetime.combine(day, time(), tzinfo=tz)
     end = datetime.combine(day + timedelta(days=1), time(), tzinfo=tz)
     return start.astimezone(UTC), end.astimezone(UTC)
+
+
+def issue_time(day: date) -> datetime:
+    """Return the UTC time at which the forecast for the delivery day ``day`` is issued."""
+    return datetime.combine(day - timedelta(days=1), ISSUE_TIME, ISSUE_TZ).astimezone(UTC)
 
 
 def delivery_day(ts_utc: datetime, tz: ZoneInfo) -> date:
