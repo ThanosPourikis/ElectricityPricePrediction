@@ -1,7 +1,8 @@
 """A stand-in for ``read_known_at_issue`` that serves generated series, for unit tests.
 
 It applies the rule of the real store: a value is known on day D only if it was published at or
-before the issue time of D. It serves one vintage per value.
+before the issue time of D. It serves one vintage per value: the latest of a series and its
+``revision`` that is known on D.
 """
 
 from collections.abc import Callable, Sequence
@@ -20,12 +21,14 @@ class FakeSeries:
 
     ``resolution`` gives the minutes of the points of a day (the length of the day for a daily
     value), ``value`` the value of the point ``ts`` that is number ``i`` of its day (None: missing)
-    and ``published`` when the file of the day is out.
+    and ``published`` when the file of the day is out. ``revision`` is a later version of every
+    file, which replaces it for the days whose issue time is after its own ``published``.
     """
 
     resolution: Callable[[date], int]
     value: Callable[[date, pd.Timestamp, int], float | None]
     published: Callable[[date], datetime]
+    revision: FakeSeries | None = None
 
 
 def local_hour(ts: pd.Timestamp) -> int:
@@ -49,11 +52,15 @@ def fake_read(
         rows = []
         for day in days:
             for series_id in series_ids:
-                source = sources.get(series_id)
-                if source is None:
+                original = sources.get(series_id)
+                if original is None:
                     continue
                 for back in range(days_back + 1):
                     reference = day - timedelta(days=back)
+                    source = original
+                    revision = original.revision
+                    if revision is not None and revision.published(reference) <= issue_time(day):
+                        source = revision
                     if source.published(reference) > issue_time(day):
                         continue
                     start, end = day_bounds(reference, MARKET_TZ)

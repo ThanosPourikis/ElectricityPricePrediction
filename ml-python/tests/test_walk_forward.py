@@ -106,6 +106,15 @@ def test_the_penalty_is_chosen_on_the_28_days_before_the_block() -> None:
     assert _run(flipped, first, first + timedelta(days=7)).penalties[0][1] == PENALTIES[-1]
 
 
+def test_the_penalty_is_chosen_on_days_the_fit_has_not_seen() -> None:
+    # The target is noise, so no model can learn it. Fitted on the days before the 28 and scored
+    # on the 28, the strongest penalty wins. If the 28 days were in the fit too, the weakest would
+    # win, because it follows the noise of the days it is scored on the most.
+    frame, first = _history()
+    frame["target"] = np.random.default_rng(5).normal(0.0, 1.0, len(frame))
+    assert _run(frame, first, first + timedelta(days=7)).penalties[0][1] == PENALTIES[-1]
+
+
 def test_the_model_is_fitted_on_the_days_that_end_the_day_before_the_block() -> None:
     frame = _frame(FIRST, 260)
     spec = RidgeSpec(("base",), 100)

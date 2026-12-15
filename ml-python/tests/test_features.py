@@ -1,6 +1,7 @@
 """Every feature by hand, on a normal day, both clock changes and the first 15 minute day."""
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import cast
 
@@ -244,6 +245,7 @@ def test_the_henex_volumes_are_the_slots_of_the_day_before(
     slot = frame["slot"].to_numpy()
     assert list(frame.columns[4:]) == list(GROUPS["henex"].series)
     assert henex.OTHER_SERIES not in frame.columns
+    assert henex.STORAGE_SERIES not in frame.columns
     for j, series in enumerate(GROUPS["henex"].series):
         expected = _lag(day - timedelta(days=1), 1000.0 * (j + 1))
         np.testing.assert_allclose(frame[series], expected[slot])
@@ -268,6 +270,26 @@ def test_only_the_groups_asked_for_are_built(store: dict[str, FakeSeries]) -> No
     frame = build_features(CONN, [NORMAL], ["requirements", "base"])
     assert list(frame.columns[4:]) == feature_columns(["base", "requirements"])
     assert set(feature_columns(ALL_GROUPS)) == {c for g in GROUPS.values() for c in g.columns}
+
+
+def test_several_days_built_together_equal_each_built_alone_across_a_price_revision(
+    store: dict[str, FakeSeries],
+) -> None:
+    days = [NORMAL, NORMAL + timedelta(days=1), NORMAL + timedelta(days=2)]
+    # Every price file is revised 2 hours after the issue time of the second day, so the third day
+    # reads the revision and the first two read the original.
+    revision = replace(
+        store[PRICE],
+        value=lambda _r, ts, _i: 777.0 + local_hour(ts),
+        published=lambda _r: _at(days[1], timedelta(hours=2)),
+    )
+    store[PRICE] = replace(store[PRICE], revision=revision)
+    together = build_features(CONN, days, ["base"])
+    alone = pd.concat([build_features(CONN, [day], ["base"]) for day in days], ignore_index=True)
+    pd.testing.assert_frame_equal(together, alone)
+    second, third = _row(together, days[1]), _row(together, days[2])
+    np.testing.assert_allclose(second["price_d1"], _lag(days[0])[second["slot"]])
+    np.testing.assert_allclose(third["price_d1"], 777.0 + third["slot"] // 4)
 
 
 def test_the_available_at_of_a_row_is_the_latest_input_it_used(
@@ -398,6 +420,24 @@ def test_the_isp_forecast_is_used_only_where_the_forecast_file_is_missing(
     # The latest input used: the ISP rows of a day that has the file do not count.
     expected = timedelta(minutes=-30) if file else timedelta(minutes=-10)
     assert (frame["available_at"] == pd.Timestamp(issue_time(NORMAL) + expected)).all()
+
+
+def test_a_partial_forecast_file_is_never_mixed_with_the_isp_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sources = _isp_store(True, True)
+    # The file has the load only up to 11:45, the ISP copy has all of it.
+    sources[LOAD] = replace(sources[LOAD], value=lambda _r, _ts, i: 1000.0 + i if i < 12 else None)
+    monkeypatch.setattr(features, "read_known_at_issue", fake_read(sources))
+    frame = build_features(CONN, [NORMAL], ["base"])
+    morning = frame["slot"] < 48
+    np.testing.assert_allclose(
+        frame.loc[morning, "load_forecast"], 1000.0 + _point(NORMAL, 60)[:48]
+    )
+    assert frame.loc[~morning, "load_forecast"].isna().all()
+    assert frame.loc[~morning, "net_load"].isna().all()
+    # The RES forecast file is whole, so it is used whole.
+    np.testing.assert_allclose(frame["res_forecast"], 300.0 + _point(NORMAL, 60))
 
 
 def test_with_neither_forecast_the_features_are_nan_and_a_model_falls_back(

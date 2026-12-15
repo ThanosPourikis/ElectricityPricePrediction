@@ -1,5 +1,6 @@
 """Integration tests against a disposable Postgres migrated by the pinned dbmate image."""
 
+import re
 import time as clock
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time, timedelta
@@ -471,7 +472,9 @@ def test_run_backtest_writes_the_report_over_the_change_to_15_minutes(
 
     report = run_backtest(conn, start, end, tmp_path)
 
-    assert report == tmp_path / "2025-09-15_2025-11-24" / "report.md"
+    assert report.name == "report.md"
+    assert re.fullmatch(r"2025-09-15_2025-11-24_\d{8}T\d{6}Z", report.parent.name)
+    assert report.parent.parent == tmp_path
     text = report.read_text(encoding="utf-8")
     assert "70 days, 70 scored and 0 excluded" in text
     for heading in ("## Scores", "## MAE per hour", "## Diebold-Mariano tests"):
@@ -484,6 +487,12 @@ def test_run_backtest_writes_the_report_over_the_change_to_15_minutes(
     # 69 days of 96 quarter-hours and 2025-10-26 with 100, plus the header.
     csv = report.with_name("forecasts.csv").read_text(encoding="utf-8").splitlines()
     assert len(csv) == 69 * 96 + 100 + 1
+    # A rerun is a new folder: the earlier result stays.
+    clock.sleep(1.1)
+    again = run_backtest(conn, start, end, tmp_path)
+    assert again.parent != report.parent
+    assert report.is_file()
+    assert again.is_file()
 
 
 def test_run_backtest_of_two_ridge_models_on_generated_data(conn: Conn, tmp_path: Path) -> None:

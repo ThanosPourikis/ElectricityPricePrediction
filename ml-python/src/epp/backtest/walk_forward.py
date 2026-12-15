@@ -33,11 +33,13 @@ class TooFewTrainingDaysError(EppError):
 
 @dataclass(frozen=True)
 class WalkForwardResult:
-    """The forecasts of one variant, the days that fell back, and the penalty of each block."""
+    """The forecasts of one variant, its fallback days, and per block the penalty and the number
+    of complete training days."""
 
     forecasts: pd.DataFrame
     fallback_days: list[date]
     penalties: list[tuple[date, float]]
+    training_days: list[tuple[date, int]]
 
 
 def _choose_penalty(
@@ -87,6 +89,7 @@ def walk_forward(
     pieces: list[pd.DataFrame] = []
     fallback_days: list[date] = []
     penalties: list[tuple[date, float]] = []
+    training_days: list[tuple[date, int]] = []
     for start in (first + timedelta(days=n) for n in range(0, (end - first).days, BLOCK_DAYS)):
         stop = min(start + timedelta(days=BLOCK_DAYS), end)
         w, lowest = start.toordinal(), spec.first_train_day(start).toordinal()
@@ -103,6 +106,7 @@ def walk_forward(
         )
         models = fit_hours(features[train], target[train], slots[train], penalty)
         penalties.append((start, penalty))
+        training_days.append((start, train_days))
         rows = np.flatnonzero((days >= w) & (days < stop.toordinal()))
         usable = day_known[position[rows]]
         piece = frame.iloc[rows][["day", "ts_utc"]].copy()
@@ -119,4 +123,6 @@ def walk_forward(
             fallback_days[0],
             extra={"model": name, "days": len(fallback_days)},
         )
-    return WalkForwardResult(pd.concat(pieces, ignore_index=True), fallback_days, penalties)
+    return WalkForwardResult(
+        pd.concat(pieces, ignore_index=True), fallback_days, penalties, training_days
+    )

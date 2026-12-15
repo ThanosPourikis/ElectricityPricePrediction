@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from statistics import median
 
 import pandas as pd
 
@@ -83,7 +84,10 @@ def _pairs(models: list[str], ridge_models: list[str]) -> list[tuple[str, str]]:
 
 
 def _ridge_tables(start: date, runs: dict[str, WalkForwardResult]) -> list[str]:
-    """Return the report sections on fallback days and penalties, for the days from ``start``."""
+    """Return the report sections on fallback days, penalties and training days, from ``start``.
+
+    Days and blocks before ``start`` are the warm-up of the bands and are not counted.
+    """
     if not runs:
         return []
     fallback_rows = [
@@ -95,12 +99,20 @@ def _ridge_tables(start: date, runs: dict[str, WalkForwardResult]) -> list[str]:
         penalty_rows.extend(
             [model, f"{penalty:g}", str(counts[penalty])] for penalty in sorted(counts)
         )
+    training_rows = []
+    for model, run in runs.items():
+        counts_by_block = [days for block, days in run.training_days if block >= start]
+        training_rows.append([model, str(min(counts_by_block)), f"{median(counts_by_block):g}"])
     return [
         "## Fallback days\n\nDays on which a feature of the model was missing, so its forecast is "
         "the EPF naive forecast.",
         _table(["model", "days"], fallback_rows),
         "## Penalties\n\nThe Ridge penalty chosen before each block of 7 days, and how often.",
         _table(["model", "penalty", "blocks"], penalty_rows),
+        "## Training days\n\nThe number of complete training days before each block of 7 days "
+        "that is scored: the minimum and the median over the blocks. A comparison between two "
+        "variants is only fair when these are close.",
+        _table(["model", "minimum", "median"], training_rows),
     ]
 
 
@@ -210,7 +222,8 @@ def run_backtest(
 ) -> Path:
     """Score the baselines and the Ridge variants ``models`` on ``[start, end)``, return the report.
 
-    Writes ``report.md`` and ``forecasts.csv`` to ``out_dir / "<start>_<end>"``.
+    Writes ``report.md`` and ``forecasts.csv`` to ``out_dir / "<start>_<end>_<UTC time>"``, with
+    the time as ``YYYYMMDDTHHMMSSZ``, so a rerun never replaces an earlier result.
     """
     if end > HOLDOUT_START:
         msg = (
@@ -222,8 +235,8 @@ def run_backtest(
     forecasts = result.table
     actual = _actual_prices(conn, start, end)
     text, overall = _report(start, end, forecasts, actual, result.runs)
-    folder = out_dir / f"{start}_{end}"
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = out_dir / f"{start}_{end}_{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
+    folder.mkdir(parents=True)
     forecasts.to_csv(folder / "forecasts.csv", index=False)
     report = folder / "report.md"
     report.write_text(text, encoding="utf-8")

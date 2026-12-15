@@ -48,10 +48,12 @@ Score the three baseline forecasts (yesterday, last week and the EPF naive, each
 
 ```sh
 make backtest START=2024-01-01 END=2026-07-01   # these are the defaults, the baselines only
-make backtest MODELS="ridge ridge_full"          # also two Ridge variants
+make backtest START=2026-01-01 MODELS="ridge ridge_full"   # also two Ridge variants
 ```
 
-The report (MAE, RMSE and rMAE per scope, MAE per hour, pinball loss and P10-P90 coverage, fallback days and penalties of the Ridge models, Diebold-Mariano tests) and the forecasts with their P10 and P90 are written to `EPP_DATA_DIR/backtests/<START>_<END>/`. An END after 2026-07-01 is refused: the days from then on are a holdout that stays unseen until Phase 4 picks a model.
+A variant needs at least 90 complete training days before START minus 56 days (the warm-up of the bands), and some series begin late: there is no weather before 2024-03-14, and requirements and availability cover only the days you ingested. A START too early for a variant stops the run with an error that names the variant and the block.
+
+The report (MAE, RMSE and rMAE per scope, MAE per hour, pinball loss and P10-P90 coverage, fallback days, penalties and training days of the Ridge models, Diebold-Mariano tests) and the forecasts with their P10 and P90 are written to `EPP_DATA_DIR/backtests/<START>_<END>_<UTC time>/`, with the time as `YYYYMMDDTHHMMSSZ`, so a rerun never replaces an earlier result. An END after 2026-07-01 is refused: the days from then on are a holdout that stays unseen until Phase 4 picks a model.
 
 ## Data sources
 

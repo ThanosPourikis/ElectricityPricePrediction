@@ -49,7 +49,11 @@ PRICE_COLUMNS: Final = (
     "price_max_d1",
     "price_mean_7d",
 )
-_HENEX_SERIES: Final = tuple(s for s in henex.VOLUME_SERIES_IDS if s != henex.OTHER_SERIES)
+# Ingested but not features: ``other`` collects the rows that fit no series, and storage is 0 for
+# every day until 2026-04-01, so its scale is meaningless when it starts.
+_HENEX_SERIES: Final = tuple(
+    s for s in henex.VOLUME_SERIES_IDS if s not in (henex.OTHER_SERIES, henex.STORAGE_SERIES)
+)
 _REQUIREMENTS: Final = (
     admie.MANDATORY_HYDRO_SERIES,
     admie.COMMISSIONING_SERIES,
