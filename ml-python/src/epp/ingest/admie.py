@@ -185,6 +185,10 @@ def _forecast_parser(series_id: str) -> Callable[[bytes, ListedFile], dict[str, 
 
 # Requirements file (ISP1Requirements). Sections are found by their name in column 0. Each one
 # has a header row with the interval labels (HH:MM, then "Total"), then its rows.
+RES_FORECAST_SECTION: Final = "RES Forecast"
+LOAD_FORECAST_SECTION: Final = "Non-Dispatchable Load Forecast"
+# The file's spelling. The section also has a "Non-Dispatcheble Losses" row, which is not used.
+LOAD_FORECAST_ROW: Final = "Non-Dispatcheble Load"
 MANDATORY_HYDRO_SECTION: Final = "Mandatory Hydro"
 COMMISSIONING_SECTION: Final = "Commissioning"
 RESERVE_SECTION: Final = "Reserve Requirements"
@@ -192,6 +196,8 @@ TOTAL_ROW: Final = "Total System"
 TOTAL_COLUMN: Final = "Total"
 RESERVE_PRODUCTS: Final = ("FCR", "aFRR", "mFRR")
 FIRST_VALUE_COLUMN: Final = 2
+RES_FORECAST_SERIES: Final = "admie.res_forecast_isp"
+LOAD_FORECAST_SERIES: Final = "admie.load_forecast_isp"
 MANDATORY_HYDRO_SERIES: Final = "admie.mandatory_hydro"
 COMMISSIONING_SERIES: Final = "admie.commissioning"
 RESERVE_UP_SERIES: Final = "admie.reserve_up"
@@ -297,6 +303,23 @@ def _grid(day: date, minutes: int) -> pd.DatetimeIndex:
     return pd.date_range(start, end, freq=f"{minutes}min", inclusive="left")
 
 
+def _total_row(sheet: pd.DataFrame, start: int, section: str) -> int:
+    """Return the "Total System" row that ends the section whose header row is ``start``.
+
+    The header of the next section repeats the interval labels in the value columns, so meeting
+    the first label before a total row means the section has no total row.
+    """
+    ends = sheet.index[(sheet[0] == TOTAL_ROW) & (sheet.index > start)]
+    first_label = sheet.iat[start, FIRST_VALUE_COLUMN]
+    if (
+        ends.empty
+        or (sheet.iloc[start + 1 : int(ends[0]), FIRST_VALUE_COLUMN] == first_label).any()
+    ):
+        msg = f"section {section!r} has no {TOTAL_ROW!r} row"
+        raise AdmieError(msg)
+    return int(ends[0])
+
+
 def _unit_sums(sheet: pd.DataFrame, section: str, day: date) -> np.ndarray[Any, Any]:
     """Return, per interval, the sum of the unit rows of a section that ends at "Total System".
 
@@ -305,19 +328,28 @@ def _unit_sums(sheet: pd.DataFrame, section: str, day: date) -> np.ndarray[Any, 
     """
     start = _section_start(sheet, section)
     count = _check_labels(sheet, start, day, section)
-    ends = sheet.index[(sheet[0] == TOTAL_ROW) & (sheet.index > start)]
-    # Only the first unit row repeats the section name in column 0. Another name means the next
-    # section began before a total row did.
-    if ends.empty or (sheet.iloc[start + 1 : int(ends[0]), 0].dropna() != section).any():
-        msg = f"section {section!r} has no {TOTAL_ROW!r} row"
-        raise AdmieError(msg)
-    rows = sheet.iloc[start + 1 : int(ends[0]), : FIRST_VALUE_COLUMN + count]
+    end = _total_row(sheet, start, section)
+    rows = sheet.iloc[start + 1 : end, : FIRST_VALUE_COLUMN + count]
     values = rows.iloc[:, FIRST_VALUE_COLUMN:]
     rows = rows[rows[1].notna() | values.notna().any(axis=1)]
     values = rows.iloc[:, FIRST_VALUE_COLUMN:]
     units = [str(unit) if pd.notna(unit) else "a row with no unit name" for unit in rows[1]]
     numbers = _numbers(values, units, f"section {section!r}")
     return numbers.sum(axis=0).to_numpy(dtype=float)
+
+
+def _named_row(sheet: pd.DataFrame, section: str, name: str, day: date) -> np.ndarray[Any, Any]:
+    """Return, per interval, the row ``name`` of a section that ends at "Total System"."""
+    start = _section_start(sheet, section)
+    count = _check_labels(sheet, start, day, section)
+    rows = sheet.iloc[start + 1 : _total_row(sheet, start, section)]
+    rows = rows[rows[0] == name]
+    if rows.empty:
+        msg = f"section {section!r} has no {name!r} row"
+        raise AdmieError(msg)
+    values = rows.iloc[:1, FIRST_VALUE_COLUMN : FIRST_VALUE_COLUMN + count]
+    numbers = _numbers(values, [name], f"section {section!r}")
+    return numbers.iloc[0].to_numpy(dtype=float)
 
 
 def _reserve_sums(
@@ -347,13 +379,15 @@ def _reserve_sums(
 
 
 def parse_requirements(raw: bytes, item: ListedFile) -> dict[str, Vintage]:
-    """Parse an ISP requirements file into the mandatory hydro, commissioning and reserves.
+    """Parse an ISP requirements file into the forecasts, mandatory hydro, commissioning, reserves.
 
     The sheet is named ``<YYYYMMDD>_ISP1`` after the delivery day. Intervals are 30 minutes up to
     the delivery day 2025-09-30 and 15 minutes from 2025-10-01, one column each, so a spring day
     has 46 or 92 columns and an autumn day 50 or 100 (the repeated hour has its own columns).
     The unit rows of "Mandatory Hydro" and "Commissioning" are summed (commissioning batteries
-    can be negative), the reserves are FCR + aFRR + mFRR of the "Up" and "Down" rows. Raises
+    can be negative), the reserves are FCR + aFRR + mFRR of the "Up" and "Down" rows. The RES
+    forecast is the sum of the unit rows of "RES Forecast" (its "Total System" row), the load
+    forecast the row "Non-Dispatcheble Load" without the losses. Raises
     ``AdmieError`` for a wrong day, a missing section, a column count or label that does not
     match the delivery day, or a blank or non-numeric value.
     """
@@ -366,6 +400,10 @@ def parse_requirements(raw: bytes, item: ListedFile) -> dict[str, Vintage]:
         grid = _grid(item.day, minutes)
         up, down = _reserve_sums(sheet, item.day)
         sums = {
+            RES_FORECAST_SERIES: _unit_sums(sheet, RES_FORECAST_SECTION, item.day),
+            LOAD_FORECAST_SERIES: _named_row(
+                sheet, LOAD_FORECAST_SECTION, LOAD_FORECAST_ROW, item.day
+            ),
             MANDATORY_HYDRO_SERIES: _unit_sums(sheet, MANDATORY_HYDRO_SECTION, item.day),
             COMMISSIONING_SERIES: _unit_sums(sheet, COMMISSIONING_SECTION, item.day),
             RESERVE_UP_SERIES: up,
@@ -459,8 +497,18 @@ CATEGORIES: Final = {
     "ISP1DayAheadRESForecast": Category(
         ("admie.res_forecast",), _forecast_parser("admie.res_forecast"), before_gate=False
     ),
+    # The first series tells which files are stored (``ingest_admie``). A series added to a loaded
+    # category goes first, so a rerun fetches every file once more and writes the new series. The
+    # other series of the file are already stored and insert nothing.
     "ISP1Requirements": Category(
-        (MANDATORY_HYDRO_SERIES, COMMISSIONING_SERIES, RESERVE_UP_SERIES, RESERVE_DOWN_SERIES),
+        (
+            RES_FORECAST_SERIES,
+            LOAD_FORECAST_SERIES,
+            MANDATORY_HYDRO_SERIES,
+            COMMISSIONING_SERIES,
+            RESERVE_UP_SERIES,
+            RESERVE_DOWN_SERIES,
+        ),
         parse_requirements,
         before_gate=True,
     ),
