@@ -3,6 +3,9 @@
 services:
   db:
     image: postgres:19.0@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
+    # Postgres must not be process 1: it takes a killed health check for a crashed server process
+    # and restarts.
+    init: true
     environment:
       POSTGRES_USER: epp
       POSTGRES_DB: epp
