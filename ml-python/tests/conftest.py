@@ -9,10 +9,11 @@ from typing import Any
 
 import psycopg
 import pytest
-from helpers import REPO_ROOT
+from helpers import FORECAST_CATEGORIES, REPO_ROOT
 from pydantic import SecretStr
 
 from epp.config import Settings
+from epp.ingest import admie
 from epp.store.db import connect
 
 
@@ -109,3 +110,10 @@ def conn(database: Database) -> Iterator[psycopg.Connection[tuple[Any, ...]]]:
     with connect(settings) as connection:
         connection.execute("TRUNCATE observation")
         yield connection
+
+
+@pytest.fixture
+def forecasts_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ingest only the load and RES forecast categories, which the recorded listings cover."""
+    forecasts = {name: admie.CATEGORIES[name] for name in FORECAST_CATEGORIES}
+    monkeypatch.setattr(admie, "CATEGORIES", forecasts)

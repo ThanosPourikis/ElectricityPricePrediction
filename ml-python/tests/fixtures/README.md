@@ -24,6 +24,12 @@ the published versions (`nn` counts uploads, so the second version can be `_03`)
 Both layouts (4-row 48 half-hour sheet up to 2025-09-30, 2-row 96 quarter-hour sheet from
 2025-10-01) are covered.
 
+`<YYYYMMDD>_ISP1Requirements_01.xlsx` (delivery days 2023-06-15 with two units in commissioning,
+2025-03-30 spring, 2025-10-01 first 15 minute day and 2025-10-26 autumn) and
+`<YYYYMMDD>_ISP1UnitAvailabilities_01.xlsx` (2020-11-01 and 2026-12-09) are version 1 of the ISP
+requirements and unit availability files, copied unmodified from the published files. They have no
+recorded listing; the tests build the listing entries.
+
 Source: https://www.admie.gr/. The site's terms of service
 (https://www.admie.gr/en/terms-and-services) give no reuse licence or copyright notice for the
 files. They are committed as test fixtures by the maintainer's decision (DEC-018).

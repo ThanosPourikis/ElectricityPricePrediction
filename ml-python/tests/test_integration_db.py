@@ -1,7 +1,7 @@
 """Integration tests against a disposable Postgres migrated by the pinned dbmate image."""
 
 from collections.abc import Callable
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -13,17 +13,21 @@ from conftest import Database
 from helpers import (
     ADMIE,
     OPENMETEO,
+    admie_entry,
     admie_listing,
+    edited,
     henex_file,
     henex_workbook,
     mock_admie_day,
+    mock_admie_files,
 )
 from requests import PreparedRequest
 from test_henex import ARCHIVE_PAGE, _zip
 
 from epp.backtest.run import run_backtest
 from epp.errors import StoreError
-from epp.ingest import henex, openmeteo, pipeline
+from epp.ingest import admie, henex, openmeteo, pipeline
+from epp.ingest.admie import ATHENS
 from epp.ingest.openmeteo import SERIES_IDS, OpenMeteoClient, series_id
 from epp.ingest.web import make_session
 from epp.store.observations import read_as_of, write_issued
@@ -36,7 +40,9 @@ Conn = psycopg.Connection[tuple[Any, ...]]
 PRICE = henex.SERIES_ID
 LOAD = "admie.load_forecast"
 RES = "admie.res_forecast"
-PUBLISHED_SERIES = {PRICE, LOAD, RES}
+ADMIE_SERIES = {s for category in admie.CATEGORIES.values() for s in category.series_ids}
+PUBLISHED_SERIES = {*henex.SERIES_IDS, *ADMIE_SERIES}
+NEW_SERIES = PUBLISHED_SERIES - {PRICE, LOAD, RES}
 DAY = date(2026, 3, 29)
 NEXT_DAY = date(2026, 3, 30)
 RETRIEVED = datetime(2026, 3, 28, 15, 0, tzinfo=UTC)
@@ -87,6 +93,7 @@ def test_migration_seeds_the_series(conn: Conn) -> None:
 
 
 @responses.activate
+@pytest.mark.usefixtures("forecasts_only")
 def test_admie_flow_counts_and_rerun_is_a_noop(conn: Conn) -> None:
     mock_admie_day(responses.mock, "20260329")
     first = pipeline.ingest_admie(conn, make_session(), DAY, NEXT_DAY, now=_at(RETRIEVED))
@@ -97,6 +104,7 @@ def test_admie_flow_counts_and_rerun_is_a_noop(conn: Conn) -> None:
 
 
 @responses.activate
+@pytest.mark.usefixtures("forecasts_only")
 def test_admie_file_published_in_the_same_minute_as_a_stored_one_is_fetched(conn: Conn) -> None:
     mock_admie_day(responses.mock, "20260329")
     # Another delivery day, published in the same minute as version 1 of DAY.
@@ -107,6 +115,7 @@ def test_admie_file_published_in_the_same_minute_as_a_stored_one_is_fetched(conn
 
 
 @responses.activate
+@pytest.mark.usefixtures("forecasts_only")
 def test_admie_as_of_returns_the_version_known_at_the_time(conn: Conn) -> None:
     mock_admie_day(responses.mock, "20260329")
     pipeline.ingest_admie(conn, make_session(), DAY, NEXT_DAY, now=_at(RETRIEVED))
@@ -121,6 +130,7 @@ def test_admie_as_of_returns_the_version_known_at_the_time(conn: Conn) -> None:
 
 
 @responses.activate
+@pytest.mark.usefixtures("forecasts_only")
 def test_files_written_before_a_failed_one_stay_in_the_table(conn: Conn) -> None:
     mock_admie_day(responses.mock, "20260329")
     listing = admie_listing("ISP1DayAheadLoadForecast", "20260329")
@@ -139,15 +149,17 @@ def test_henex_flow_counts_and_availability(conn: Conn, tmp_path: Path) -> None:
     _mock_henex_archive("20241027_EL-DAM_Results_EN_v01.xlsx", henex_file("20241027"), "2024")
     day, end = date(2024, 10, 27), date(2024, 10, 28)
     first = pipeline.ingest_henex(conn, make_session(), day, end, tmp_path, now=_at(RETRIEVED))
-    assert first == {PRICE: 25}
+    assert first == dict.fromkeys(henex.SERIES_IDS, 25)
     second = pipeline.ingest_henex(conn, make_session(), day, end, tmp_path, now=_at(RETRIEVED))
-    assert second == {PRICE: 0}
+    assert second == dict.fromkeys(henex.SERIES_IDS, 0)
     published = datetime(2024, 10, 26, 12, 21, 7, tzinfo=UTC)  # 14:21:07 CEST
     start = datetime(2024, 10, 26, 22, tzinfo=UTC)
     stop = start + timedelta(days=1, hours=1)
     rows = read_as_of(conn, [PRICE], start, stop, published)
     assert len(rows) == 25
     assert {(r.issued_at, r.available_at) for r in rows} == {(published, published)}
+    volumes = read_as_of(conn, list(henex.SERIES_IDS), start, stop, published)
+    assert len(volumes) == 25 * len(henex.SERIES_IDS)
     assert read_as_of(conn, [PRICE], start, stop, published - timedelta(seconds=1)) == []
 
 
@@ -263,7 +275,42 @@ def test_failed_check_leaves_the_table_empty(conn: Conn, tmp_path: Path) -> None
     assert _count(conn) == 0
 
 
-def test_down_then_up(database: Database) -> None:
+def test_migration_of_the_new_series_down_then_up(database: Database) -> None:
+    with psycopg.connect(database.url, autocommit=True) as connection:
+        connection.execute("TRUNCATE observation")
+        daily = datetime(2026, 3, 28, 23, tzinfo=UTC)
+        for series in (LOAD, "admie.available_gas", "henex.volume.load"):
+            resolution = 15 if series == LOAD else 1380
+            connection.execute(
+                "INSERT INTO observation VALUES (%s, %s, %s, 1, %s, %s, %s)",
+                (series, daily, V1, resolution, V1, RETRIEVED),
+            )
+    assert database.dbmate("down") == 0
+    with psycopg.connect(database.url) as connection:
+        rows = connection.execute("SELECT series_id FROM observation").fetchall()
+        assert [r[0] for r in rows] == [LOAD]
+        ids = {r[0] for r in connection.execute("SELECT id FROM series").fetchall()}
+        assert ids == {PRICE, LOAD, RES, *SERIES_IDS}
+        with pytest.raises(psycopg.errors.CheckViolation):
+            connection.execute(
+                "INSERT INTO observation VALUES (%s, %s, %s, 1, 1440, %s, %s)",
+                (LOAD, daily, V1, V1, RETRIEVED),
+            )
+    assert database.dbmate("up") == 0
+    with psycopg.connect(database.url) as connection:
+        row = connection.execute("SELECT count(*) FROM series").fetchone()
+        assert row is not None
+        assert row[0] == len(PUBLISHED_SERIES) + len(SERIES_IDS)
+        for minutes in (1380, 1440, 1500):
+            with connection.transaction(force_rollback=True):
+                connection.execute(
+                    "INSERT INTO observation VALUES (%s, %s, %s, 1, %s, %s, %s)",
+                    ("admie.available_gas", daily, V1, minutes, V1, RETRIEVED),
+                )
+
+
+def test_all_migrations_down_then_up(database: Database) -> None:
+    assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
     with psycopg.connect(database.url) as connection:
         row = connection.execute("SELECT to_regclass('observation')").fetchone()
@@ -274,6 +321,71 @@ def test_down_then_up(database: Database) -> None:
         row = connection.execute("SELECT count(*) FROM series").fetchone()
         assert row is not None
         assert row[0] == len(PUBLISHED_SERIES) + len(SERIES_IDS)
+
+
+def _gate_entry(category: str, day: date) -> dict[str, str]:
+    """A version published at 09:35 Athens time on the day before ``day``."""
+    return admie_entry(category, day, 1, f"{day - timedelta(days=1):%d.%m.%Y} 09:35")
+
+
+@responses.activate
+@pytest.mark.parametrize(
+    ("day", "count", "step", "daily_minutes", "published"),
+    [
+        # A 23 hour day and a 25 hour day. Version 1 is out at 09:35 Athens time on the day before.
+        (date(2025, 3, 30), 46, 30, 1380, datetime(2025, 3, 29, 7, 35, tzinfo=UTC)),
+        (date(2025, 10, 26), 100, 15, 1500, datetime(2025, 10, 25, 6, 35, tzinfo=UTC)),
+    ],
+)
+def test_requirements_and_availability_are_stored_and_read_back(  # noqa: PLR0913, PLR0917
+    conn: Conn,
+    monkeypatch: pytest.MonkeyPatch,
+    day: date,
+    count: int,
+    step: int,
+    daily_minutes: int,
+    published: datetime,
+) -> None:
+    requirements_name, availability_name = "ISP1Requirements", "ISP1UnitAvailabilities"
+    requirements = (ADMIE / f"{day:%Y%m%d}_ISP1Requirements_01.xlsx").read_bytes()
+    # The recorded availability file is of another day, so its header gets the day of the test.
+    recorded = (ADMIE / "20261209_ISP1UnitAvailabilities_01.xlsx").read_bytes()
+    availability = edited(recorded, {(2, 3): f"for {day:%d/%m/%Y}"})
+    chosen = (requirements_name, availability_name)
+    monkeypatch.setattr(admie, "CATEGORIES", {n: admie.CATEGORIES[n] for n in chosen})
+    for category, raw in ((requirements_name, requirements), (availability_name, availability)):
+        entry = admie_entry(category, day, 1, f"{published.astimezone(ATHENS):%d.%m.%Y %H:%M}")
+        mock_admie_files(responses.mock, category, [entry], raw)
+    end = day + timedelta(days=1)
+    first = pipeline.ingest_admie(conn, make_session(), day, end, now=_at(RETRIEVED))
+    requirement_series = admie.CATEGORIES[requirements_name].series_ids
+    availability_series = admie.CATEGORIES[availability_name].series_ids
+    assert first == {
+        **dict.fromkeys(requirement_series, count),
+        **dict.fromkeys(availability_series, 1),
+    }
+    downloads = len(responses.calls)
+    second = pipeline.ingest_admie(conn, make_session(), day, end, now=_at(RETRIEVED))
+    assert set(second.values()) == {0}
+    assert len(responses.calls) - downloads == 2  # one listing per category, no file
+    start = datetime.combine(day, time(), tzinfo=MARKET_TZ).astimezone(UTC)
+    stop = datetime.combine(end, time(), tzinfo=MARKET_TZ).astimezone(UTC)
+    as_of = datetime(2027, 1, 1, tzinfo=UTC)
+    daily = read_as_of(conn, ["admie.available_lignite", "admie.available_gas"], start, stop, as_of)
+    assert [(o.series_id, o.ts_utc, o.resolution_minutes) for o in daily] == [
+        ("admie.available_gas", start, daily_minutes),
+        ("admie.available_lignite", start, daily_minutes),
+    ]
+    assert [(o.value, o.issued_at, o.available_at) for o in daily] == [
+        (5089.0, published, published),
+        (595.0, published, published),
+    ]
+    reserve = read_as_of(conn, ["admie.reserve_up"], start, stop, as_of)
+    assert len(reserve) == count
+    assert {o.resolution_minutes for o in reserve} == {step}
+    assert (
+        read_as_of(conn, ["admie.reserve_up"], start, stop, published - timedelta(seconds=1)) == []
+    )
 
 
 def test_series_missing_from_the_table_is_a_store_error(conn: Conn) -> None:

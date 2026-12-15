@@ -54,8 +54,8 @@ The report (MAE, RMSE and rMAE per scope, MAE per hour, Diebold-Mariano tests) a
 
 ## Data sources
 
-- [HEnEx](https://www.enexgroup.gr/) (Hellenic Energy Exchange): the Greek day-ahead market results, used for the day-ahead price. Data belongs to EnEx Group; see its [terms of use](https://www.enexgroup.gr/en/terms-of-use).
-- [ADMIE / IPTO](https://www.admie.gr/) (Greek transmission system operator): the day-ahead load and RES forecasts, every published version.
+- [HEnEx](https://www.enexgroup.gr/) (Hellenic Energy Exchange): the Greek day-ahead market results, used for the day-ahead price, the traded volumes by fuel and the border flows. Data belongs to EnEx Group; see its [terms of use](https://www.enexgroup.gr/en/terms-of-use).
+- [ADMIE / IPTO](https://www.admie.gr/) (Greek transmission system operator): the day-ahead load and RES forecasts, the ISP requirements (mandatory hydro, commissioning, reserves) and the unit availability per fuel, every published version (the last two only before the 13:00 gate closure).
 - Weather data by [Open-Meteo.com](https://open-meteo.com/), licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): ECMWF IFS model runs as issued.
 
 ## Logs
