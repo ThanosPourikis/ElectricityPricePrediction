@@ -41,7 +41,7 @@ def test_budgets_per_host() -> None:
     minute, hour, day = Duration.MINUTE.value, Duration.HOUR.value, Duration.DAY.value
     second = Duration.SECOND.value
     assert _rates("single-runs-api.open-meteo.com") == [(480, minute), (4000, hour), (8000, day)]
-    assert _rates("www.admie.gr") == [(1, second), (1200, hour)]
+    assert _rates("www.admie.gr") == [(1, 3 * second)]
     assert _rates("www.enexgroup.gr") == [(1, second)]
 
 
@@ -66,7 +66,19 @@ def test_open_meteo_requests_count_one_call_per_location(tmp_path: Path) -> None
     assert 60 <= time.pauses[0] < 61
 
 
-def test_an_exhausted_hour_budget_stops_with_the_time_it_is_free(tmp_path: Path) -> None:
+def test_admie_requests_are_three_seconds_apart(tmp_path: Path) -> None:
+    time = FakeTime()
+    with closing(_limits(tmp_path, time)) as limits:
+        limits.acquire("www.admie.gr")
+        limits.acquire("www.admie.gr")
+    assert len(time.pauses) == 1
+    assert 3 <= time.pauses[0] < 3.1
+
+
+def test_an_exhausted_hour_budget_stops_with_the_time_it_is_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ratelimit, "HOST_RATES", {"www.admie.gr": [Rate(1200, Duration.HOUR)]})
     time = FakeTime()
     with closing(_limits(tmp_path, time)) as limits:
         for _ in range(1200):

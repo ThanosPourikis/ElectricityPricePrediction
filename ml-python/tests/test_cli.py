@@ -140,3 +140,24 @@ def test_one_failing_source_does_not_stop_the_others(
     assert ran == ["henex", "admie", "openmeteo"]
     text = (isolated_env / "logs" / "epp.log").read_text(encoding="utf-8")
     assert "ingest failed for: admie" in text
+
+
+def test_a_used_up_budget_is_one_line_without_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, isolated_env: Path
+) -> None:
+    from contextlib import nullcontext  # noqa: PLC0415
+
+    from epp import cli  # noqa: PLC0415
+    from epp.ingest.ratelimit import RateBudgetExhaustedError  # noqa: PLC0415
+
+    def stops(*_args: object) -> None:
+        msg = "www.admie.gr: the budget is used up"
+        raise RateBudgetExhaustedError(msg)
+
+    monkeypatch.setattr(cli, "connect", lambda _settings: nullcontext())
+    monkeypatch.setattr(cli, "ingest_admie", stops)
+    argv = ["ingest", "--source", "admie", "--start", "2025-10-25", "--end", "2025-10-27"]
+    assert main(argv) == 1
+    text = (isolated_env / "logs" / "epp.log").read_text(encoding="utf-8")
+    assert "ingest of admie stopped: www.admie.gr: the budget is used up" in text
+    assert "Traceback" not in text
