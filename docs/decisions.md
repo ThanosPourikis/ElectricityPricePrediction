@@ -247,6 +247,7 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Not added now: the border capacity (published at 10:00 to 10:05 on D-1, just after the 10:00 issue time), the intraday auction prices, and the SCADA actuals (known only as past values).
 - Evidence: the parsers read all 23 sample files from 2020-11 to 2026-12 (both layouts, spring and autumn clock-change days), and the sums of the unit rows equal the file's own "Total System" rows. The HEnEx parser read all 1,893 files of the 2020 to 2025 archives without a failure. The volumes balance (supply + net imports + other = load) within 1 MW in all but 6 files (2020-12-16 v01 and v02, 2020-12-17 v01, 2022-05-31, 2022-07-18, 2023-12-13). Details and publication times are in `docs/data-availability.md`.
 - Trial: 10 HEnEx and 12 ADMIE delivery days loaded into a throwaway database before any backfill (both clock changes, the change to 15 minutes, and 2026-12-08 to 10). No bad files, a second run inserted nothing, and the price, load and RES rows equal those of the real database. The first version of the new ADMIE files is known at 10:00 on 97.2% of the days, but the commissioning and the available gas are often revised at about 10:40, after the issue time, so the model sees their first estimate. The 2026 files have batteries (asset `STORAGE`), which the archives up to 2025 do not, so they got their own series. On 2026-12-09 they charged at up to 465 MW around midday and supplied up to 391 MW in the evening (hourly means).
+- Result (2026-12-15, DEC-024): in a Ridge model the requirements and the availability show no clear gain, so their full history is not loaded. 2025-01 to 2026-06 stays for the tree models of Phase 4, and the files of the days with no forecast file were added (DEC-023). The HEnEx volumes are loaded in full and may help.
 - Revisit when: a model shows that one of these inputs would help, or one of the series not added now would, or the issue time moves.
 
 ### DEC-023: Load and RES forecasts from the ISP requirements file, as separate series
@@ -261,12 +262,18 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 
 ### DEC-024: Ridge variants, the missing-input rule, weekly retraining and bands from past errors
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-15
 - Area: ml
 - Context: Phase 3 needs a model that learns, to test retraining, tuning and scaling inside the fold, and to see whether weather, the HEnEx volumes and the ADMIE requirements and availability (DEC-022) improve the forecast issued at 10:00 Athens on D-1.
 - Decision: Ridge in seven variants (`ridge`, `ridge_long`, `ridge_weather`, `ridge_henex`, `ridge_requirements`, `ridge_availability`, `ridge_full`), one scikit-learn pipeline (scaler and Ridge) per Brussels hour, price in EUR/MWh untransformed. Missing inputs: a feature that is not known is NaN, never filled. A training day with a NaN feature or an incomplete target is dropped, and fewer than 90 complete training days raises an error. A forecast day with a NaN feature of its variant gets the EPF naive forecast and is counted as a fallback day. Retraining is weekly, in blocks of 7 days. One penalty for all hours is chosen before each block from 0.1 to 10000 by MAE on the 28 days before the block, fitted on the days before those 28, then the model is refitted on all training days; the block is never used. The target of day T is the price known at the issue time of T+1. The load and RES forecast of a day come from the forecast file, and from the copy in the ISP requirements file only for a day and series that have no forecast file known at the issue time. P10 and P90 of every model, baselines included, are its forecast plus the 10% and 90% quantiles of its own errors (actual minus forecast) over the 56 days before the day, pooled per Brussels hour.
-- Evidence: TO BE FILLED WITH THE REAL BACKTEST
+- Evidence: three real backtests, each up to 2026-06-30, in `docs/backtests/`. MAE in EUR/MWh.
+  - `phase-3-ridge.md`, 912 days from 2024-01-01: EPF naive 23.42, `ridge` 19.35 (rMAE 0.826, p < 0.001), `ridge_long` 20.49 (worse than `ridge`, p < 0.001), `ridge_henex` 19.13 (no clear difference to `ridge`, p = 0.073). 6 fallback days, all with no load or RES forecast published by 10:00.
+  - `phase-3-ridge-weather.md`, 456 days from 2025-04-01, when the weather variant has as many training days as `ridge`: `ridge` 19.23, `ridge_weather` 19.19 (p = 0.665).
+  - `phase-3-ridge-variants.md`, 181 days from 2026-01-01, all variants with 362 or more training days except that `ridge_long` has more: `ridge` 20.59, `ridge_henex` 19.94 (p = 0.006), `ridge_full` 20.24 (p = 0.208), `ridge_availability` 20.55 (p = 0.823), `ridge_weather` 20.57 (p = 0.828), `ridge_requirements` 20.74 (p = 0.219), `ridge_long` 21.91.
+  - Coverage of P10 to P90 is 77% to 78% for a target of 80%.
+  - Caution on `ridge_henex`: storage was left out after its first days in April 2026 were seen to spoil the forecasts of 10 and 11 April, and this is one of six comparisons on the same days. Before that change the difference was not clear (20.39, p = 0.513). The holdout decides.
+- Result: `ridge` is the reference model. `ridge_henex` stays a candidate. `ridge_long` is not used further.
 - Revisit when: the backtest shows a variant that does not help, a penalty grid that is at its edge, or bands that cover far from 80%.
 
 ### DEC-025: Phase 4 models: DDNN instead of the LSTM, TabPFN-2 and Chronos-2 as pretrained models
