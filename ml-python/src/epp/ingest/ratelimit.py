@@ -31,9 +31,9 @@ HOST_RATES: Final = {
         Rate(4000, Duration.HOUR),
         Rate(8000, Duration.DAY),
     ],
-    # ADMIE documents no limit. Its firewall blocked this client (HTTP 403, then refused
-    # connections) after about 170 downloads in quick succession on 2026-12-14.
-    "www.admie.gr": [Rate(1, Duration.SECOND), Rate(1200, Duration.HOUR)],
+    # ADMIE documents no limit. Its firewall refuses a request (HTTP 403) that follows the
+    # previous answer by about half a second, and accepts one 3 seconds later (tested 2026-12-15).
+    "www.admie.gr": [Rate(1, 3 * Duration.SECOND)],
     # HEnEx documents no limit either.
     "www.enexgroup.gr": [Rate(1, Duration.SECOND)],
 }

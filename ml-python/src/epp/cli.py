@@ -11,7 +11,7 @@ from epp.config import Settings, get_settings
 from epp.errors import EppError
 from epp.ingest.openmeteo import OpenMeteoClient
 from epp.ingest.pipeline import ingest_admie, ingest_henex, ingest_openmeteo
-from epp.ingest.ratelimit import HostLimits
+from epp.ingest.ratelimit import HostLimits, RateBudgetExhaustedError
 from epp.ingest.web import make_session
 from epp.logging import configure_logging
 from epp.store.db import connect
@@ -58,6 +58,10 @@ def _run_ingest(settings: Settings, source: str, start: date, end: date) -> list
             if source in (name, "all"):
                 try:
                     job()
+                except RateBudgetExhaustedError as exc:
+                    # An expected stop, not a crash: one line, and a rerun continues.
+                    logger.error("ingest of %s stopped: %s", name, exc)  # noqa: TRY400
+                    failed.append(name)
                 except EppError:
                     logger.exception("ingest of %s failed", name)
                     failed.append(name)

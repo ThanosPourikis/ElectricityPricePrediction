@@ -57,8 +57,11 @@ API: `https://www.admie.gr/getOperationMarketFilewRange`, parameters `dateStart`
 - The listing answers HTTP 200 with an HTML page instead of JSON now and then. The fetcher retries
   (5 attempts, 3 s apart) and then fails with an error that says so.
 - The site's firewall served a "Web Page Blocked" 403 page after about 170 downloads in quick
-  succession, then refused connections for some time. ADMIE documents no limit, so the client
-  allows 1 request a second and 1,200 an hour, listing calls included (`ingest/ratelimit.py`).
+  succession, then refused connections for some time. At one request a second it still refused
+  single requests: a test on 2026-12-15 got 403 for a listing sent half a second after the
+  previous answer, and 200 for the same listing 3 seconds after it, with or without the
+  firewall's session cookie. ADMIE documents no limit, so the client spaces its requests
+  3 seconds apart, listing calls included (`ingest/ratelimit.py`).
 
 ### File layouts
 
