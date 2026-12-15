@@ -42,6 +42,16 @@ make ingest SOURCE=all START=2025-10-25 END=2025-10-27   # henex, admie and open
 
 Ingesting the same data again inserts nothing. `make test-integration` runs the integration tests against a disposable Postgres (Testcontainers). `make test-live` runs a real 3-day ingest of all three sources. The HEnEx yearly archives are cached under `EPP_DATA_DIR` (default `data/`, gitignored).
 
+## Backtest
+
+Score the three baseline forecasts (yesterday, last week and the EPF naive, each issued at 10:00 Athens time on the day before) on the delivery days `[START, END)`. It reads the ingested prices, so it needs the database from the section above, but it does not migrate it:
+
+```sh
+make backtest START=2024-01-01 END=2026-07-01   # these are the defaults
+```
+
+The report (MAE, RMSE and rMAE per scope, MAE per hour, Diebold-Mariano tests) and the forecasts are written to `EPP_DATA_DIR/backtests/<START>_<END>/`. An END after 2026-07-01 is refused: the days from then on are a holdout that stays unseen until Phase 4 picks a model.
+
 ## Data sources
 
 - [HEnEx](https://www.enexgroup.gr/) (Hellenic Energy Exchange): the Greek day-ahead market results, used for the day-ahead price. Data belongs to EnEx Group; see its [terms of use](https://www.enexgroup.gr/en/terms-of-use).

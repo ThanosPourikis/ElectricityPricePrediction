@@ -7,7 +7,8 @@ Electricity Price Prediction: forecasting the Greek day-ahead electricity price.
 ```
 ml-python/   uv project, package epp in src/epp/, tests in tests/, scripts/record_fixtures.py
   src/epp/   config, logging, cli, timegrid, errors; ingest/ (henex, admie, openmeteo, web,
-             ratelimit, availability, checks, pipeline); store/ (db, observations)
+             ratelimit, availability, checks, pipeline); store/ (db, observations);
+             backtest/ (baselines, metrics, run)
 db/          migrations/ (dbmate, plain SQL; the only place tables are created)
 deploy/      docker-compose.yml (dev Postgres and the migrate job), .env.example
 docs/        PLAN.md (plan), decisions.md (decision log), archive/ (notes from the thesis)
@@ -31,6 +32,7 @@ Develop inside WSL (Ubuntu) with the checkout on the Linux filesystem, not under
 - `make verify`: everything CI runs (lint, test, test-integration, audit, lint-workflows). Run it before every push.
 - `make migrate`: start the dev database (`deploy/docker-compose.yml`) and apply `db/migrations`. Needs `deploy/.env` (copy `deploy/.env.example`).
 - `make ingest SOURCE=all|henex|admie|openmeteo START=YYYY-MM-DD END=YYYY-MM-DD`: migrate, then ingest the delivery days `[START, END)`
+- `make backtest START=YYYY-MM-DD END=YYYY-MM-DD`: score the baseline forecasts on the delivery days `[START, END)` (defaults 2024-01-01 and 2026-07-01, no `migrate`); writes `report.md` and `forecasts.csv` under `EPP_DATA_DIR/backtests/`. `END` after 2026-07-01 is refused (DEC-021).
 - `uv --directory ml-python run epp info`: run the CLI
 
 Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-python/.env.example`). The `.env` file is read from the working directory, and the commands above run in `ml-python/`.
@@ -63,6 +65,7 @@ Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-p
 - Never UPDATE or DELETE `observation` rows. A revision is a new row with a later `available_at`.
 - Weather must be as issued. Never use the Historical Forecast or Previous Runs API, or observed or reanalysis data, as forecast inputs.
 - Open-Meteo runs not yet published (or older than 2024-03-14) answer HTTP 400. Recent ones are skipped with a warning; older ones are an error.
+- Model inputs are read only through `store.observations.read_known_at_issue`, which applies each day's issue time. A feature or baseline that reads `observation` any other way can see data published after the issue time.
 - Secrets never reach logs or exceptions: only `SecretStr` settings are masked, so never put a credential in a URL that is logged.
 
 ## Rules

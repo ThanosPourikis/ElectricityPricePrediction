@@ -9,14 +9,15 @@ import logging
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
+import pandas as pd
 import psycopg
 
 from epp.errors import StoreError
 from epp.ingest.availability import available_at
-from epp.timegrid import MARKET_TZ, Point, require_aware
+from epp.timegrid import MARKET_TZ, Point, day_bounds, issue_time, require_aware
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,19 @@ WHERE series_id = ANY(%(series_ids)s)
   AND available_at <= %(as_of)s
 ORDER BY series_id, ts_utc, available_at DESC
 """
+
+_SELECT_KNOWN_AT_ISSUE = """
+SELECT DISTINCT ON (w.day, o.series_id, o.ts_utc)
+       w.day, o.series_id, o.ts_utc, o.value, o.resolution_minutes, o.available_at
+FROM unnest(%s::date[], %s::timestamptz[], %s::timestamptz[], %s::timestamptz[])
+     AS w (day, window_start, window_end, issued)
+JOIN observation o
+  ON o.series_id = ANY(%s)
+ AND o.ts_utc >= w.window_start AND o.ts_utc < w.window_end
+ AND o.available_at <= w.issued
+ORDER BY w.day, o.series_id, o.ts_utc, o.available_at DESC
+"""
+_KNOWN_COLUMNS = ["day", "series_id", "ts_utc", "value", "resolution_minutes", "available_at"]
 
 _SELECT_VERSIONS = """
 SELECT DISTINCT (ts_utc AT TIME ZONE %s)::date, issued_at
@@ -122,6 +136,27 @@ def read_as_of(
             {"series_ids": list(series_ids), "start": start, "end": end, "as_of": as_of},
         )
         return [Observation(*row) for row in cursor.fetchall()]
+
+
+def read_known_at_issue(
+    conn: Connection, series_ids: Sequence[str], days: Sequence[date], *, days_back: int = 0
+) -> pd.DataFrame:
+    """Return, for each delivery day of ``days``, the values known when its forecast is issued.
+
+    The values cover the delivery days from ``day - days_back`` to ``day``. Each is the latest
+    vintage with ``available_at <= issue_time(day)``. This is the only way features and models
+    read their inputs, so nothing published later can reach them. ``day`` is the day the forecast
+    is for, not the day of ``ts_utc``, so with ``days_back`` a value appears once per day using it.
+    """
+    starts = [day_bounds(day - timedelta(days=days_back), MARKET_TZ)[0] for day in days]
+    ends = [day_bounds(day, MARKET_TZ)[1] for day in days]
+    issued = [issue_time(day) for day in days]
+    with _store_errors("read_known_at_issue", ", ".join(series_ids)), conn.cursor() as cursor:
+        cursor.execute(_SELECT_KNOWN_AT_ISSUE, (list(days), starts, ends, issued, list(series_ids)))
+        frame = pd.DataFrame(cursor.fetchall(), columns=_KNOWN_COLUMNS)
+    for column in ("ts_utc", "available_at"):
+        frame[column] = pd.to_datetime(frame[column], utc=True)
+    return frame
 
 
 def stored_versions(conn: Connection, series_id: str) -> set[tuple[date, datetime]]:

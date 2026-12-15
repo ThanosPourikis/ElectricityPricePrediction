@@ -161,3 +161,50 @@ def test_a_used_up_budget_is_one_line_without_a_traceback(
     text = (isolated_env / "logs" / "epp.log").read_text(encoding="utf-8")
     assert "ingest of admie stopped: www.admie.gr: the budget is used up" in text
     assert "Traceback" not in text
+
+
+def test_backtest_requires_arguments_and_a_valid_range(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["backtest", "--start", "2025-10-25"])
+    assert excinfo.value.code == 2
+    assert "--end" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as excinfo:
+        main(["backtest", "--start", "2025-10-27", "--end", "2025-10-27"])
+    assert excinfo.value.code == 2
+
+
+def test_backtest_writes_under_the_data_dir_and_logs_the_report(
+    monkeypatch: pytest.MonkeyPatch, isolated_env: Path
+) -> None:
+    from contextlib import nullcontext  # noqa: PLC0415
+
+    from epp import cli  # noqa: PLC0415
+
+    calls: list[tuple[object, object, Path]] = []
+
+    def fake_run(_conn: object, start: object, end: object, out_dir: Path) -> Path:
+        calls.append((start, end, out_dir))
+        return out_dir / "report.md"
+
+    monkeypatch.setattr(cli, "connect", lambda _settings: nullcontext())
+    monkeypatch.setattr(cli, "run_backtest", fake_run)
+    assert main(["backtest", "--start", "2025-10-25", "--end", "2025-10-27"]) == 0
+    assert [(str(s), str(e)) for s, e, _ in calls] == [("2025-10-25", "2025-10-27")]
+    assert calls[0][2] == Path("data") / "backtests"
+    text = (isolated_env / "logs" / "epp.log").read_text(encoding="utf-8")
+    assert "backtest report written to" in text
+
+
+def test_backtest_into_the_holdout_fails(
+    monkeypatch: pytest.MonkeyPatch, isolated_env: Path
+) -> None:
+    from contextlib import nullcontext  # noqa: PLC0415
+
+    from epp import cli  # noqa: PLC0415
+
+    monkeypatch.setattr(cli, "connect", lambda _settings: nullcontext())
+    assert main(["backtest", "--start", "2026-06-01", "--end", "2026-07-02"]) == 1
+    text = (isolated_env / "logs" / "epp.log").read_text(encoding="utf-8")
+    assert "holdout stays unseen until Phase 4" in text

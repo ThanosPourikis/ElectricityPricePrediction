@@ -204,7 +204,9 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 - AGENTS.md gains a "Where to change what" table (add a data source, add a series) and a "Common pitfalls" section, extended in each later phase.
 - **Done when:** unit tests (with hypothesis) cover parsing, time zones, DST and the MTU change; the integration test loads fixtures into Postgres and checks row counts and the "as of" query; `make test-live` passes once, not skipped; the availability doc exists.
 
-### Phase 3: Features, baselines and walk-forward backtesting
+### Phase 3: Features, baselines and walk-forward backtesting (in progress)
+- **Two PRs.** First the baselines and the backtest scores (the three baselines, MAE, RMSE and rMAE, Diebold-Mariano, `make backtest`). Then the features, Ridge and the P10-P90 bands. Ridge moved here from Phase 4: only a model that learns can test retraining, tuning and scaling inside the fold.
+- **Windows (DEC-021).** Development window 2024-01-01 to 2026-06-30, where models are built and compared. Holdout from 2026-07-01, which stays unseen until Phase 4 picks a model; `epp backtest` refuses a window that ends after 2026-07-01.
 - `epp/features/`: price lags (D-1 and D-7 same quarter-hour), rolling stats over windows ending at issue time, calendar and Greek holidays, the exogenous forecasts, weather (per city and aggregated variants, available only from 2024-03-14, so weather models train on that window or treat earlier weather as missing). All built through the "as of" query.
 - `epp/backtest/`:
   - Rolling-origin backtest: retrain weekly, forecast each day D using only data available at the issue time. Calibration window length is a parameter (expanding or rolling).
@@ -216,14 +218,14 @@ Each phase follows the workflow above, and each has a "done" check that an agent
   - Perturbing all data after the issue time must not change any feature or prediction for that origin.
   - Every feature row has `available_at <= issue_time`.
   - Scalers and transforms are fitted inside the training fold only.
-- `make backtest` target.
-- **Done when:** the backtest on fixture data runs in under 60 s in CI, and a real backtest over 2024-2025 produces a results table for the baselines with DM tests.
+- `make backtest` target. The report of each PR is committed under `docs/backtests/`.
+- **Done when:** the backtest on fixture data runs in under 60 s in CI, and a real backtest over the development window (2024-01-01 to 2026-06-30) produces a results table for the baselines with DM tests.
 
 ### Phase 4: Models, run tracking and the model registry
 - A common interface `Model.fit(X, y)` / `predict_quantiles(X, qs)`. Quantiles are sorted after prediction, so they never cross.
 - Models:
   - **LEAR** (lasso autoregressive, with the asinh price transform it normally uses) as the benchmark to beat.
-  - Ridge and KNN, recreating the thesis models.
+  - KNN, recreating the thesis model.
   - XGBoost and LightGBM with quantile objectives.
   - LSTM in PyTorch (`deep` dependency group), trained on windows that match inference, scalers fitted on training data only.
   - One time-series foundation model, chosen at phase start for covariate support (Chronos-2 is the first candidate). Test windows inside its pretraining period are excluded from its scores.
@@ -273,7 +275,7 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 
 ## Decisions
 
-Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML) to DEC-020 (live tests run locally). DEC-001, DEC-006 and DEC-011 are superseded by DEC-013, DEC-014 and DEC-016. New decisions are added there, not here.
+Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML) to DEC-021 (development window and holdout). DEC-001, DEC-006 and DEC-011 are superseded by DEC-013, DEC-014 and DEC-016. New decisions are added there, not here.
 
 ## Open questions
 
@@ -286,6 +288,6 @@ Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python own
 1. `make verify` green on a fresh clone, and CI green on each phase PR.
 2. `make test-integration`: fixtures into a disposable Postgres, the "as of" query, features, then a backtest on that window. `make test-live` does the same with a real 3-day ingest.
 3. Leakage tests pass, and `docs/data-availability.md` matches the availability rules in code.
-4. `make backtest-all` over 2024-2025 produces the leaderboard report with DM tests, stating which models beat LEAR and the EPF naive on post-MTU MAE.
+4. `make backtest-all` over the development window (2024-01-01 to 2026-06-30) produces the leaderboard report with DM tests, stating which models beat LEAR and the EPF naive on post-MTU MAE.
 5. In compose, the scheduled `epp forecast` writes 92-100 rows for tomorrow with p10 <= p50 <= p90, and `epp export` writes JSON that validates against the schemas; after publication, `epp score` writes the day's score.
 6. The Playwright smoke test on the built site, the header check, a rebuild from the sources, and an alert from a stopped scheduler.
