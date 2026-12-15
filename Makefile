@@ -51,5 +51,5 @@ ingest: ## Ingest data: make ingest SOURCE=all|henex|admie|openmeteo START=YYYY-
 
 backtest: START ?= 2024-01-01
 backtest: END ?= 2026-07-01
-backtest: ## Score the baselines and MODELS (Ridge and LEAR names) on [START, END): make backtest START=YYYY-MM-DD END=YYYY-MM-DD MODELS="ridge ridge_full" CUTOFF=2026-12-15T17:00:00+02:00
+backtest: ## Score the baselines and MODELS (Ridge, LEAR and tree names) on [START, END): make backtest START=YYYY-MM-DD END=YYYY-MM-DD MODELS="ridge ridge_full" CUTOFF=2026-12-15T17:00:00+02:00
 	$(UV) run epp backtest --start $(START) --end $(END) $(if $(MODELS),--models $(MODELS)) $(if $(CUTOFF),--data-cutoff $(CUTOFF))

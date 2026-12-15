@@ -23,7 +23,7 @@ from epp.features_lear import COLUMNS, build_lear_inputs
 from epp.ingest import admie, openmeteo
 from epp.ingest.availability import available_at
 from epp.ingest.henex import SERIES_ID as PRICE
-from epp.models import SPECS, lear
+from epp.models import SPECS, lear, trees
 from epp.store.observations import read_known_at_issue, write_issued
 from epp.timegrid import MARKET_TZ, Point, day_bounds, days_between, issue_time
 
@@ -143,15 +143,21 @@ def _store_known_at(
 
 
 @pytest.mark.parametrize("day", DAYS, ids=str)
-def test_later_vintages_change_no_feature_forecast_or_band(conn: Conn, day: date) -> None:
+def test_later_vintages_change_no_feature_forecast_or_band(
+    conn: Conn, monkeypatch: pytest.MonkeyPatch, day: date
+) -> None:
+    # Ridge and one variant of each tree library. To keep this quick the trees get one block of
+    # the 57 days, and a search of at most 60 trees: the inputs and the fits are real.
+    models = ["ridge", "xgboost", "lightgbm"]
+    monkeypatch.setattr(walk_forward, "BLOCK_DAYS", BAND_DAYS + 14)
+    monkeypatch.setattr(trees, "MAX_TREES", 60)
     store(conn, history(day - timedelta(days=HISTORY_DAYS), day + timedelta(days=3)))
     features_before = build_features(snapshot(conn), [day], ALL_GROUPS)
-    forecast_before = compute_forecasts(
-        snapshot(conn), day, day + timedelta(days=1), ["ridge"]
-    ).table
+    forecast_before = compute_forecasts(snapshot(conn), day, day + timedelta(days=1), models).table
     assert features_before["available_at"].notna().all()
     assert (features_before["available_at"] <= issue_time(day)).all()
-    assert forecast_before[["ridge", "ridge_p10", "ridge_p90"]].notna().all().all()
+    bands = [f"{model}{suffix}" for model in models for suffix in ("", "_p10", "_p90")]
+    assert forecast_before[bands].notna().all().all()
     # One minute and three days after the issue time, for the last 70 days up to two days after
     # the day: the prices of the day and later, and every other input.
     later = days_between(day - timedelta(days=70), day + timedelta(days=3))
@@ -162,9 +168,7 @@ def test_later_vintages_change_no_feature_forecast_or_band(conn: Conn, day: date
     pd.testing.assert_frame_equal(
         features_before, build_features(snapshot(conn), [day], ALL_GROUPS)
     )
-    forecast_after = compute_forecasts(
-        snapshot(conn), day, day + timedelta(days=1), ["ridge"]
-    ).table
+    forecast_after = compute_forecasts(snapshot(conn), day, day + timedelta(days=1), models).table
     pd.testing.assert_frame_equal(forecast_before, forecast_after)
 
 

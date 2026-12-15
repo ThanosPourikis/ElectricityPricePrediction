@@ -11,7 +11,7 @@ nothing else. The forecast is transformed back to EUR/MWh.
 
 import warnings
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date
 from typing import Final, Self
 
 import numpy as np
@@ -21,7 +21,7 @@ from sklearn.linear_model import Lasso, LassoLarsIC, LinearRegression
 from threadpoolctl import threadpool_limits
 
 from epp.features_lear import DOW_COLUMNS
-from epp.models.ridge import HISTORY_START
+from epp.models.ridge import window_start
 
 # Fewer complete training days than this is an error: the penalty by AIC needs more days than the
 # 247 inputs, and a fit on a few more is noise.
@@ -43,7 +43,7 @@ class LearSpec:
 
     def first_train_day(self, block_start: date) -> date:
         """Return the first training day of the block that starts on ``block_start``."""
-        return max(HISTORY_START, block_start - timedelta(days=self.train_days))
+        return window_start(block_start, self.train_days)
 
 
 SPECS: Final = {

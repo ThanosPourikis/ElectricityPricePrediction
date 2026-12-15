@@ -17,7 +17,8 @@ from typing import Any, Final
 import pandas as pd
 
 from epp.errors import EppError
-from epp.models import Spec
+from epp.models import Spec, trees
+from epp.models.lear import LearSpec
 from epp.models.ridge import RidgeSpec
 
 PACKAGE_DIR: Final = Path(__file__).resolve().parent
@@ -99,6 +100,12 @@ def peak_memory_mb() -> float:
 
 
 def model_config(spec: Spec) -> dict[str, Any]:
-    """Return the spec of a Ridge or LEAR model as a dict: its kind and every setting."""
-    kind = "ridge" if isinstance(spec, RidgeSpec) else "lear"
-    return {"kind": kind, **asdict(spec)}
+    """Return the spec of a Ridge, LEAR or tree model as a dict: its kind and every setting.
+
+    A tree model has the fixed settings of its library too, and the seed is one of them.
+    """
+    if isinstance(spec, RidgeSpec):
+        return {"kind": "ridge", **asdict(spec)}
+    if isinstance(spec, LearSpec):
+        return {"kind": "lear", **asdict(spec)}
+    return {"kind": "trees", **asdict(spec), "settings": trees.settings(spec)}

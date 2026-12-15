@@ -23,7 +23,7 @@ def test_the_report_has_penalties_for_ridge_and_inputs_kept_for_lear() -> None:
     empty = pd.DataFrame()
     runs = {
         "ridge": WalkForwardResult(
-            empty, [], [(date(2025, 9, 29), 10.0), (day, 1.0)], [(day, 150)], []
+            empty, [], [(date(2025, 9, 29), 10.0), (day, 1.0)], [(day, 150)], [], []
         ),
         # The block before the window does not count.
         "lear": WalkForwardResult(
@@ -32,6 +32,11 @@ def test_the_report_has_penalties_for_ridge_and_inputs_kept_for_lear() -> None:
             [],
             [(day, 400)],
             [(date(2025, 9, 29), 1.0), (day, 40.0), (later, 43.0)],
+            [],
+        ),
+        # The block before the window does not count.
+        "xgboost": WalkForwardResult(
+            empty, [], [], [(day, 300)], [], [(date(2025, 9, 29), 9), (day, 120), (later, 2000)]
         ),
     }
     text = "\n\n".join(_model_tables(day, runs))
@@ -43,15 +48,33 @@ def test_the_report_has_penalties_for_ridge_and_inputs_kept_for_lear() -> None:
     assert "| lear | 1 |" in text  # one fallback day of lear, none of ridge
     assert "| ridge | 0 |" in text
     assert "| lear | 400 | 400 |" in text
+    assert "## Trees" in text
+    assert "| xgboost | 120 | 1060 | 2000 |" in text
+    assert "| lear | 120" not in text
 
 
-def test_every_model_that_learns_is_tested_against_ridge() -> None:
-    models = ["yesterday", "epf_naive", "ridge", "ridge_full", "lear"]
-    assert _pairs(models, ["ridge", "ridge_full", "lear"]) == [
+def test_every_model_that_learns_is_tested_against_ridge_and_a_tree_model_against_lear() -> None:
+    models = ["yesterday", "epf_naive", "ridge", "ridge_full", "lear", "xgboost", "lightgbm_full"]
+    learned = ["ridge", "ridge_full", "lear", "xgboost", "lightgbm_full"]
+    assert _pairs(models, learned) == [
         ("yesterday", "epf_naive"),
         ("ridge", "epf_naive"),
         ("ridge_full", "epf_naive"),
         ("lear", "epf_naive"),
+        ("xgboost", "epf_naive"),
+        ("lightgbm_full", "epf_naive"),
         ("ridge_full", "ridge"),
         ("lear", "ridge"),
+        ("xgboost", "ridge"),
+        ("lightgbm_full", "ridge"),
+        ("xgboost", "lear"),
+        ("lightgbm_full", "lear"),
+    ]
+
+
+def test_a_tree_model_is_not_tested_against_lear_when_lear_is_not_in_the_run() -> None:
+    assert _pairs(["ridge", "xgboost"], ["ridge", "xgboost"]) == [
+        ("ridge", "epf_naive"),
+        ("xgboost", "epf_naive"),
+        ("xgboost", "ridge"),
     ]

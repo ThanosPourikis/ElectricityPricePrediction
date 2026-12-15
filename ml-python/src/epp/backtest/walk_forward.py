@@ -1,10 +1,10 @@
-"""Walk-forward forecasts of a Ridge or LEAR variant, retrained every 7 days.
+"""Walk-forward forecasts of a Ridge, LEAR or tree variant, retrained every 7 days.
 
 The days are cut in blocks of 7 from the first one. Before the block that starts on W, the model
 is fitted on the complete days that end on W-1. Complete means every feature of the variant and
 the target are known for every quarter-hour of the day. The block itself is never used, not for
 the penalty either. The blocks, the training window, the completeness and the fallback are the
-same for both families. Only the fit and the predict of a family differ (``_plan``).
+same for the families. Only the fit and the predict of a family differ (``_plan``).
 """
 
 import logging
@@ -20,13 +20,13 @@ import pandas as pd
 from epp.errors import EppError
 from epp.features import feature_columns
 from epp.features_lear import COLUMNS as LEAR_COLUMNS
-from epp.models import Spec, lear
+from epp.models import Spec, lear, trees
 from epp.models.ridge import PENALTIES, fit_hours, predict_hours
 
 logger = logging.getLogger(__name__)
 
 BLOCK_DAYS: Final = 7
-# The Ridge penalty is chosen on this many days before the block.
+# The Ridge penalty and the number of trees are chosen on this many days before the block.
 TUNE_DAYS: Final = 28
 MIN_TRAIN_DAYS: Final = 90
 
@@ -43,7 +43,8 @@ class WalkForwardResult:
     """The forecasts of one variant, the days that fell back, and what each block chose.
 
     ``penalties`` (Ridge) holds the penalty of each block, ``kept_inputs`` (LEAR) the mean number
-    of inputs the slot models kept. The one that does not apply to the variant is empty.
+    of inputs the slot models kept and ``trees`` (XGBoost, LightGBM) the number of trees. The ones
+    that do not apply to the variant are empty.
     ``training_days`` holds the number of complete training days of each block.
     """
 
@@ -52,6 +53,7 @@ class WalkForwardResult:
     penalties: list[tuple[date, float]]
     training_days: list[tuple[date, int]]
     kept_inputs: list[tuple[date, float]]
+    trees: list[tuple[date, int]]
 
 
 @dataclass(frozen=True)
@@ -61,6 +63,7 @@ class _Fit:
     predict: Callable[[Floats, Ints], Floats]
     penalty: float | None = None
     kept: float | None = None
+    trees: int | None = None
 
 
 # Fits a model on the rows of the training days (features, target, slots, days) before the block
@@ -104,11 +107,22 @@ def _fit_lear(features: Floats, target: Floats, slots: Ints, days: Ints, _start:
     return _Fit(lambda x, s: lear.predict_slots(models, x, s), kept=lear.mean_kept(models))
 
 
+def _trees_fitter(library: trees.Library) -> _Fitter:
+    def fit(features: Floats, target: Floats, slots: Ints, days: Ints, start: int) -> _Fit:
+        forest = trees.fit_forest(library, features, target, slots, days >= start - TUNE_DAYS)
+        return _Fit(forest.predict, trees=forest.trees)
+
+    return fit
+
+
 def _plan(spec: Spec) -> _Plan:
     """Return what the family of ``spec`` needs."""
     if isinstance(spec, lear.LearSpec):
         return _Plan(list(LEAR_COLUMNS), lear.MIN_TRAIN_DAYS, 0, _fit_lear)
-    return _Plan(feature_columns(spec.groups), MIN_TRAIN_DAYS, TUNE_DAYS, _fit_ridge)
+    columns = feature_columns(spec.groups)
+    if isinstance(spec, trees.TreeSpec):
+        return _Plan(columns, MIN_TRAIN_DAYS, TUNE_DAYS, _trees_fitter(spec.library))
+    return _Plan(columns, MIN_TRAIN_DAYS, TUNE_DAYS, _fit_ridge)
 
 
 def walk_forward(
@@ -124,8 +138,8 @@ def walk_forward(
     (the forecast to use instead), and covers the training days too. A day with a NaN in a feature
     of the variant gets ``fallback`` and is listed in ``fallback_days``. Raises
     ``TooFewTrainingDaysError`` if a block has too few complete days: for Ridge fewer than
-    ``MIN_TRAIN_DAYS`` or none in the ``TUNE_DAYS`` before it, for LEAR fewer than
-    ``lear.MIN_TRAIN_DAYS``.
+    ``MIN_TRAIN_DAYS`` or none in the ``TUNE_DAYS`` before it (the same for the trees), for LEAR
+    fewer than ``lear.MIN_TRAIN_DAYS``.
     """
     plan = _plan(spec)
     features = frame[plan.columns].to_numpy(dtype=np.float64)
@@ -143,6 +157,7 @@ def walk_forward(
     penalties: list[tuple[date, float]] = []
     training_days: list[tuple[date, int]] = []
     kept_inputs: list[tuple[date, float]] = []
+    tree_counts: list[tuple[date, int]] = []
     for start in (first + timedelta(days=n) for n in range(0, (end - first).days, BLOCK_DAYS)):
         stop = min(start + timedelta(days=BLOCK_DAYS), end)
         w, lowest = start.toordinal(), spec.first_train_day(start).toordinal()
@@ -160,6 +175,8 @@ def walk_forward(
             penalties.append((start, fitted.penalty))
         if fitted.kept is not None:
             kept_inputs.append((start, fitted.kept))
+        if fitted.trees is not None:
+            tree_counts.append((start, fitted.trees))
         rows = np.flatnonzero((days >= w) & (days < stop.toordinal()))
         usable = day_known[position[rows]]
         piece = frame.iloc[rows][["day", "ts_utc"]].copy()
@@ -182,4 +199,5 @@ def walk_forward(
         penalties,
         training_days,
         kept_inputs,
+        tree_counts,
     )

@@ -18,6 +18,7 @@ from helpers import (
     OPENMETEO,
     admie_entry,
     admie_listing,
+    advancing_clock,
     edited,
     henex_file,
     henex_workbook,
@@ -34,6 +35,7 @@ from epp.ingest import admie, henex, openmeteo, pipeline
 from epp.ingest.admie import ATHENS
 from epp.ingest.openmeteo import SERIES_IDS, OpenMeteoClient, series_id
 from epp.ingest.web import make_session
+from epp.models import trees
 from epp.store.observations import Snapshot, read_as_of, read_known_at_issue, write_issued
 from epp.timegrid import MARKET_TZ, Point, day_bounds, days_between, issue_time
 
@@ -526,7 +528,7 @@ def test_series_missing_from_the_table_is_a_store_error(conn: Conn) -> None:
 
 
 def test_run_backtest_writes_the_report_over_the_change_to_15_minutes(
-    conn: Conn, tmp_path: Path
+    conn: Conn, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     rng = np.random.default_rng(1)
     first, start, end = date(2025, 7, 14), date(2025, 9, 15), date(2025, 11, 24)
@@ -560,7 +562,7 @@ def test_run_backtest_writes_the_report_over_the_change_to_15_minutes(
     csv = report.with_name("forecasts.csv").read_text(encoding="utf-8").splitlines()
     assert len(csv) == 69 * 96 + 100 + 1
     # A rerun is a new folder: the earlier result stays.
-    clock.sleep(1.1)
+    advancing_clock(monkeypatch)
     again = run_backtest(conn, start, end, tmp_path)
     assert again.parent != report.parent
     assert report.is_file()
@@ -585,3 +587,30 @@ def test_run_backtest_of_two_ridge_models_on_generated_data(conn: Conn, tmp_path
     bands = [f"{m}_{q}" for m in models for q in ("p10", "p90")]
     assert list(frame.columns) == ["ts_utc", "day", *models, *bands]
     assert frame[[*models, *bands]].notna().all().all()
+
+
+def test_run_backtest_of_both_tree_libraries_on_generated_data(
+    conn: Conn, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The search is the same with fewer trees, and quicker.
+    monkeypatch.setattr(trees, "MAX_TREES", 60)
+    start, end = date(2025, 9, 15), date(2025, 9, 29)
+    store(conn, history(start - timedelta(days=170), end))
+    report = run_backtest(conn, start, end, tmp_path, ["ridge", "xgboost", "lightgbm"])
+    text = report.read_text(encoding="utf-8")
+    assert "14 days, 14 scored and 0 excluded" in text
+    assert "## Trees" in text
+    section = text.split("## Trees")[1].split("\n## ")[0]
+    rows = [line for line in section.splitlines() if line.startswith("| ")]
+    assert [row.split(" | ")[0] for row in rows[1:]] == ["| xgboost", "| lightgbm"]
+    for pair in ("xgboost vs epf_naive", "lightgbm vs ridge", "xgboost vs ridge"):
+        assert f"| {pair} |" in text
+    assert "vs lear |" not in text
+    frame = pd.read_csv(report.with_name("forecasts.csv"))
+    assert frame[["xgboost", "xgboost_p10", "lightgbm_p90"]].notna().all().all()
+    stored = conn.execute(
+        "SELECT config FROM backtest_model WHERE model = 'lightgbm' ORDER BY run_id DESC LIMIT 1"
+    ).fetchone()
+    assert stored is not None
+    assert stored[0]["kind"] == "trees"
+    assert stored[0]["settings"]["max_trees"] == 60

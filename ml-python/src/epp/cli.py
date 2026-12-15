@@ -56,7 +56,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ingest.add_argument("--start", type=_iso_date, required=True, help="first delivery day")
     ingest.add_argument("--end", type=_iso_date, required=True, help="end delivery day, exclusive")
     backtest = subparsers.add_parser(
-        "backtest", help="score the baseline forecasts and the chosen Ridge and LEAR models"
+        "backtest", help="score the baseline forecasts and the chosen Ridge, LEAR and tree models"
     )
     backtest.add_argument("--start", type=_iso_date, required=True, help="first delivery day")
     backtest.add_argument(
@@ -67,7 +67,7 @@ def _build_parser() -> argparse.ArgumentParser:
         nargs="+",
         choices=tuple(SPECS),
         default=[],
-        help="Ridge and LEAR models to score as well (the baselines always run)",
+        help="Ridge, LEAR and tree models to score as well (the baselines always run)",
     )
     backtest.add_argument(
         "--data-cutoff",

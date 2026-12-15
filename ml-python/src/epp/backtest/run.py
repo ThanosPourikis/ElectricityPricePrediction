@@ -1,4 +1,4 @@
-"""Run the baselines, Ridge and LEAR over a window, and write the report and forecasts."""
+"""Run the baselines and the Ridge, LEAR and tree models over a window, write the report."""
 
 import logging
 import time
@@ -41,6 +41,8 @@ from epp.ingest import henex
 from epp.models import SPECS
 from epp.models.lear import LearSpec
 from epp.models.ridge import RidgeSpec
+from epp.models.trees import MAX_TREES, TreeSpec
+from epp.models.trees import SPECS as TREE_SPECS
 from epp.slots import expand_quarter_hours
 from epp.store.observations import Connection, Snapshot, read_as_of
 from epp.store.runs import RunRecord, insert_run
@@ -96,15 +98,18 @@ def _reading(first: str, second: str, p_value: float, statistic: float) -> str:
 
 
 def _pairs(models: list[str], learned: list[str]) -> list[tuple[str, str]]:
-    """Return the pairs to test: each model against epf_naive, each other learner against ridge."""
+    """Return the pairs to test: each model against epf_naive, each other learner against ridge, and
+    each tree model against lear."""
     pairs = [(model, REFERENCE) for model in models if model != REFERENCE]
     if "ridge" in learned:
         pairs += [(model, "ridge") for model in learned if model != "ridge"]
+    if "lear" in learned:
+        pairs += [(model, "lear") for model in learned if model in TREE_SPECS]
     return pairs
 
 
 def _model_tables(start: date, runs: dict[str, WalkForwardResult]) -> list[str]:
-    """Return the report sections on fallback days, Ridge penalties, training days and LEAR inputs.
+    """Return the report sections on fallback days, Ridge penalties, LEAR inputs, trees and days.
 
     Days and blocks before ``start`` are the warm-up of the bands and are not counted.
     """
@@ -128,6 +133,18 @@ def _model_tables(start: date, runs: dict[str, WalkForwardResult]) -> list[str]:
         for model, run in runs.items()
         if any(block >= start for block, _ in run.kept_inputs)
     ]
+    tree_rows = []
+    for model, run in runs.items():
+        counts_by_block = [count for block, count in run.trees if block >= start]
+        if counts_by_block:
+            tree_rows.append(
+                [
+                    model,
+                    str(min(counts_by_block)),
+                    f"{median(counts_by_block):g}",
+                    str(max(counts_by_block)),
+                ]
+            )
     tables = [
         "## Fallback days\n\nDays on which a feature of the model was missing, so its forecast is "
         "the EPF naive forecast.",
@@ -143,6 +160,13 @@ def _model_tables(start: date, runs: dict[str, WalkForwardResult]) -> list[str]:
             f"## Inputs kept\n\nThe mean number of inputs (of {len(LEAR_COLUMNS)}) with a non-zero "
             "weight in a LEAR slot model, over the blocks of 7 days.",
             _table(["model", "inputs kept"], kept_rows),
+        ]
+    if tree_rows:
+        tables += [
+            "## Trees\n\nThe number of trees chosen before each block of 7 days that is scored, "
+            f"by early stopping (at most {MAX_TREES}): the minimum, the median and the maximum "
+            f"over the blocks. A maximum of {MAX_TREES} means the search hit its upper limit.",
+            _table(["model", "minimum", "median", "maximum"], tree_rows),
         ]
     tables += [
         "## Training days\n\nThe number of complete training days before each block of 7 days "
@@ -208,7 +232,8 @@ def _report(
             *_model_tables(start, runs),
             "## Diebold-Mariano tests\n\nOn the daily mean absolute errors, two-sided, "
             "Newey-West variance with 7 lags, normal distribution. Each model is tested against "
-            "epf_naive, and each other Ridge or LEAR model against ridge. A negative statistic "
+            "epf_naive, each other Ridge, LEAR or tree model against ridge, and each tree model "
+            "against lear when it is in the run. A negative statistic "
             "means the first model is better. A p-value below 0.05 means the difference is "
             "unlikely to be chance.",
             _table(["pair", "statistic", "p-value", "reading"], dm_rows),
@@ -235,7 +260,7 @@ class Forecasts:
 def compute_forecasts(
     snapshot: Snapshot, start: date, end: date, models: Sequence[str] = ()
 ) -> Forecasts:
-    """Forecast the days ``[start, end)`` with the baselines and the Ridge or LEAR ``models``.
+    """Forecast the days ``[start, end)`` with the baselines and the Ridge, LEAR or tree ``models``.
 
     The forecasts start ``BAND_DAYS`` before ``start``, so each day of the window has a band. The
     table has only the days of the window: ``day``, ``ts_utc``, one column per model and the
@@ -255,7 +280,10 @@ def compute_forecasts(
         groups = [
             name
             for name in GROUPS
-            if any(isinstance(spec, RidgeSpec) and name in spec.groups for spec in specs.values())
+            if any(
+                isinstance(spec, RidgeSpec | TreeSpec) and name in spec.groups
+                for spec in specs.values()
+            )
         ]
         frame = build_features(snapshot, history, groups)
         if any(isinstance(spec, LearSpec) for spec in specs.values()):
@@ -289,7 +317,9 @@ def run_backtest(  # noqa: PLR0913
     *,
     cutoff: datetime | None = None,
 ) -> Path:
-    """Score the baselines and the Ridge or LEAR ``models`` on ``[start, end)``, return the report.
+    """Score the baselines and the Ridge, LEAR or tree ``models`` on ``[start, end)``.
+
+    Returns the report.
 
     Reads only what was retrieved by ``cutoff`` (default: now), so a rerun with the same cut-off
     reads the same data. Writes ``report.md`` and ``forecasts.csv`` to

@@ -25,6 +25,16 @@ Floats = npt.NDArray[np.float64]
 Hours = dict[int, Pipeline]
 
 
+def window_start(block_start: date, train_days: int | None) -> date:
+    """Return the first training day of the block that starts on ``block_start``.
+
+    The window is the ``train_days`` before the block, never before the history (None: all of it).
+    """
+    if train_days is None:
+        return HISTORY_START
+    return max(HISTORY_START, block_start - timedelta(days=train_days))
+
+
 @dataclass(frozen=True)
 class RidgeSpec:
     """The feature groups of a variant and how many days it trains on (None: all history)."""
@@ -34,9 +44,7 @@ class RidgeSpec:
 
     def first_train_day(self, block_start: date) -> date:
         """Return the first training day of the block that starts on ``block_start``."""
-        if self.train_days is None:
-            return HISTORY_START
-        return max(HISTORY_START, block_start - timedelta(days=self.train_days))
+        return window_start(block_start, self.train_days)
 
 
 SPECS: Final = {
