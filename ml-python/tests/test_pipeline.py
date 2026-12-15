@@ -8,7 +8,15 @@ from typing import Any
 
 import pytest
 import responses
-from helpers import OPENMETEO, admie_workbook, henex_file, mock_admie_day
+from helpers import (
+    ADMIE,
+    OPENMETEO,
+    admie_entry,
+    admie_workbook,
+    henex_file,
+    mock_admie_day,
+    mock_admie_files,
+)
 from pyrate_limiter import Duration, Rate
 from test_henex import ARCHIVE_PAGE, _daily_page, _zip
 
@@ -17,9 +25,10 @@ from epp.ingest.openmeteo import OpenMeteoClient, RunNotAvailableError, run_time
 from epp.ingest.ratelimit import HostLimits, RateBudgetExhaustedError
 from epp.ingest.web import make_session
 from epp.store.observations import Connection
-from epp.timegrid import Point
+from epp.timegrid import Point, Vintage
 
 NOW = datetime(2026, 12, 14, 12, tzinfo=UTC)
+VOLUME_SERIES = len(henex.SERIES_IDS)
 
 
 # Just after the files of 2026-03-30 are overdue.
@@ -44,7 +53,13 @@ class SteppingClock:
 
 
 class FakeConn:
+    """Counts the transactions it was asked to open."""
+
+    def __init__(self) -> None:
+        self.transactions = 0
+
     def transaction(self) -> Any:
+        self.transactions += 1
         return nullcontext()
 
 
@@ -77,6 +92,7 @@ class Writes:
 
 
 @responses.activate
+@pytest.mark.usefixtures("forecasts_only")
 def test_ingest_admie_writes_each_version_of_each_series(monkeypatch: pytest.MonkeyPatch) -> None:
     writes = Writes()
     monkeypatch.setattr(pipeline, "write_issued", writes)
@@ -102,6 +118,7 @@ def test_ingest_admie_writes_each_version_of_each_series(monkeypatch: pytest.Mon
 
 
 @responses.activate
+@pytest.mark.usefixtures("forecasts_only")
 def test_overdue_days_without_a_file_are_an_error_after_both_categories(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -118,6 +135,7 @@ def test_overdue_days_without_a_file_are_an_error_after_both_categories(
 
 
 @responses.activate
+@pytest.mark.usefixtures("forecasts_only")
 def test_days_not_yet_due_without_a_file_are_a_warning(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -149,10 +167,11 @@ def test_henex_overdue_days_without_a_file_are_an_error(
         pipeline.ingest_henex(
             *_henex_with_one_day(tmp_path), now=_fixed_clock(datetime(2024, 10, 30, tzinfo=UTC))
         )
-    assert len(writes.calls) == 1
+    assert len(writes.calls) == VOLUME_SERIES
 
 
 @responses.activate
+@pytest.mark.usefixtures("forecasts_only")
 def test_old_source_gaps_are_a_warning_not_an_error(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -196,7 +215,7 @@ def test_ingest_henex_uses_the_cached_archive(
             tmp_path,
             now=_fixed_clock(),
         )
-        assert inserted == {henex.SERIES_ID: 25}
+        assert inserted == dict.fromkeys(henex.SERIES_IDS, 25)
     assert zip_call.call_count == 1
     assert writes.calls[0] == (
         henex.SERIES_ID,
@@ -252,8 +271,8 @@ def test_henex_old_bad_file_is_skipped_with_a_warning(
         inserted = pipeline.ingest_henex(
             *_henex_with_a_mislabelled_file(tmp_path), now=_fixed_clock()
         )
-    assert inserted == {henex.SERIES_ID: 25}
-    assert len(writes.calls) == 1
+    assert inserted == dict.fromkeys(henex.SERIES_IDS, 25)
+    assert len(writes.calls) == VOLUME_SERIES
     assert "skipped the bad old file 20241026_EL-DAM_Results_EN_v01.xlsx" in caplog.text
     assert "1 bad files skipped" in caplog.text
 
@@ -267,7 +286,7 @@ def test_henex_recent_bad_file_fails_the_run_after_the_others_are_written(
     now = _fixed_clock(datetime(2024, 10, 28, 12, tzinfo=UTC))
     with pytest.raises(pipeline.MissingDataError, match=r"1 bad files, first 20241026_EL-DAM"):
         pipeline.ingest_henex(*_henex_with_a_mislabelled_file(tmp_path), now=now)
-    assert len(writes.calls) == 1
+    assert len(writes.calls) == VOLUME_SERIES
 
 
 ADMIE_FILES = [
@@ -293,6 +312,7 @@ def _admie_with_a_mislabelled_file() -> None:
 
 
 @responses.activate
+@pytest.mark.usefixtures("forecasts_only")
 def test_admie_old_bad_file_is_skipped_and_the_rest_written(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -313,6 +333,7 @@ def test_admie_old_bad_file_is_skipped_and_the_rest_written(
 
 
 @responses.activate
+@pytest.mark.usefixtures("forecasts_only")
 def test_admie_recent_bad_file_fails_the_run_after_both_categories(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -330,6 +351,7 @@ def test_admie_recent_bad_file_fails_the_run_after_both_categories(
 
 
 @responses.activate
+@pytest.mark.usefixtures("forecasts_only")
 def test_an_exhausted_budget_stops_after_the_written_files(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -422,6 +444,7 @@ def test_retrieved_at_is_taken_after_each_fetch(monkeypatch: pytest.MonkeyPatch)
 
 
 @responses.activate
+@pytest.mark.usefixtures("forecasts_only")
 def test_ingest_admie_skips_versions_already_stored(monkeypatch: pytest.MonkeyPatch) -> None:
     writes = Writes()
     monkeypatch.setattr(pipeline, "write_issued", writes)
@@ -439,3 +462,214 @@ def test_ingest_admie_skips_versions_already_stored(monkeypatch: pytest.MonkeyPa
     assert again == {"admie.load_forecast": 0, "admie.res_forecast": 0}
     # The rerun only lists: one listing per category, no file downloads.
     assert len(responses.calls) - downloads == 2
+
+
+REQUIREMENTS = "ISP1Requirements"
+AVAILABILITY = "ISP1UnitAvailabilities"
+LOAD_FORECAST = "ISP1DayAheadLoadForecast"
+REQUIREMENTS_DAY = date(2025, 10, 1)
+REQUIREMENT_SERIES = admie.CATEGORIES[REQUIREMENTS].series_ids
+BEFORE_GATE = "30.09.2025 12:59"
+AT_GATE = "30.09.2025 13:00"
+AFTER_GATE = "30.09.2025 13:25"
+
+
+def _only(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
+    monkeypatch.setattr(admie, "CATEGORIES", {n: admie.CATEGORIES[n] for n in names})
+
+
+def _requirements_file() -> bytes:
+    return (ADMIE / "20251001_ISP1Requirements_01.xlsx").read_bytes()
+
+
+def _versions(category: str, *published: str) -> list[dict[str, str]]:
+    return [
+        admie_entry(category, REQUIREMENTS_DAY, upload, when)
+        for upload, when in enumerate(published, start=1)
+    ]
+
+
+def _downloaded(category: str) -> list[str]:
+    urls = [call.request.url for call in responses.calls if category in str(call.request.url)]
+    return sorted(str(url).rsplit("_", 1)[1] for url in urls if str(url).endswith(".xlsx"))
+
+
+@responses.activate
+def test_versions_at_or_after_the_gate_are_only_downloaded_for_load_and_res(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writes = Writes()
+    monkeypatch.setattr(pipeline, "write_issued", writes)
+    _only(monkeypatch, REQUIREMENTS, LOAD_FORECAST)
+    published = ["30.09.2025 09:35", BEFORE_GATE, AT_GATE, AFTER_GATE]
+    mock_admie_files(
+        responses.mock, REQUIREMENTS, _versions(REQUIREMENTS, *published), _requirements_file()
+    )
+    load = (ADMIE / "20251001_ISP1DayAheadLoadForecast_02.xlsx").read_bytes()
+    mock_admie_files(responses.mock, LOAD_FORECAST, _versions(LOAD_FORECAST, *published), load)
+    inserted = pipeline.ingest_admie(
+        _conn(), make_session(), REQUIREMENTS_DAY, date(2025, 10, 2), _fixed_clock()
+    )
+    assert _downloaded(REQUIREMENTS) == ["01.xlsx", "02.xlsx"]
+    assert _downloaded(LOAD_FORECAST) == ["01.xlsx", "02.xlsx", "03.xlsx", "04.xlsx"]
+    assert {sid: inserted[sid] for sid in REQUIREMENT_SERIES} == dict.fromkeys(
+        REQUIREMENT_SERIES, 2 * 96
+    )
+    assert inserted["admie.load_forecast"] == 4 * 96
+    issued = {call[2] for call in writes.calls if call[0] == "admie.reserve_up"}
+    assert issued == {
+        datetime(2025, 9, 30, 6, 35, tzinfo=UTC),  # 09:35 EEST
+        datetime(2025, 9, 30, 9, 59, tzinfo=UTC),  # 12:59 EEST, a minute before the closure
+    }
+
+
+@responses.activate
+def test_a_day_whose_versions_all_came_after_the_gate_is_not_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writes = Writes()
+    monkeypatch.setattr(pipeline, "write_issued", writes)
+    _only(monkeypatch, REQUIREMENTS)
+    mock_admie_files(
+        responses.mock, REQUIREMENTS, _versions(REQUIREMENTS, AFTER_GATE), _requirements_file()
+    )
+    # The day is overdue (so a day with no file at all would fail) but not older than 7 days.
+    now = _fixed_clock(datetime(2025, 10, 2, 12, tzinfo=UTC))
+    inserted = pipeline.ingest_admie(
+        _conn(), make_session(), REQUIREMENTS_DAY, date(2025, 10, 2), now
+    )
+    assert inserted == dict.fromkeys(REQUIREMENT_SERIES, 0)
+    assert writes.calls == []
+    assert len(responses.calls) == 1  # the listing only
+
+
+@responses.activate
+def test_a_day_with_no_listed_file_is_still_missing_for_the_new_categories(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pipeline, "write_issued", Writes())
+    _only(monkeypatch, REQUIREMENTS)
+    mock_admie_files(responses.mock, REQUIREMENTS, [], b"")
+    now = _fixed_clock(datetime(2025, 10, 2, 12, tzinfo=UTC))
+    with pytest.raises(pipeline.MissingDataError, match="ISP1Requirements: no file for 1 days"):
+        pipeline.ingest_admie(_conn(), make_session(), REQUIREMENTS_DAY, date(2025, 10, 2), now)
+
+
+@responses.activate
+def test_all_series_of_a_file_are_written_in_one_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writes = Writes()
+    monkeypatch.setattr(pipeline, "write_issued", writes)
+    _only(monkeypatch, REQUIREMENTS)
+    mock_admie_files(
+        responses.mock, REQUIREMENTS, _versions(REQUIREMENTS, BEFORE_GATE), _requirements_file()
+    )
+    conn = FakeConn()
+    pipeline.ingest_admie(
+        conn,  # type: ignore[arg-type]
+        make_session(),
+        REQUIREMENTS_DAY,
+        date(2025, 10, 2),
+        _fixed_clock(),
+    )
+    assert conn.transactions == 1
+    assert [call[0] for call in writes.calls] == list(REQUIREMENT_SERIES)
+
+
+@responses.activate
+def test_a_file_with_one_bad_series_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def fail(*_args: object) -> int:
+        pytest.fail("nothing of a file with a bad series may be written")
+
+    def parse(raw: bytes, item: admie.ListedFile) -> dict[str, Vintage]:
+        vintages = admie.parse_requirements(raw, item)
+        down = vintages["admie.reserve_down"]
+        vintages["admie.reserve_down"] = Vintage(down.day, down.issued_at, down.points[:-1])
+        return vintages
+
+    monkeypatch.setattr(pipeline, "write_issued", fail)
+    category = admie.Category(REQUIREMENT_SERIES, parse, before_gate=True)
+    monkeypatch.setattr(admie, "CATEGORIES", {REQUIREMENTS: category})
+    mock_admie_files(
+        responses.mock, REQUIREMENTS, _versions(REQUIREMENTS, BEFORE_GATE), _requirements_file()
+    )
+    now = _fixed_clock(datetime(2025, 10, 2, 12, tzinfo=UTC))
+    with pytest.raises(pipeline.MissingDataError, match=r"ISP1Requirements: 1 bad files"):
+        pipeline.ingest_admie(_conn(), make_session(), REQUIREMENTS_DAY, date(2025, 10, 2), now)
+    assert "admie.reserve_down" in caplog.text
+
+
+@responses.activate
+def test_a_bad_price_writes_none_of_the_volumes_of_the_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def fail(*_args: object) -> int:
+        pytest.fail("nothing of a file with a bad series may be written")
+
+    monkeypatch.setattr(pipeline, "write_issued", fail)
+    from helpers import henex_workbook  # noqa: PLC0415
+
+    # The volumes of this file are fine, its price is outside the SDAC limits.
+    raw = henex_workbook([("LOAD", hour, 99999.0) for hour in range(24)])
+    archive = _zip({"Results/DAM/20250930_EL-DAM_Results_EN_v01.xlsx": raw})
+    responses.get(henex.ARCHIVE_PAGE, body=ARCHIVE_PAGE.replace("2024_", "2025_"))
+    responses.get(f"{henex.BASE_URL}/el/c/document_library/get_file", body=archive)
+    now = _fixed_clock(datetime(2025, 10, 1, 12, tzinfo=UTC))
+    with pytest.raises(pipeline.MissingDataError, match="1 bad files"):
+        pipeline.ingest_henex(
+            _conn(), make_session(), date(2025, 9, 30), date(2025, 10, 1), tmp_path, now=now
+        )
+
+
+@responses.activate
+def test_all_series_of_a_henex_file_are_written_in_one_transaction(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(pipeline, "write_issued", Writes())
+    conn = FakeConn()
+    args = _henex_with_one_day(tmp_path)
+    pipeline.ingest_henex(conn, *args[1:], now=_fixed_clock())  # type: ignore[arg-type]
+    assert conn.transactions == 1
+
+
+@responses.activate
+def test_a_rerun_downloads_and_inserts_nothing_for_the_new_categories(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writes = Writes()
+    monkeypatch.setattr(pipeline, "write_issued", writes)
+    _only(monkeypatch, REQUIREMENTS)
+    mock_admie_files(
+        responses.mock, REQUIREMENTS, _versions(REQUIREMENTS, BEFORE_GATE), _requirements_file()
+    )
+    args = (_conn(), make_session(), REQUIREMENTS_DAY, date(2025, 10, 2))
+    first = pipeline.ingest_admie(*args, now=_fixed_clock())
+    assert first == dict.fromkeys(REQUIREMENT_SERIES, 96)
+    stored = {(REQUIREMENTS_DAY, issued) for _s, _n, issued, _r in writes.calls}
+    downloads = len(responses.calls)
+    monkeypatch.setattr(pipeline, "stored_versions", lambda _conn, _series: stored)
+    writes.calls.clear()
+    again = pipeline.ingest_admie(*args, now=_fixed_clock())
+    assert again == dict.fromkeys(REQUIREMENT_SERIES, 0)
+    assert writes.calls == []
+    assert len(responses.calls) - downloads == 1  # the listing, no file
+
+
+@responses.activate
+def test_availability_is_one_daily_row_per_fuel(monkeypatch: pytest.MonkeyPatch) -> None:
+    writes = Writes()
+    monkeypatch.setattr(pipeline, "write_issued", writes)
+    _only(monkeypatch, AVAILABILITY)
+    day = date(2026, 12, 9)
+    raw = (ADMIE / "20261209_ISP1UnitAvailabilities_01.xlsx").read_bytes()
+    entry = admie_entry(AVAILABILITY, day, 1, "08.12.2026 09:35")
+    mock_admie_files(responses.mock, AVAILABILITY, [entry], raw)
+    inserted = pipeline.ingest_admie(
+        _conn(), make_session(), day, date(2026, 12, 10), _fixed_clock()
+    )
+    series = admie.CATEGORIES[AVAILABILITY].series_ids
+    assert inserted == dict.fromkeys(series, 1)
+    assert [(call[0], call[1]) for call in writes.calls] == [(sid, 1) for sid in series]

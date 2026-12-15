@@ -1,34 +1,36 @@
-"""ADMIE (IPTO) day-ahead load and RES forecasts, every published version.
+"""ADMIE (IPTO) day-ahead files: load and RES forecasts, ISP requirements, unit availability.
 
-Data by ADMIE / IPTO (https://www.admie.gr/). Each listed file is one forecast version for one
-delivery day; ``file_published`` (Athens time) is when it came out.
+Data by ADMIE / IPTO (https://www.admie.gr/). Each listed file is one version for one delivery
+day; ``file_published`` (Athens time) is when it came out. ``CATEGORIES`` (at the end of the
+module) says which series and parser each file category has.
 """
 
 import logging
 import warnings
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from io import BytesIO
 from typing import Any, Final
 from zoneinfo import ZoneInfo
 
+import numpy as np
 import pandas as pd
 
 from epp.errors import EppError
 from epp.ingest.web import LimitedSession, get
-from epp.timegrid import MARKET_TZ, Point, Vintage, day_bounds
+from epp.timegrid import MARKET_TZ, Point, Vintage, daily_point, day_bounds
 
 logger = logging.getLogger(__name__)
 
 LIST_URL: Final = "https://www.admie.gr/getOperationMarketFilewRange"
-# File category to series id.
-CATEGORIES: Final = {
-    "ISP1DayAheadLoadForecast": "admie.load_forecast",
-    "ISP1DayAheadRESForecast": "admie.res_forecast",
-}
 ATHENS: Final = ZoneInfo("Europe/Athens")
+# The day-ahead gate closes at 13:00 Athens time on the day before delivery. A later version
+# cannot be used for a day-ahead forecast.
+GATE_CLOSURE_TIME: Final = time(13)
+# The requirements files have 15 minute intervals from this delivery day, 30 minute before it.
+QUARTER_HOUR_START: Final = date(2025, 10, 1)
 # Rows in a sheet of the layout from 2025-10-01 (15 minutes) and of the older one (30 minutes).
 NEW_LAYOUT_ROWS: Final = 2
 OLD_LAYOUT_ROWS: Final = 4
@@ -153,8 +155,316 @@ def parse_forecast(raw: bytes, item: ListedFile) -> Vintage:
     time. The one value per wall-clock time of the repeated autumn hour is stored for both
     occurrences. Raises ``AdmieError`` for anything unreadable.
     """
+    return _guard(item, lambda: _parse(raw, item))
+
+
+def _guard[R](item: ListedFile, parse: Callable[[], R]) -> R:
+    """Run ``parse`` and turn any failure to read the file into an ``AdmieError`` naming it."""
     try:
-        return _parse(raw, item)
+        return parse()
     except (AdmieError, ValueError, KeyError, IndexError, zipfile.BadZipFile) as err:
         msg = f"{item.url}: {err}"
         raise AdmieError(msg) from err
+
+
+def gate_closure(day: date) -> datetime:
+    """Return the gate closure for the delivery day ``day`` in UTC (13:00 Athens on D-1)."""
+    local = datetime.combine(day - timedelta(days=1), GATE_CLOSURE_TIME, tzinfo=ATHENS)
+    return local.astimezone(UTC)
+
+
+def _forecast_parser(series_id: str) -> Callable[[bytes, ListedFile], dict[str, Vintage]]:
+    """Return the parser of a forecast category, which holds the one series ``series_id``."""
+
+    def parse(raw: bytes, item: ListedFile) -> dict[str, Vintage]:
+        """Parse a forecast file into its one series."""
+        return {series_id: parse_forecast(raw, item)}
+
+    return parse
+
+
+# Requirements file (ISP1Requirements). Sections are found by their name in column 0. Each one
+# has a header row with the interval labels (HH:MM, then "Total"), then its rows.
+MANDATORY_HYDRO_SECTION: Final = "Mandatory Hydro"
+COMMISSIONING_SECTION: Final = "Commissioning"
+RESERVE_SECTION: Final = "Reserve Requirements"
+TOTAL_ROW: Final = "Total System"
+TOTAL_COLUMN: Final = "Total"
+RESERVE_PRODUCTS: Final = ("FCR", "aFRR", "mFRR")
+FIRST_VALUE_COLUMN: Final = 2
+MANDATORY_HYDRO_SERIES: Final = "admie.mandatory_hydro"
+COMMISSIONING_SERIES: Final = "admie.commissioning"
+RESERVE_UP_SERIES: Final = "admie.reserve_up"
+RESERVE_DOWN_SERIES: Final = "admie.reserve_down"
+
+# Availability file (ISP1UnitAvailabilities): the unit to fuel map. A unit that is not listed
+# fails the file, so a new or renamed plant is noticed.
+LIGNITE_SERIES: Final = "admie.available_lignite"
+GAS_SERIES: Final = "admie.available_gas"
+HYDRO_SERIES: Final = "admie.available_hydro"
+_FUEL_UNITS: Final = {
+    LIGNITE_SERIES: (
+        "AG_DIMITRIOS1 AG_DIMITRIOS2 AG_DIMITRIOS3 AG_DIMITRIOS4 AG_DIMITRIOS5 KARDIA3 KARDIA4 "
+        "MEGALOPOLI3 MEGALOPOLI4 AMYNDEO1 AMYNDEO2 MELITI PTOLEMAIDA5"
+    ),
+    GAS_SERIES: (
+        "ALIVERI5 LAVRIO4 LAVRIO5 KOMOTINI MEGALOPOLI_V HERON1 HERON2 HERON3 HERON_CC "
+        "ELPEDISON_THESS ELPEDISON_THISVI THESSALONIKI_CC THISVI_CC ALOUMINIO PROTERGIA_CC "
+        "KORINTHOS_POWER AG_NIKOLAOS2 KOMOTINI_POWER"
+    ),
+    HYDRO_SERIES: (
+        "KREMASTA KASTRAKI STRATOS1 ILARIONAS POLYFYTO SFIKIA ASOMATA THESAVROS1 THESAVROS2 "
+        "THESAVROS3 PLATANOVRYSI POURNARI1 POURNARI2 P_AOOU LADONAS PLASTIRAS EDESSAIOS AGRAS"
+    ),
+}
+FUEL_BY_UNIT: Final = {
+    unit: series_id for series_id, units in _FUEL_UNITS.items() for unit in units.split()
+}
+ESTIMATION_HEADER: Final = "Max NetCAP Available Estimation"
+# The header of the availability sheet is in its first rows, the units start below it.
+AVAILABILITY_HEADER_ROWS: Final = 6
+
+
+def _read_sheet(raw: bytes) -> tuple[str, pd.DataFrame]:
+    """Return the name and the cells of the one sheet of the workbook."""
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Workbook contains no default style")
+        sheets: dict[str, pd.DataFrame] = pd.read_excel(BytesIO(raw), sheet_name=None, header=None)
+    if len(sheets) != 1:
+        msg = f"expected one sheet, found {len(sheets)}"
+        raise AdmieError(msg)
+    ((name, sheet),) = sheets.items()
+    return str(name), sheet
+
+
+def _check_day(file_day: date, item: ListedFile) -> None:
+    """Fail unless the day the file holds is the day it is listed for."""
+    if file_day != item.day:
+        msg = f"the file holds the day {file_day}, not {item.day}"
+        raise AdmieError(msg)
+
+
+def _numbers(block: pd.DataFrame, rows: list[str], where: str) -> pd.DataFrame:
+    """Convert the cells to numbers. A blank or non-numeric cell fails the file."""
+    numbers: pd.DataFrame = block.apply(pd.to_numeric, errors="coerce")
+    bad = np.argwhere(numbers.isna().to_numpy())
+    if len(bad):
+        row, column = bad[0]
+        msg = f"{where}: {rows[row]} has a blank or non-numeric value at position {column + 1}"
+        raise AdmieError(msg)
+    return numbers
+
+
+def _section_start(sheet: pd.DataFrame, section: str) -> int:
+    """Return the header row of ``section``, found by its name in column 0."""
+    rows = sheet.index[sheet[0] == section]
+    if rows.empty:
+        msg = f"no section {section!r}"
+        raise AdmieError(msg)
+    return int(rows[0])
+
+
+def _check_labels(sheet: pd.DataFrame, start: int, day: date, section: str) -> int:
+    """Check the interval columns of the section against the delivery day.
+
+    Returns the number of intervals. The columns up to "Total" must be exactly the intervals of
+    the day, in order, labelled with their Brussels wall-clock time.
+    """
+    header = [str(label) for label in sheet.iloc[start, FIRST_VALUE_COLUMN:]]
+    if TOTAL_COLUMN not in header:
+        msg = f"section {section!r} has no {TOTAL_COLUMN!r} column"
+        raise AdmieError(msg)
+    labels = header[: header.index(TOTAL_COLUMN)]
+    expected = _grid(day, _minutes(day)).tz_convert(MARKET_TZ).strftime("%H:%M")
+    if len(labels) != len(expected):
+        msg = f"section {section!r} has {len(labels)} intervals, {day} has {len(expected)}"
+        raise AdmieError(msg)
+    for position, (found, wanted) in enumerate(zip(labels, expected, strict=True), start=1):
+        if found[:5] != wanted:
+            msg = f"section {section!r}: column {position} is labelled {found}, expected {wanted}"
+            raise AdmieError(msg)
+    return len(labels)
+
+
+def _minutes(day: date) -> int:
+    """Return the interval length of the requirements file of ``day``."""
+    return 15 if day >= QUARTER_HOUR_START else 30
+
+
+def _grid(day: date, minutes: int) -> pd.DatetimeIndex:
+    """Return the UTC start of every interval of the Brussels delivery day."""
+    start, end = day_bounds(day, MARKET_TZ)
+    return pd.date_range(start, end, freq=f"{minutes}min", inclusive="left")
+
+
+def _unit_sums(sheet: pd.DataFrame, section: str, day: date) -> np.ndarray[Any, Any]:
+    """Return, per interval, the sum of the unit rows of a section that ends at "Total System".
+
+    A row with neither a unit name nor values is blank and skipped. Some files hold one row of
+    zeros with no unit name for an empty section.
+    """
+    start = _section_start(sheet, section)
+    count = _check_labels(sheet, start, day, section)
+    ends = sheet.index[(sheet[0] == TOTAL_ROW) & (sheet.index > start)]
+    # Only the first unit row repeats the section name in column 0. Another name means the next
+    # section began before a total row did.
+    if ends.empty or (sheet.iloc[start + 1 : int(ends[0]), 0].dropna() != section).any():
+        msg = f"section {section!r} has no {TOTAL_ROW!r} row"
+        raise AdmieError(msg)
+    rows = sheet.iloc[start + 1 : int(ends[0]), : FIRST_VALUE_COLUMN + count]
+    values = rows.iloc[:, FIRST_VALUE_COLUMN:]
+    rows = rows[rows[1].notna() | values.notna().any(axis=1)]
+    values = rows.iloc[:, FIRST_VALUE_COLUMN:]
+    units = [str(unit) if pd.notna(unit) else "a row with no unit name" for unit in rows[1]]
+    numbers = _numbers(values, units, f"section {section!r}")
+    return numbers.sum(axis=0).to_numpy(dtype=float)
+
+
+def _reserve_sums(
+    sheet: pd.DataFrame, day: date
+) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+    """Return the upward and downward reserve per interval: FCR + aFRR + mFRR of each."""
+    start = _section_start(sheet, RESERVE_SECTION)
+    count = _check_labels(sheet, start, day, RESERVE_SECTION)
+    found: dict[tuple[str, str], np.ndarray[Any, Any]] = {}
+    direction = ""
+    for row in range(start + 1, len(sheet)):
+        if sheet.iat[row, 0] in ("Up", "Down"):
+            direction = str(sheet.iat[row, 0])
+        product = sheet.iat[row, 1]
+        if product in RESERVE_PRODUCTS and direction:
+            cells = sheet.iloc[[row], FIRST_VALUE_COLUMN : FIRST_VALUE_COLUMN + count]
+            numbers = _numbers(cells, [f"{direction} {product}"], f"section {RESERVE_SECTION!r}")
+            found[direction, str(product)] = numbers.to_numpy(dtype=float)[0]
+    for direction in ("Up", "Down"):
+        for product in RESERVE_PRODUCTS:
+            if (direction, product) not in found:
+                msg = f"section {RESERVE_SECTION!r} has no {direction} {product} row"
+                raise AdmieError(msg)
+    up = np.sum([found["Up", product] for product in RESERVE_PRODUCTS], axis=0)
+    down = np.sum([found["Down", product] for product in RESERVE_PRODUCTS], axis=0)
+    return up, down
+
+
+def parse_requirements(raw: bytes, item: ListedFile) -> dict[str, Vintage]:
+    """Parse an ISP requirements file into the mandatory hydro, commissioning and reserves.
+
+    The sheet is named ``<YYYYMMDD>_ISP1`` after the delivery day. Intervals are 30 minutes up to
+    the delivery day 2025-09-30 and 15 minutes from 2025-10-01, one column each, so a spring day
+    has 46 or 92 columns and an autumn day 50 or 100 (the repeated hour has its own columns).
+    The unit rows of "Mandatory Hydro" and "Commissioning" are summed (commissioning batteries
+    can be negative), the reserves are FCR + aFRR + mFRR of the "Up" and "Down" rows. Raises
+    ``AdmieError`` for a wrong day, a missing section, a column count or label that does not
+    match the delivery day, or a blank or non-numeric value.
+    """
+
+    def parse() -> dict[str, Vintage]:
+        """Read the sheet."""
+        name, sheet = _read_sheet(raw)
+        _check_day(date.fromisoformat(name[:8]), item)
+        minutes = _minutes(item.day)
+        grid = _grid(item.day, minutes)
+        up, down = _reserve_sums(sheet, item.day)
+        sums = {
+            MANDATORY_HYDRO_SERIES: _unit_sums(sheet, MANDATORY_HYDRO_SECTION, item.day),
+            COMMISSIONING_SERIES: _unit_sums(sheet, COMMISSIONING_SECTION, item.day),
+            RESERVE_UP_SERIES: up,
+            RESERVE_DOWN_SERIES: down,
+        }
+        return {
+            series_id: Vintage(
+                item.day,
+                item.published,
+                [
+                    Point(ts.to_pydatetime(), float(v), minutes)
+                    for ts, v in zip(grid, sums_, strict=True)
+                ],
+            )
+            for series_id, sums_ in sums.items()
+        }
+
+    return _guard(item, parse)
+
+
+def _availability_layout(sheet: pd.DataFrame) -> tuple[date, int, int]:
+    """Return the day, the column of the estimate and the first unit row of the sheet.
+
+    The estimate column is headed "Max NetCAP Available Estimation" with "for DD/MM/YYYY" below.
+    """
+    header = sheet.iloc[:AVAILABILITY_HEADER_ROWS]
+    cells = [(r, c) for r, c in np.argwhere(header.eq(ESTIMATION_HEADER).to_numpy())]
+    if not cells:
+        msg = f"no column {ESTIMATION_HEADER!r}"
+        raise AdmieError(msg)
+    row, column = int(cells[0][0]), int(cells[0][1])
+    text = str(sheet.iat[row + 1, column]).strip()
+    if not text.startswith("for "):
+        msg = f"the header under {ESTIMATION_HEADER!r} is {text!r}, not 'for DD/MM/YYYY'"
+        raise AdmieError(msg)
+    day = datetime.strptime(text.removeprefix("for "), "%d/%m/%Y").date()  # noqa: DTZ007
+    numbered = pd.to_numeric(sheet[0], errors="coerce").notna().to_numpy()
+    if not numbered.any():
+        msg = "no unit rows"
+        raise AdmieError(msg)
+    return day, column, int(numbered.argmax())
+
+
+def parse_availability(raw: bytes, item: ListedFile) -> dict[str, Vintage]:
+    """Parse a unit availability file into the available lignite, gas and hydro capacity.
+
+    The value is the column "Max NetCAP Available Estimation for <day>", summed over the units of
+    each fuel (``FUEL_BY_UNIT``), one value for the whole delivery day. Raises ``AdmieError`` for
+    a wrong day, a unit that is not in the map, or a blank or non-numeric value.
+    """
+
+    def parse() -> dict[str, Vintage]:
+        """Read the sheet."""
+        _name, sheet = _read_sheet(raw)
+        day, column, first = _availability_layout(sheet)
+        _check_day(day, item)
+        rows = sheet.iloc[first:]
+        rows = rows[rows[1].notna() | rows[column].notna()]
+        units = [str(unit).strip() for unit in rows[1]]
+        unknown = [unit for unit in units if unit not in FUEL_BY_UNIT]
+        if unknown:
+            msg = f"unknown unit {unknown[0]!r}, it has no fuel in FUEL_BY_UNIT"
+            raise AdmieError(msg)
+        megawatts = _numbers(rows[[column]], units, "availability")[column]
+        totals = dict.fromkeys(_FUEL_UNITS, 0.0)
+        for unit, value in zip(units, megawatts, strict=True):
+            totals[FUEL_BY_UNIT[unit]] += float(value)
+        return {
+            series_id: Vintage(item.day, item.published, [daily_point(item.day, total)])
+            for series_id, total in totals.items()
+        }
+
+    return _guard(item, parse)
+
+
+@dataclass(frozen=True)
+class Category:
+    """What a file category holds: its series, its parser and whether the gate limits it."""
+
+    series_ids: tuple[str, ...]
+    parse: Callable[[bytes, ListedFile], dict[str, Vintage]]
+    # Only the versions published before the gate closure are used (the forecasts keep all).
+    before_gate: bool
+
+
+# File category to its series and parser.
+CATEGORIES: Final = {
+    "ISP1DayAheadLoadForecast": Category(
+        ("admie.load_forecast",), _forecast_parser("admie.load_forecast"), before_gate=False
+    ),
+    "ISP1DayAheadRESForecast": Category(
+        ("admie.res_forecast",), _forecast_parser("admie.res_forecast"), before_gate=False
+    ),
+    "ISP1Requirements": Category(
+        (MANDATORY_HYDRO_SERIES, COMMISSIONING_SERIES, RESERVE_UP_SERIES, RESERVE_DOWN_SERIES),
+        parse_requirements,
+        before_gate=True,
+    ),
+    "ISP1UnitAvailabilities": Category(
+        (LIGNITE_SERIES, GAS_SERIES, HYDRO_SERIES), parse_availability, before_gate=True
+    ),
+}

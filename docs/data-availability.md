@@ -10,6 +10,9 @@ What each source publishes, when, and in which time zone and layout. Measured in
 | --- | --- | --- | --- |
 | `admie.load_forecast` | ADMIE file listing, category `ISP1DayAheadLoadForecast` | v1 about 09:20 to 09:25 Athens, v2 about 13:20 to 13:25 Athens | `file_published` of each version |
 | `admie.res_forecast` | ADMIE file listing, category `ISP1DayAheadRESForecast` | v1 about 09:20 to 09:25 Athens, v2 about 13:20 to 13:30 Athens | `file_published` of each version |
+| `admie.mandatory_hydro`, `admie.commissioning`, `admie.reserve_up`, `admie.reserve_down` | ADMIE file listing, category `ISP1Requirements` | v1 about 09:35 to 09:45 Athens on D-1 | `file_published` of each version before the gate closure |
+| `admie.available_lignite`, `admie.available_gas`, `admie.available_hydro` | ADMIE file listing, category `ISP1UnitAvailabilities` | v1 about 09:35 to 09:45 Athens on D-1 | `file_published` of each version before the gate closure |
+| `henex.volume.*`, `henex.net_import.*` | HEnEx day-ahead results file, the same file as the price | about 14:15 to 14:25 on D-1 | `PUB_TIME` of the file |
 | `henex.day_ahead_price` | HEnEx day-ahead results file | about 14:15 to 14:25 on D-1, one value per file | `PUB_TIME` of the file |
 | `openmeteo.*` | Open-Meteo Single Runs, ECMWF IFS | model run time plus the 7 hour delay | run time plus delay |
 
@@ -79,6 +82,19 @@ API: `https://www.admie.gr/getOperationMarketFilewRange`, parameters `dateStart`
   firewall's session cookie. ADMIE documents no limit, so the client spaces its requests
   3 seconds apart, listing calls included (`ingest/ratelimit.py`).
 
+### ISP requirements and unit availability
+
+Categories `ISP1Requirements` and `ISP1UnitAvailabilities` (DEC-022). One file per delivery day and version, with the same listing fields as the forecasts.
+
+- Publication, measured from the listings of every delivery day from 2020-11-01 to 2026-12-15: the first version is known at 10:00 Athens time on D-1 on 97.2% of the days for both categories (2,161 of 2,224 for the requirements, 2,174 of 2,236 for the availability). The median is 09:35 and the 99th percentile 10:20 to 10:24. Of the late days, 52 came before 11:00.
+- The next version, when there is one, comes at about 10:40, after the issue time, and it can differ a lot. In the trial of DEC-022, 7 delivery days had more than one version before the gate closure: the commissioning changed on 5 of them (for 2025-10-02 from 0 MW all day to up to 514 MW) and the available gas on 5 (by 513 MW on average over the 7 days). The hydro availability and the reserves did not change. So at 10:00 the commissioning and the available gas are a first estimate.
+- The versions after the gate closure (13:00 Athens on D-1) cannot be used for a day-ahead forecast. The ingest does not download them for these two categories, and a day whose versions are all later still counts as published, not as missing.
+- Days with no file: 2020-11-01 to 2020-11-12 for the requirements, none for the availability.
+- Requirements layout: one sheet named `<YYYYMMDD>_ISP1`, sections found by their name in column 0 (`Mandatory Hydro`, `Commissioning`, `Reserve Requirements`), each with a header row of `HH:MM` labels and a final `Total` column. There is one column per real interval, with Brussels wall-clock labels: 48 (30 minutes) up to 2025-09-30 and 96 (15 minutes) from 2025-10-01, 46 and 92 on a spring day (the labels jump from 01:30 or 01:45 to 03:00), 50 and 100 on an autumn day (the repeated hour has its own columns). The parser fails if the column count or a label does not fit the delivery day.
+- A Commissioning section can hold one row with no unit name and zeros (the placeholder of an empty section, with no value in its "Total System" row). Batteries in commissioning can be negative, as published; the file of 2026-12-09 lists 18 battery units.
+- Reserves are FCR + aFRR + mFRR of the `Up` and `Down` rows. `Spinning RR` and `RR` are not used.
+- Availability layout: a header with the delivery day (`for DD/MM/YYYY` under `Max NetCAP Available Estimation`) and one row per unit. The value is summed per fuel with the unit map in `ingest/admie.py`; a unit that is not in the map fails the file. The estimate is one value per delivery day, stored as one row at the start of the Brussels day with the length of that day (1380, 1440 or 1500 minutes) as its resolution.
+
 ### File layouts
 
 | | Old (delivery days up to 2025-09-30) | New (from 2025-10-01) |
@@ -146,6 +162,21 @@ also lists the file of the day after today, so a file for D appears on D-1.
   as its own vintage with its own `PUB_TIME`.
 - Files read for this study: 1,893 across the 2020 to 2025 archives. 2020 holds 61 days from
   2020-11-01.
+- Volumes and border flows (DEC-022): the same file gives them. Each row has `SIDE_DESCR` (Buy or
+  Sell), `ASSET_DESCR`, `CLASSIFICATION` and `TOTAL_TRADES` in MW. A supply row counts as Sell
+  minus Buy by its classification (`Lignite`, `Natural Gas`, `Big Hydro`, `RES` and
+  `CRETE RENEWABLES` together, `CRETE CONVENTIONAL`), the load as Buy minus Sell, and a border as
+  imports (Sell on `<zone>-GR`) minus exports (Buy on `GR-<zone>`) for AL, BG, IT, MK and TR. Batteries
+  (asset `STORAGE`) are in the 2026 files and not in the archives up to 2025; they count as Sell minus
+  Buy, so charging is negative. An interval with no row for a series is 0. So the volumes of delivery day D are known about 14:20
+  on D-1, after the 10:00 issue time: at the issue time of D the latest known are those of D-1.
+- The volumes balance (supply + net imports + other = load) within 1 MW in 1,887 of the 1,893
+  files. The six that do not: 2020-12-16 v01 and v02 and 2020-12-17 v01 (the Italy rows are on the
+  wrong side: Buy on `IT-GR` and Sell on `GR-IT`, up to 508 MW), 2022-05-31 (one interval, 356 MW),
+  2022-07-18 (four intervals, up to 12 MW) and 2023-12-13 (500 MW, an import row seems to be
+  missing). A border row on the wrong side goes to `henex.volume.other` with a warning, like every
+  other row that fits no series. The supply rows of 2020 have an empty classification in 6 files
+  (up to 2 MW); they go to `henex.volume.other` without a warning.
 
 Not settled: whether `PUB_TIME` is Athens or Brussels time. The files carry no `Last-Modified`
 header, the Wayback captures were too sparse around 11:00 to 13:30 UTC, and no documentation was

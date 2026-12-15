@@ -66,6 +66,16 @@ def issue_time(day: date) -> datetime:
     return datetime.combine(day - timedelta(days=1), ISSUE_TIME, ISSUE_TZ).astimezone(UTC)
 
 
+def daily_point(day: date, value: float) -> Point:
+    """Return the point of one value for the whole Brussels delivery day ``day``.
+
+    It starts at the start of the day and its resolution is the length of that day in minutes
+    (1380, 1440 or 1500), so ``check_coverage`` treats it like any other series.
+    """
+    start, end = day_bounds(day, MARKET_TZ)
+    return Point(start, value, int((end - start) / timedelta(minutes=1)))
+
+
 def delivery_day(ts_utc: datetime, tz: ZoneInfo) -> date:
     """Return the local calendar day in ``tz`` that contains the instant ``ts_utc``."""
     require_aware(ts_utc=ts_utc)

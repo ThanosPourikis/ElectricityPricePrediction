@@ -6,7 +6,7 @@ import requests
 import responses
 from helpers import ADMIE, REPO_ROOT, admie_listing, admie_workbook, mock_admie_day
 
-from epp.ingest import admie
+from epp.ingest import admie, henex
 from epp.ingest.checks import DataCheckError, run_checks
 from epp.ingest.web import FetchError, make_session
 from epp.timegrid import Vintage
@@ -158,10 +158,12 @@ def test_connection_error_is_a_fetch_error() -> None:
         admie.list_files(make_session(), CATEGORY, date(2025, 10, 26), date(2025, 10, 27))
 
 
-def test_series_ids_match_the_migration() -> None:
-    sql = (REPO_ROOT / "db" / "migrations" / "20261214000000_observations.sql").read_text()
-    in_sql = set(re.findall(r"\('((?:admie|henex)\.[a-z_]+)'", sql))
-    assert in_sql == {*admie.CATEGORIES.values(), "henex.day_ahead_price"}
+def test_series_ids_match_the_migrations() -> None:
+    files = sorted((REPO_ROOT / "db" / "migrations").glob("*.sql"))
+    up = "".join(p.read_text(encoding="utf-8").split("-- migrate:down")[0] for p in files)
+    in_sql = set(re.findall(r"\('((?:admie|henex)\.[a-z_.]+)'", up))
+    in_code = {s for category in admie.CATEGORIES.values() for s in category.series_ids}
+    assert in_sql == {*in_code, *henex.SERIES_IDS}
 
 
 @responses.activate

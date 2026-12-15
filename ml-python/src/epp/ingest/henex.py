@@ -1,8 +1,9 @@
-"""HEnEx day-ahead market results: the Greek day-ahead clearing price (MCP).
+"""HEnEx day-ahead market results: the Greek day-ahead clearing price (MCP) and the volumes.
 
 Data by HEnEx (https://www.enexgroup.gr/). Past years come as one zip each from the archive
 page, the current year as one file per day from the daily publications page. Every file
-(including corrections such as ``_v02``) is its own vintage, timed by its ``PUB_TIME``.
+(including corrections such as ``_v02``) is its own vintage, timed by its ``PUB_TIME``. The
+same file gives the price and the traded volumes (supply by fuel, load and border flows).
 """
 
 import logging
@@ -39,7 +40,49 @@ _YEARLY_NAME: Final = re.compile(r"^(\d{4})_EL-DAM[\w-]*_Results$")
 # Rows of border assets can carry the neighbouring zone's price, so only the domestic rows
 # (demand and supply in the Greek zone) define the Greek price.
 DOMESTIC_ASSETS: Final = ("LOAD", "SUPPLY")
-_COLUMNS: Final = ["ASSET_DESCR", "DELIVERY_MTU", "DELIVERY_DURATION", "SORT", "MCP", "PUB_TIME"]
+_COLUMNS: Final = [
+    "SIDE_DESCR",
+    "ASSET_DESCR",
+    "CLASSIFICATION",
+    "DELIVERY_MTU",
+    "DELIVERY_DURATION",
+    "SORT",
+    "MCP",
+    "TOTAL_TRADES",
+    "PUB_TIME",
+]
+# Volume series. A supply row is routed by its classification, a border row by its asset (in
+# both directions), and every other row goes to ``OTHER_SERIES`` so nothing is lost silently.
+SUPPLY_SERIES: Final = {
+    "Lignite": "henex.volume.lignite",
+    "Natural Gas": "henex.volume.natural_gas",
+    "Big Hydro": "henex.volume.hydro",
+    "RES": "henex.volume.res",
+    "CRETE RENEWABLES": "henex.volume.res",
+    "CRETE CONVENTIONAL": "henex.volume.crete_conventional",
+}
+LOAD_SERIES: Final = "henex.volume.load"
+# Batteries (asset ``STORAGE``, not in the archives up to 2025): positive when they supply.
+STORAGE_SERIES: Final = "henex.volume.storage"
+BORDER_ZONES: Final = ("AL", "BG", "IT", "MK", "TR")
+OTHER_SERIES: Final = "henex.volume.other"
+# Imports are the Sell rows of ``<zone>-GR`` and exports the Buy rows of ``GR-<zone>``. A border row
+# on the other side (the Italy rows of 2020-12-16 and 2020-12-17 have some) fits none.
+BORDER_SERIES: Final = {
+    **{("Sell", f"{zone}-GR"): f"henex.net_import.{zone.lower()}" for zone in BORDER_ZONES},
+    **{("Buy", f"GR-{zone}"): f"henex.net_import.{zone.lower()}" for zone in BORDER_ZONES},
+}
+VOLUME_SERIES_IDS: Final = (
+    *dict.fromkeys(SUPPLY_SERIES.values()),
+    LOAD_SERIES,
+    STORAGE_SERIES,
+    OTHER_SERIES,
+    *dict.fromkeys(BORDER_SERIES.values()),
+)
+SERIES_IDS: Final = (SERIES_ID, *VOLUME_SERIES_IDS)
+# The files of 2020 have supply rows with an empty classification. They go to ``OTHER_SERIES``
+# without a warning.
+EMPTY_CLASSIFICATION_YEAR: Final = 2020
 
 
 class HenexError(EppError):
@@ -156,10 +199,76 @@ def fetch_results(
                 yield f"{name}.xlsx", get(session, url).content
 
 
-def _parse(raw: bytes) -> Vintage:
+def _read(raw: bytes) -> pd.DataFrame:
+    """Read the columns used from the workbook."""
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message="Workbook contains no default style")
-        frame = pd.read_excel(BytesIO(raw), usecols=_COLUMNS)
+        return pd.read_excel(BytesIO(raw), usecols=_COLUMNS)
+
+
+def _route(side: str, asset: str, classification: str) -> str:
+    """Return the volume series of a row, ``OTHER_SERIES`` when it fits none."""
+    if asset == "LOAD":
+        return LOAD_SERIES
+    if asset == "STORAGE":
+        return STORAGE_SERIES
+    if (side, asset) in BORDER_SERIES:
+        return BORDER_SERIES[side, asset]
+    if asset == "SUPPLY" and classification in SUPPLY_SERIES:
+        return SUPPLY_SERIES[classification]
+    return OTHER_SERIES
+
+
+def _volumes(frame: pd.DataFrame, sorts: pd.Index[int], name: str, day: date) -> pd.DataFrame:
+    """Return the volume in MW of every volume series, one row per ``SORT`` in ``sorts``.
+
+    A row counts as Sell minus Buy, except the load, which is Buy minus Sell. An interval with no
+    row for a series is 0. Rows that fit no series are summed in ``OTHER_SERIES`` and named in a
+    warning, once per file.
+    """
+    if frame["TOTAL_TRADES"].isna().any():
+        msg = "a row has no TOTAL_TRADES"
+        raise HenexError(msg)
+    sides = frame["SIDE_DESCR"].map({"Sell": 1.0, "Buy": -1.0})
+    if sides.isna().any():
+        unknown_sides = sorted(set(frame.loc[sides.isna(), "SIDE_DESCR"].astype(str)))
+        msg = f"unknown side {unknown_sides!r}"
+        raise HenexError(msg)
+    asset = frame["ASSET_DESCR"].astype(str).str.strip()
+    classification = frame["CLASSIFICATION"].fillna("").astype(str).str.strip()
+    side = frame["SIDE_DESCR"].astype(str)
+    keys = list(zip(side, asset, classification, strict=True))
+    series = {key: _route(*key) for key in set(keys)}
+    unknown = sorted(key for key, series_id in series.items() if series_id == OTHER_SERIES)
+    if day.year == EMPTY_CLASSIFICATION_YEAR:
+        unknown = [key for key in unknown if key[2]]
+    if unknown:
+        listed = "; ".join(f"{a} / {c or '(empty)'} / {s}" for s, a, c in unknown)
+        logger.warning(
+            "%s: rows that fit no volume series went to %s (asset / classification / side): %s",
+            name,
+            OTHER_SERIES,
+            listed,
+        )
+    rows = pd.DataFrame(
+        {
+            "sort": frame["SORT"],
+            "series": [series[key] for key in keys],
+            "mw": sides * frame["TOTAL_TRADES"],
+        }
+    )
+    table = rows.groupby(["sort", "series"])["mw"].sum().unstack().fillna(0.0)
+    if not table.index.isin(sorts).all():
+        msg = "volume rows of an interval that has no price"
+        raise HenexError(msg)
+    table = table.reindex(index=sorts, columns=list(VOLUME_SERIES_IDS), fill_value=0.0)
+    table[LOAD_SERIES] = -table[LOAD_SERIES]
+    return table
+
+
+def _parse(raw: bytes, name: str) -> dict[str, Vintage]:
+    """Read the price and the volumes of one file."""
+    frame = _read(raw)
     domestic = frame[frame["ASSET_DESCR"].isin(DOMESTIC_ASSETS)]
     slots = domestic.drop_duplicates(["SORT", "DELIVERY_MTU", "MCP"]).set_index("SORT")
     slots = slots.sort_index()
@@ -173,28 +282,39 @@ def _parse(raw: bytes) -> Vintage:
     wall = pd.to_datetime(slots["DELIVERY_MTU"])
     ts = wall.dt.tz_localize(MARKET_TZ, ambiguous=(~wall.duplicated()).to_numpy())
     minutes = int(slots["DELIVERY_DURATION"].iloc[0])
+    stamps = ts.dt.tz_convert(UTC)
+    issued_at = pd.Timestamp(pub_times[0]).tz_localize(MARKET_TZ).to_pydatetime().astimezone(UTC)
+    day = ts.iloc[0].date()
     points = [
         Point(stamp.to_pydatetime(), float(price), minutes)
-        for stamp, price in zip(ts.dt.tz_convert(UTC), slots["MCP"], strict=True)
+        for stamp, price in zip(stamps, slots["MCP"], strict=True)
     ]
-    issued_at = pd.Timestamp(pub_times[0]).tz_localize(MARKET_TZ).to_pydatetime().astimezone(UTC)
-    return Vintage(ts.iloc[0].date(), issued_at, points)
+    vintages = {SERIES_ID: Vintage(day, issued_at, points)}
+    volumes = _volumes(frame, slots.index, name, day)
+    for series_id in VOLUME_SERIES_IDS:
+        volume_points = [
+            Point(stamp.to_pydatetime(), float(mw), minutes)
+            for stamp, mw in zip(stamps, volumes[series_id], strict=True)
+        ]
+        vintages[series_id] = Vintage(day, issued_at, volume_points)
+    return vintages
 
 
-def parse_results(raw: bytes, name: str) -> Vintage:
-    """Parse the results file ``name`` into the price per market time unit.
+def parse_results(raw: bytes, name: str) -> dict[str, Vintage]:
+    """Parse the results file ``name`` into the price and the volumes per market time unit.
 
-    ``DELIVERY_MTU`` and ``PUB_TIME`` are Brussels wall-clock times. On the autumn DST day
-    one label appears twice; ``SORT`` numbers the intervals in order, so the lower ``SORT``
-    is the first (summer time) occurrence. Raises ``HenexError`` for anything unreadable, or
-    if the file holds another day than its name says.
+    The keys are ``SERIES_IDS``. ``DELIVERY_MTU`` and ``PUB_TIME`` are Brussels wall-clock times.
+    On the autumn DST day one label appears twice; ``SORT`` numbers the intervals in order, so
+    the lower ``SORT`` is the first (summer time) occurrence. Raises ``HenexError`` for anything
+    unreadable, or if the file holds another day than its name says.
     """
     try:
-        vintage = _parse(raw)
+        vintages = _parse(raw, name)
     except (HenexError, ValueError, KeyError, IndexError, zipfile.BadZipFile) as err:
         msg = f"{name}: {err}"
         raise HenexError(msg) from err
-    if vintage.day != date.fromisoformat(name[:8]):
-        msg = f"{name} holds the day {vintage.day}"
+    day = vintages[SERIES_ID].day
+    if day != date.fromisoformat(name[:8]):
+        msg = f"{name} holds the day {day}"
         raise HenexError(msg)
-    return vintage
+    return vintages

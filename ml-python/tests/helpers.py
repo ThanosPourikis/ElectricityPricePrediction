@@ -1,6 +1,8 @@
 """Shared test helpers."""
 
 import json
+import warnings
+from collections.abc import Sequence
 from datetime import date
 from io import BytesIO
 from pathlib import Path
@@ -18,6 +20,7 @@ HENEX = FIXTURES / "henex"
 ADMIE = FIXTURES / "admie"
 OPENMETEO = FIXTURES / "openmeteo"
 REPO_ROOT = TESTS_DIR.parent.parent
+FORECAST_CATEGORIES = ("ISP1DayAheadLoadForecast", "ISP1DayAheadRESForecast")
 
 
 def henex_file(day: str) -> bytes:
@@ -35,7 +38,7 @@ def admie_listing(category: str, day: str) -> list[dict[str, str]]:
 
 def mock_admie_day(mock: responses.RequestsMock, day: str) -> None:
     """Serve the recorded listings and files of one delivery day."""
-    for category in admie.CATEGORIES:
+    for category in FORECAST_CATEGORIES:
         listing = admie_listing(category, day)
         matcher = matchers.query_param_matcher({"FileCategory": category}, strict_match=False)
         mock.add(responses.GET, admie.LIST_URL, json=listing, match=[matcher])
@@ -44,16 +47,41 @@ def mock_admie_day(mock: responses.RequestsMock, day: str) -> None:
             mock.add(responses.GET, item["file_path"], body=(ADMIE / name).read_bytes())
 
 
-def henex_workbook(rows: list[tuple[str, int, float]], duration: int = 60) -> bytes:
-    """Build a small results file from ``(asset, hour of 2025-09-30, MCP)`` rows."""
+def henex_workbook(
+    rows: list[tuple[str, int, float]],
+    duration: int = 60,
+    trades: Sequence[tuple[str, str, str, int, float]] = (),
+    day: str = "2025-09-30",
+) -> bytes:
+    """Build a small results file of the delivery day ``day``.
+
+    ``rows`` are ``(asset, hour, MCP)``. Each gets a plausible side and classification (LOAD is
+    Buy and HV, every other asset is Sell, SUPPLY is Lignite) and 10 MW. ``trades`` are more rows
+    ``(side, asset, classification, hour, MW)`` at the price 50.
+    """
+    full = [
+        (
+            "Buy" if asset == "LOAD" else "Sell",
+            asset,
+            "HV" if asset == "LOAD" else "Lignite" if asset == "SUPPLY" else "Imports",
+            hour,
+            10.0,
+            mcp,
+        )
+        for asset, hour, mcp in rows
+    ]
+    full += [(side, asset, cls, hour, mw, 50.0) for side, asset, cls, hour, mw in trades]
     frame = pd.DataFrame(
         {
-            "ASSET_DESCR": [asset for asset, _hour, _mcp in rows],
-            "DELIVERY_MTU": [f"2025-09-30 {hour:02d}:00:00" for _asset, hour, _mcp in rows],
+            "SIDE_DESCR": [row[0] for row in full],
+            "ASSET_DESCR": [row[1] for row in full],
+            "CLASSIFICATION": [row[2] or None for row in full],
+            "DELIVERY_MTU": [f"{day} {row[3]:02d}:00:00" for row in full],
             "DELIVERY_DURATION": duration,
-            "SORT": [hour + 1 for _asset, hour, _mcp in rows],
-            "MCP": [mcp for _asset, _hour, mcp in rows],
-            "PUB_TIME": "2025-09-30 14:23:36",
+            "SORT": [row[3] + 1 for row in full],
+            "MCP": [row[5] for row in full],
+            "TOTAL_TRADES": [row[4] for row in full],
+            "PUB_TIME": f"{day} 14:23:36",
         }
     )
     buffer = BytesIO()
@@ -72,4 +100,40 @@ def admie_workbook(day: date, missing: int | None = None) -> bytes:
     row += [None if p is None or p == missing else 3000.0 + p for p in positions]
     buffer = BytesIO()
     pd.DataFrame([header, row]).to_excel(buffer, index=False, header=False)
+    return buffer.getvalue()
+
+
+def admie_entry(category: str, day: date, upload: int, published: str) -> dict[str, str]:
+    """Return a listing entry as ADMIE serves it. ``published`` is ``DD.MM.YYYY HH:MM`` Athens."""
+    name = f"{day:%Y%m%d}_{category}_{upload:02d}.xlsx"
+    return {
+        "file_path": f"https://www.admie.gr/files/{name}",
+        "file_fromdate": f"{day:%d.%m.%Y}",
+        "file_published": published,
+    }
+
+
+def mock_admie_files(
+    mock: responses.RequestsMock, category: str, entries: list[dict[str, str]], raw: bytes
+) -> None:
+    """Serve a listing of ``category`` and, for each entry, the file ``raw``."""
+    matcher = matchers.query_param_matcher({"FileCategory": category}, strict_match=False)
+    mock.add(responses.GET, admie.LIST_URL, json=entries, match=[matcher])
+    for entry in entries:
+        mock.add(responses.GET, entry["file_path"], body=raw)
+
+
+def edited(raw: bytes, cells: dict[tuple[int, int], Any]) -> bytes:
+    """Return the workbook with the given ``(row, column)`` cells (0-based) set to new values.
+
+    The sheet name and the other cells are kept. ``None`` blanks a cell.
+    """
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Workbook contains no default style")
+        ((name, sheet),) = pd.read_excel(BytesIO(raw), sheet_name=None, header=None).items()
+    sheet = sheet.astype(object)
+    for (row, column), value in cells.items():
+        sheet.iat[row, column] = value
+    buffer = BytesIO()
+    sheet.to_excel(buffer, sheet_name=str(name), index=False, header=False)
     return buffer.getvalue()

@@ -1,7 +1,7 @@
 """The ingest flow: fetch, parse, check, then write. A failed check writes nothing."""
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -89,27 +89,58 @@ class _BadFiles:
         self.skipped = 0
 
     def read(
-        self, series_id: str, name: str, day: date, parse: Callable[[], Vintage]
-    ) -> Vintage | None:
-        """Parse and check one file. A bad file is logged and counted and gives ``None``."""
+        self, label: str, name: str, day: date, parse: Callable[[], dict[str, Vintage]]
+    ) -> dict[str, Vintage] | None:
+        """Parse a file and check every series of it. A bad file is logged and counted.
+
+        The result is ``None`` for a bad file, so nothing of it is written, however many of its
+        series were fine.
+        """
         try:
-            vintage = parse()
-            run_checks(series_id, vintage.points, vintage.day, vintage.day + timedelta(days=1))
+            vintages = parse()
+            for series_id, vintage in vintages.items():
+                days = (vintage.day, vintage.day + timedelta(days=1))
+                run_checks(series_id, vintage.points, *days)
         except (admie.AdmieError, henex.HenexError, DataCheckError) as err:
             self.skipped += 1
             if _is_old(day, self._now()):
-                logger.warning("%s: skipped the bad old file %s: %s", series_id, name, err)
+                logger.warning("%s: skipped the bad old file %s: %s", label, name, err)
             else:
-                logger.exception("%s: skipped the bad file %s", series_id, name)
+                logger.exception("%s: skipped the bad file %s", label, name)
                 self._recent.append(name)
             return None
-        return vintage
+        return vintages
 
-    def error(self, series_id: str) -> str | None:
+    def error(self, label: str) -> str | None:
         """Return an error text if a recent file was bad."""
         if self._recent:
-            return f"{series_id}: {len(self._recent)} bad files, first {self._recent[0]}"
+            return f"{label}: {len(self._recent)} bad files, first {self._recent[0]}"
         return None
+
+
+def _write(
+    conn: Connection,
+    vintages: dict[str, Vintage],
+    retrieved_at: datetime,
+    inserted: dict[str, int],
+) -> None:
+    """Write every series of one file in one transaction and add the rows to ``inserted``."""
+    with conn.transaction():
+        for series_id, vintage in vintages.items():
+            count = write_issued(conn, series_id, vintage.points, vintage.issued_at, retrieved_at)
+            inserted[series_id] += count
+
+
+def _log_series(inserted: dict[str, int], series_ids: Sequence[str], skipped: int) -> None:
+    """Log one line per series: the rows inserted and the bad files skipped."""
+    for series_id in series_ids:
+        logger.info(
+            "ingested %s: %d rows inserted, %d bad files skipped",
+            series_id,
+            inserted[series_id],
+            skipped,
+            extra={"series": series_id, "inserted": inserted[series_id], "skipped": skipped},
+        )
 
 
 def ingest_henex(  # noqa: PLR0913
@@ -121,14 +152,14 @@ def ingest_henex(  # noqa: PLR0913
     *,
     now: Clock = utc_now,
 ) -> dict[str, int]:
-    """Ingest the day-ahead price files for the delivery days ``[start, end)``.
+    """Ingest the day-ahead results files (price and volumes) for the days ``[start, end)``.
 
-    ``retrieved_at`` is ``now()`` taken right after each file is fetched. A bad file is skipped
-    (see ``_BadFiles``), and the run fails after the other files are written if a recent one was
-    bad. A day with no file is an error once it is overdue, a warning before. Returns the rows
-    inserted per series.
+    All series of a file are checked first and written in one transaction. ``retrieved_at`` is
+    ``now()`` taken right after each file is fetched. A bad file is skipped (see ``_BadFiles``),
+    and the run fails after the other files are written if a recent one was bad. A day with no
+    file is an error once it is overdue, a warning before. Returns the rows inserted per series.
     """
-    inserted = 0
+    inserted = dict.fromkeys(henex.SERIES_IDS, 0)
     got: set[date] = set()
     bad = _BadFiles(now)
     for name, raw in henex.fetch_results(session, start, end, data_dir):
@@ -136,19 +167,12 @@ def ingest_henex(  # noqa: PLR0913
         day = date.fromisoformat(name[:8])
         got.add(day)
         parse = partial(henex.parse_results, raw, name)
-        if vintage := bad.read(henex.SERIES_ID, name, day, parse):
-            points, issued_at = vintage.points, vintage.issued_at
-            inserted += write_issued(conn, henex.SERIES_ID, points, issued_at, retrieved_at)
-    logger.info(
-        "ingested %s: %d rows inserted, %d bad files skipped",
-        henex.SERIES_ID,
-        inserted,
-        bad.skipped,
-        extra={"series": henex.SERIES_ID, "inserted": inserted, "skipped": bad.skipped},
-    )
+        if vintages := bad.read(henex.SERIES_ID, name, day, parse):
+            _write(conn, vintages, retrieved_at, inserted)
+    _log_series(inserted, henex.SERIES_IDS, bad.skipped)
     if error := bad.error(henex.SERIES_ID) or _missing(henex.SERIES_ID, start, end, got, now):
         raise MissingDataError(error)
-    return {henex.SERIES_ID: inserted}
+    return inserted
 
 
 def ingest_admie(
@@ -158,44 +182,43 @@ def ingest_admie(
     end: date,
     now: Clock = utc_now,
 ) -> dict[str, int]:
-    """Ingest every published version of the load and RES forecasts for ``[start, end)``.
+    """Ingest the published versions of every ADMIE file category for ``[start, end)``.
 
-    A bad file is skipped (see ``_BadFiles``). A recent bad file, and a day with no file once it
-    is overdue (a warning before), are errors, raised only after both categories were ingested.
+    The requirements and availability files are only downloaded for the versions published before
+    the gate closure (``admie.gate_closure``); a day whose versions are all later still counts as
+    published. All series of a file are checked first and written in one transaction. A bad file
+    is skipped (see ``_BadFiles``). A recent bad file, and a day with no file once it is overdue
+    (a warning before), are errors, raised only after every category was ingested.
     ``retrieved_at`` is ``now()`` taken right after each file is fetched. Returns the rows
     inserted per series.
     """
-    inserted: dict[str, int] = {}
+    inserted = dict.fromkeys((s for c in admie.CATEGORIES.values() for s in c.series_ids), 0)
     errors: list[str] = []
-    for category, series_id in admie.CATEGORIES.items():
-        got: set[date] = set()
-        inserted[series_id] = 0
+    for name, category in admie.CATEGORIES.items():
+        # A category with one series is named by it, as in the logs of the other sources.
+        label = category.series_ids[0] if len(category.series_ids) == 1 else name
         bad = _BadFiles(now)
-        listed = admie.list_files(session, category, start, end)
+        listed = admie.list_files(session, name, start, end)
+        usable = [
+            item
+            for item in listed
+            if not category.before_gate or item.published < admie.gate_closure(item.day)
+        ]
+        # A day whose versions all came after the gate is published, only not usable.
+        got = {item.day for item in listed}
         # Versions already stored are not downloaded again, so a rerun after a stop only
-        # fetches what is new.
-        stored = stored_versions(conn, series_id)
-        got.update(item.day for item in listed if (item.day, item.published) in stored)
-        new = [item for item in listed if (item.day, item.published) not in stored]
+        # fetches what is new. One series of the category tells, as its series are written
+        # together.
+        stored = stored_versions(conn, category.series_ids[0])
+        new = [item for item in usable if (item.day, item.published) not in stored]
         for item, raw in admie.fetch_files(session, new):
             retrieved_at = now()
-            got.add(item.day)
-            name = item.url.rsplit("/", 1)[-1]
-            if vintage := bad.read(
-                series_id, name, item.day, partial(admie.parse_forecast, raw, item)
-            ):
-                points, issued_at = vintage.points, vintage.issued_at
-                inserted[series_id] += write_issued(
-                    conn, series_id, points, issued_at, retrieved_at
-                )
-        logger.info(
-            "ingested %s: %d rows inserted, %d bad files skipped",
-            series_id,
-            inserted[series_id],
-            bad.skipped,
-            extra={"series": series_id, "inserted": inserted[series_id], "skipped": bad.skipped},
-        )
-        if error := bad.error(series_id) or _missing(series_id, start, end, got, now):
+            file_name = item.url.rsplit("/", 1)[-1]
+            parse = partial(category.parse, raw, item)
+            if vintages := bad.read(label, file_name, item.day, parse):
+                _write(conn, vintages, retrieved_at, inserted)
+        _log_series(inserted, category.series_ids, bad.skipped)
+        if error := bad.error(label) or _missing(label, start, end, got, now):
             errors.append(error)
     if errors:
         raise MissingDataError("; ".join(errors))
