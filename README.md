@@ -8,7 +8,7 @@ The original 2021 thesis code and results are at tag [`1.0.0`](https://github.co
 
 ## Quickstart
 
-Develop inside WSL (Ubuntu) or on Linux or macOS. Prerequisites: `make` and [uv](https://docs.astral.sh/uv/). Run `make` to list the recipes.
+Develop inside WSL (Ubuntu) or on Linux or macOS. Prerequisites: `make` and [uv](https://docs.astral.sh/uv/). LightGBM also needs the OpenMP runtime on Linux (`sudo apt install libgomp1`). Run `make` to list the recipes.
 
 ```sh
 make setup
@@ -48,7 +48,7 @@ Ingesting the same data again inserts nothing. `make test-integration` runs the 
 
 ## Backtest
 
-Score the three baseline forecasts (yesterday, last week and the EPF naive, each issued at 10:00 Athens time on the day before) and, with `MODELS`, Ridge variants (`ridge`, `ridge_long`, `ridge_weather`, `ridge_henex`, `ridge_requirements`, `ridge_availability`, `ridge_full`) the LEAR benchmark (`lear`, trained on 730 days, and `lear_short`, on 365), the tree models (`xgboost` and `lightgbm` on the `base` group, `xgboost_henex` and `lightgbm_henex` with the HEnEx volumes, `xgboost_full` and `lightgbm_full` with every group, all trained on 730 days) and the DDNN (`ddnn`, trained on 730 days, and `ddnn_long`, on 1460; it needs the torch of `make setup`) on the delivery days `[START, END)`. It reads the ingested prices, so it needs the database from the section above, but it does not migrate it: run `make migrate` once first, because every run is also recorded in the tables `backtest_run`, `backtest_score` and `backtest_model`:
+Score the three baseline forecasts (yesterday, last week and the EPF naive, each issued at 10:00 Athens time on the day before) and, with `MODELS`, Ridge variants (`ridge`, `ridge_long`, `ridge_weather`, `ridge_henex`, `ridge_requirements`, `ridge_availability`, `ridge_full`), the LEAR benchmark (`lear`, trained on 730 days, and `lear_short`, on 365), the tree models (`xgboost` and `lightgbm` on the `base` group, `xgboost_henex` and `lightgbm_henex` with the HEnEx volumes, `xgboost_full` and `lightgbm_full` with every group, all trained on 730 days) and the DDNN (`ddnn`, trained on 730 days, and `ddnn_long`, on 1460; it needs the torch of `make setup`) on the delivery days `[START, END)`. It reads the ingested prices, so it needs the database from the section above, but it does not migrate it: run `make migrate` once first, because every run is also recorded in the tables `backtest_run`, `backtest_score` and `backtest_model`:
 
 ```sh
 make backtest START=2024-01-01 END=2026-07-01   # these are the defaults, the baselines only
