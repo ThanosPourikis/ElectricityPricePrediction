@@ -45,6 +45,9 @@ LOAD = "admie.load_forecast"
 RES = "admie.res_forecast"
 ADMIE_SERIES = {s for category in admie.CATEGORIES.values() for s in category.series_ids}
 PUBLISHED_SERIES = {*henex.SERIES_IDS, *ADMIE_SERIES}
+ISP_RES = "admie.res_forecast_isp"
+ISP_LOAD = "admie.load_forecast_isp"
+ISP_SERIES = {ISP_RES, ISP_LOAD}
 NEW_SERIES = PUBLISHED_SERIES - {PRICE, LOAD, RES}
 DAY = date(2026, 3, 29)
 NEXT_DAY = date(2026, 3, 30)
@@ -289,6 +292,7 @@ def test_migration_of_the_new_series_down_then_up(database: Database) -> None:
                 (series, daily, V1, resolution, V1, RETRIEVED),
             )
     assert database.dbmate("down") == 0
+    assert database.dbmate("down") == 0
     with psycopg.connect(database.url) as connection:
         rows = connection.execute("SELECT series_id FROM observation").fetchall()
         assert [r[0] for r in rows] == [LOAD]
@@ -312,7 +316,28 @@ def test_migration_of_the_new_series_down_then_up(database: Database) -> None:
                 )
 
 
+def test_migration_of_the_isp_forecasts_down_then_up(database: Database) -> None:
+    with psycopg.connect(database.url, autocommit=True) as connection:
+        connection.execute("TRUNCATE observation")
+        for series in (LOAD, ISP_RES):
+            connection.execute(
+                "INSERT INTO observation VALUES (%s, %s, %s, 1, 15, %s, %s)",
+                (series, V1, V1, V1, RETRIEVED),
+            )
+    assert database.dbmate("down") == 0
+    with psycopg.connect(database.url) as connection:
+        rows = connection.execute("SELECT series_id FROM observation").fetchall()
+        assert [r[0] for r in rows] == [LOAD]
+        ids = {r[0] for r in connection.execute("SELECT id FROM series").fetchall()}
+        assert ids == PUBLISHED_SERIES - ISP_SERIES | {*SERIES_IDS}
+    assert database.dbmate("up") == 0
+    with psycopg.connect(database.url) as connection:
+        ids = {r[0] for r in connection.execute("SELECT id FROM series").fetchall()}
+        assert ids == {*PUBLISHED_SERIES, *SERIES_IDS}
+
+
 def test_all_migrations_down_then_up(database: Database) -> None:
+    assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
     with psycopg.connect(database.url) as connection:
@@ -391,6 +416,32 @@ def test_requirements_and_availability_are_stored_and_read_back(  # noqa: PLR091
     )
 
 
+@responses.activate
+def test_a_loaded_requirements_file_gets_only_the_two_new_series_on_a_rerun(
+    conn: Conn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    day = date(2025, 10, 1)
+    name = "ISP1Requirements"
+    raw = (ADMIE / f"{day:%Y%m%d}_ISP1Requirements_01.xlsx").read_bytes()
+    monkeypatch.setattr(admie, "CATEGORIES", {name: admie.CATEGORIES[name]})
+    mock_admie_files(responses.mock, name, [_gate_entry(name, day)], raw)
+    published = datetime(2025, 9, 30, 6, 35, tzinfo=UTC)
+    # A database from before the two series: the four old ones of the file are stored.
+    item = admie.ListedFile("https://example.invalid/x", day, published)
+    for stored, vintage in admie.parse_requirements(raw, item).items():
+        if stored not in ISP_SERIES:
+            write_issued(conn, stored, vintage.points, published, RETRIEVED)
+    end = day + timedelta(days=1)
+    inserted = pipeline.ingest_admie(conn, make_session(), day, end, now=_at(RETRIEVED))
+    old = set(admie.CATEGORIES[name].series_ids) - ISP_SERIES
+    assert inserted == {**dict.fromkeys(ISP_SERIES, 96), **dict.fromkeys(old, 0)}
+    assert _count(conn) == 6 * 96
+    downloads = len(responses.calls)
+    again = pipeline.ingest_admie(conn, make_session(), day, end, now=_at(RETRIEVED))
+    assert set(again.values()) == {0}
+    assert len(responses.calls) - downloads == 1  # the listing, no file
+
+
 def test_series_missing_from_the_table_is_a_store_error(conn: Conn) -> None:
     points = [Point(datetime(2026, 3, 29, tzinfo=UTC), 1.0, 60)]
     # The availability rule knows the price series, so only the foreign key can fail. The delete
@@ -435,7 +486,6 @@ def test_run_backtest_writes_the_report_over_the_change_to_15_minutes(
     assert len(csv) == 69 * 96 + 100 + 1
 
 
-@pytest.mark.usefixtures("isp_series")
 def test_run_backtest_of_two_ridge_models_on_generated_data(conn: Conn, tmp_path: Path) -> None:
     start, end = date(2025, 9, 15), date(2025, 10, 13)
     store(conn, history(start - timedelta(days=170), end))

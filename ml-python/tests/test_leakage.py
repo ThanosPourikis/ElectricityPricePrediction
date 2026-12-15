@@ -23,7 +23,7 @@ from epp.ingest.henex import SERIES_ID as PRICE
 from epp.store.observations import read_known_at_issue, write_issued
 from epp.timegrid import MARKET_TZ, Point, day_bounds, days_between, issue_time
 
-pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("isp_series")]
+pytestmark = pytest.mark.integration
 
 Conn = psycopg.Connection[tuple[Any, ...]]
 

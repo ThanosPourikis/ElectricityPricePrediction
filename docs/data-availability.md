@@ -10,7 +10,7 @@ What each source publishes, when, and in which time zone and layout. Measured in
 | --- | --- | --- | --- |
 | `admie.load_forecast` | ADMIE file listing, category `ISP1DayAheadLoadForecast` | v1 about 09:20 to 09:25 Athens, v2 about 13:20 to 13:25 Athens | `file_published` of each version |
 | `admie.res_forecast` | ADMIE file listing, category `ISP1DayAheadRESForecast` | v1 about 09:20 to 09:25 Athens, v2 about 13:20 to 13:30 Athens | `file_published` of each version |
-| `admie.mandatory_hydro`, `admie.commissioning`, `admie.reserve_up`, `admie.reserve_down` | ADMIE file listing, category `ISP1Requirements` | v1 about 09:35 to 09:45 Athens on D-1 | `file_published` of each version before the gate closure |
+| `admie.res_forecast_isp`, `admie.load_forecast_isp`, `admie.mandatory_hydro`, `admie.commissioning`, `admie.reserve_up`, `admie.reserve_down` | ADMIE file listing, category `ISP1Requirements` | v1 about 09:35 to 09:45 Athens on D-1 | `file_published` of each version before the gate closure |
 | `admie.available_lignite`, `admie.available_gas`, `admie.available_hydro` | ADMIE file listing, category `ISP1UnitAvailabilities` | v1 about 09:35 to 09:45 Athens on D-1 | `file_published` of each version before the gate closure |
 | `henex.volume.*`, `henex.net_import.*` | HEnEx day-ahead results file, the same file as the price | about 14:15 to 14:25 on D-1 | `PUB_TIME` of the file |
 | `henex.day_ahead_price` | HEnEx day-ahead results file | about 14:15 to 14:25 on D-1, one value per file | `PUB_TIME` of the file |
@@ -93,6 +93,7 @@ Categories `ISP1Requirements` and `ISP1UnitAvailabilities` (DEC-022). One file p
 - Requirements layout: one sheet named `<YYYYMMDD>_ISP1`, sections found by their name in column 0 (`Mandatory Hydro`, `Commissioning`, `Reserve Requirements`), each with a header row of `HH:MM` labels and a final `Total` column. There is one column per real interval, with Brussels wall-clock labels: 48 (30 minutes) up to 2025-09-30 and 96 (15 minutes) from 2025-10-01, 46 and 92 on a spring day (the labels jump from 01:30 or 01:45 to 03:00), 50 and 100 on an autumn day (the repeated hour has its own columns). The parser fails if the column count or a label does not fit the delivery day.
 - A Commissioning section can hold one row with no unit name and zeros (the placeholder of an empty section, with no value in its "Total System" row). Batteries in commissioning can be negative, as published; the file of 2026-12-09 lists 18 battery units.
 - Reserves are FCR + aFRR + mFRR of the `Up` and `Down` rows. `Spinning RR` and `RR` are not used.
+- The same file holds the day-ahead forecasts (DEC-023), stored as their own series: `admie.res_forecast_isp` is the sum of the unit rows of `RES Forecast` (its `Total System` row), and `admie.load_forecast_isp` is the row `Non-Dispatcheble Load` (the file's spelling) of `Non-Dispatchable Load Forecast` without the `Non-Dispatcheble Losses` row. The file exists for every delivery day from 2020-11-13, so it covers the 51 days with no RES forecast file and the 17 with no load forecast file. On 2025-10-01 both equal the forecast files in all 96 intervals. On 2025-10-26 they equal them in 96 of 100: the 4 intervals of the first pass of the repeated hour (00:00Z to 00:45Z) differ, by up to 110 MW for the load and 89 MW for the RES. The forecast files have one value per wall-clock quarter-hour, and it equals the second pass (01:00Z to 01:45Z) of the requirements file.
 - Availability layout: a header with the delivery day (`for DD/MM/YYYY` under `Max NetCAP Available Estimation`) and one row per unit. The value is summed per fuel with the unit map in `ingest/admie.py`; a unit that is not in the map fails the file. The estimate is one value per delivery day, stored as one row at the start of the Brussels day with the length of that day (1380, 1440 or 1500 minutes) as its resolution.
 
 ### File layouts
@@ -123,7 +124,9 @@ within the day, the same way as on the neighbouring days, so the positions are n
   50 or 100 (autumn), which is what `checks.check_coverage` accepts.
 
 Not settled: which of the two autumn occurrences the single value describes. A comparison with the
-HEnEx hourly load was inconclusive. Storing it for both occurrences is an assumption.
+HEnEx hourly load was inconclusive. Storing it for both occurrences is an assumption. The
+requirements file, which has a column for each occurrence, gives the forecast value of the single
+column to the second occurrence on 2025-10-26 (see the ISP requirements section).
 
 ## Open-Meteo
 

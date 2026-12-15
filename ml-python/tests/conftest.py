@@ -117,19 +117,3 @@ def forecasts_only(monkeypatch: pytest.MonkeyPatch) -> None:
     """Ingest only the load and RES forecast categories, which the recorded listings cover."""
     forecasts = {name: admie.CATEGORIES[name] for name in FORECAST_CATEGORIES}
     monkeypatch.setattr(admie, "CATEGORIES", forecasts)
-
-
-@pytest.fixture
-def isp_series(
-    conn: psycopg.Connection[tuple[Any, ...]],
-) -> Iterator[None]:
-    """Add the two ISP forecast series, which come with a later migration, for one test."""
-    ids = ("admie.load_forecast_isp", "admie.res_forecast_isp")
-    for series in ids:
-        conn.execute(
-            "INSERT INTO series (id, source, unit, description) VALUES (%s, 'admie', 'MW', 'ISP')",
-            (series,),
-        )
-    yield
-    conn.execute("TRUNCATE observation")
-    conn.execute("DELETE FROM series WHERE id = ANY(%s)", (list(ids),))

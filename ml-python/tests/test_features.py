@@ -378,8 +378,8 @@ def _isp_store(file: bool, isp: bool) -> dict[str, FakeSeries]:
         sources[LOAD] = _own(1000.0, _hourly, timedelta(minutes=-40))
         sources[RES] = _own(300.0, _hourly, timedelta(minutes=-30))
     if isp:
-        sources[features.LOAD_ISP_SERIES] = _own(5000.0, _hourly, timedelta(minutes=-20))
-        sources[features.RES_ISP_SERIES] = _own(4000.0, _hourly, timedelta(minutes=-10))
+        sources[admie.LOAD_ISP_SERIES] = _own(5000.0, _hourly, timedelta(minutes=-20))
+        sources[admie.RES_ISP_SERIES] = _own(4000.0, _hourly, timedelta(minutes=-10))
     return sources
 
 

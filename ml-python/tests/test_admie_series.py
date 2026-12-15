@@ -15,6 +15,8 @@ from epp.timegrid import MARKET_TZ, Vintage, day_bounds
 
 ISSUED = datetime(2026, 1, 1, tzinfo=UTC)
 REQUIREMENT_SERIES = {
+    "admie.res_forecast_isp",
+    "admie.load_forecast_isp",
     "admie.mandatory_hydro",
     "admie.commissioning",
     "admie.reserve_up",
@@ -99,6 +101,74 @@ def test_requirement_sums_match_the_total_system_rows_of_the_file(
         total = int(sheet.index[(sheet[0] == "Total System") & (sheet.index > start)][0])
         row = sheet.iloc[total, FIRST_VALUE : FIRST_VALUE + count].astype(float)
         assert _values(vintages[series_id]) == row.tolist()
+
+
+@pytest.mark.parametrize(("name", "count", "minutes"), REQUIREMENT_FILES)
+def test_the_isp_forecasts_match_the_rows_of_the_file(name: str, count: int, minutes: int) -> None:
+    sheet = _sheet(name)
+    vintages = _requirements(name)
+    res_start = int(sheet.index[sheet[0] == "RES Forecast"][0])
+    load_start = int(sheet.index[sheet[0] == "Non-Dispatchable Load Forecast"][0])
+    res_total = int(sheet.index[(sheet[0] == "Total System") & (sheet.index > res_start)][0])
+    load_total = int(sheet.index[(sheet[0] == "Total System") & (sheet.index > load_start)][0])
+    columns = slice(FIRST_VALUE, FIRST_VALUE + count)
+    res = sheet.iloc[res_total, columns].astype(float).tolist()
+    assert _values(vintages["admie.res_forecast_isp"]) == res
+    # The load is the row "Non-Dispatcheble Load", not the total, which adds the losses.
+    row = int(sheet.index[sheet[0] == "Non-Dispatcheble Load"][0])
+    assert load_start < row < load_total
+    load = sheet.iloc[row, columns].astype(float).tolist()
+    assert _values(vintages["admie.load_forecast_isp"]) == load
+
+
+def test_the_load_forecast_leaves_out_the_losses() -> None:
+    vintages = _requirements("20230615_ISP1Requirements_01.xlsx")
+    # 4070 MW load and 85 MW losses at 00:00, the total is 4155 MW.
+    assert _values(vintages["admie.load_forecast_isp"])[:2] == [4070.0, 3980.0]
+    assert _values(vintages["admie.res_forecast_isp"])[:3] == [410.0, 410.0, 420.0]
+
+
+@pytest.mark.parametrize(
+    ("series_id", "category"),
+    [
+        ("admie.load_forecast_isp", "Load"),
+        ("admie.res_forecast_isp", "RES"),
+    ],
+)
+def test_the_isp_forecast_equals_the_forecast_file_of_the_same_day(
+    series_id: str, category: str
+) -> None:
+    name = "20251001_ISP1Requirements_01.xlsx"
+    forecast = admie.parse_forecast(
+        _raw(f"20251001_ISP1DayAhead{category}Forecast_01.xlsx"), _item("20251001_x")
+    )
+    assert [(p.ts_utc, p.value) for p in _requirements(name)[series_id].points] == [
+        (p.ts_utc, p.value) for p in forecast.points
+    ]
+
+
+@pytest.mark.parametrize(
+    ("series_id", "category"),
+    [
+        ("admie.load_forecast_isp", "Load"),
+        ("admie.res_forecast_isp", "RES"),
+    ],
+)
+def test_on_the_autumn_day_only_the_first_pass_of_the_repeated_hour_differs(
+    series_id: str, category: str
+) -> None:
+    # The forecast file has one value per wall-clock quarter-hour and the parser stores it for both
+    # passes of 02:00 to 02:45. The requirements file has its own columns, so its first pass
+    # (00:00Z to 00:45Z) can differ, while its second pass (01:00Z to 01:45Z) is the forecast.
+    forecast = admie.parse_forecast(
+        _raw(f"20251026_ISP1DayAhead{category}Forecast_01.xlsx"), _item("20251026_x")
+    )
+    expected = {p.ts_utc: p.value for p in forecast.points}
+    points = _requirements("20251026_ISP1Requirements_01.xlsx")[series_id].points
+    different = [p.ts_utc for p in points if p.value != expected[p.ts_utc]]
+    assert different == [
+        datetime(2025, 10, 26, 0, minute, tzinfo=UTC) for minute in (0, 15, 30, 45)
+    ]
 
 
 def test_a_commissioning_section_can_have_two_units() -> None:
@@ -254,6 +324,12 @@ def test_a_requirements_file_must_hold_the_day_it_is_listed_for() -> None:
         ),
         ({(MANDATORY_HYDRO_HEADER, 48): None}, "has no 'Total' column"),
         ({(28, 0): None}, "section 'Mandatory Hydro' has no 'Total System' row"),
+        ({(4, 0): None}, "section 'RES Forecast' has no 'Total System' row"),
+        (
+            {(6, 0): "Load"},
+            "section 'Non-Dispatchable Load Forecast' has no 'Non-Dispatcheble Load' row",
+        ),
+        ({(6, 4): None}, "Non-Dispatcheble Load has a blank or non-numeric value at position 3"),
         ({(10, 4): None}, "KREMASTA has a blank or non-numeric value at position 3"),
         ({(RESERVE_UP_FCR, 3): "n/a"}, "Up FCR has a blank or non-numeric value at position 2"),
         ({(RESERVE_UP_FCR + 1, 1): "aFRR2"}, "no Up aFRR row"),
@@ -289,6 +365,8 @@ def test_every_category_names_its_series() -> None:
         "ISP1DayAheadLoadForecast": ("admie.load_forecast",),
         "ISP1DayAheadRESForecast": ("admie.res_forecast",),
         "ISP1Requirements": (
+            "admie.res_forecast_isp",
+            "admie.load_forecast_isp",
             "admie.mandatory_hydro",
             "admie.commissioning",
             "admie.reserve_up",

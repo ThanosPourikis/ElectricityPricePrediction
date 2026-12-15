@@ -50,9 +50,6 @@ PRICE_COLUMNS: Final = (
     "price_mean_7d",
 )
 _HENEX_SERIES: Final = tuple(s for s in henex.VOLUME_SERIES_IDS if s != henex.OTHER_SERIES)
-# The same forecasts as in the requirements file, used where the forecast file is missing.
-LOAD_ISP_SERIES: Final = "admie.load_forecast_isp"
-RES_ISP_SERIES: Final = "admie.res_forecast_isp"
 _REQUIREMENTS: Final = (
     admie.MANDATORY_HYDRO_SERIES,
     admie.COMMISSIONING_SERIES,
@@ -77,8 +74,8 @@ GROUPS: Final = {
             PRICE,
             admie.LOAD_FORECAST_SERIES,
             admie.RES_FORECAST_SERIES,
-            LOAD_ISP_SERIES,
-            RES_ISP_SERIES,
+            admie.LOAD_ISP_SERIES,
+            admie.RES_ISP_SERIES,
         ),
         (
             *PRICE_COLUMNS,
@@ -207,7 +204,10 @@ def _forecasts(conn: Connection, days: list[date], grid: pd.DataFrame) -> _Built
     otherwise the copy in the requirements file. Never a mix within a day. The ISP rows of a
     day that uses the file are not used, so they do not count for ``available_at`` either.
     """
-    pairs = {admie.LOAD_FORECAST_SERIES: LOAD_ISP_SERIES, admie.RES_FORECAST_SERIES: RES_ISP_SERIES}
+    pairs = {
+        admie.LOAD_FORECAST_SERIES: admie.LOAD_ISP_SERIES,
+        admie.RES_FORECAST_SERIES: admie.RES_ISP_SERIES,
+    }
     known = read_known_at_issue(conn, [*pairs, *pairs.values()], days)
     kept = known
     for series, isp in pairs.items():

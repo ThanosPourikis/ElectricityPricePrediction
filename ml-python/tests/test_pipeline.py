@@ -659,6 +659,32 @@ def test_a_rerun_downloads_and_inserts_nothing_for_the_new_categories(
 
 
 @responses.activate
+def test_a_series_added_to_a_loaded_category_fetches_the_stored_files_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writes = Writes()
+    monkeypatch.setattr(pipeline, "write_issued", writes)
+    _only(monkeypatch, REQUIREMENTS)
+    mock_admie_files(
+        responses.mock, REQUIREMENTS, _versions(REQUIREMENTS, BEFORE_GATE), _requirements_file()
+    )
+    issued = datetime(2025, 9, 30, 9, 59, tzinfo=UTC)
+    new_series = {"admie.res_forecast_isp", "admie.load_forecast_isp"}
+    # The file is stored with the four series from before the two were added.
+    stored = {
+        series: set() if series in new_series else {(REQUIREMENTS_DAY, issued)}
+        for series in REQUIREMENT_SERIES
+    }
+    monkeypatch.setattr(pipeline, "stored_versions", lambda _conn, series: stored[series])
+    assert REQUIREMENT_SERIES[0] in new_series
+    pipeline.ingest_admie(
+        _conn(), make_session(), REQUIREMENTS_DAY, date(2025, 10, 2), now=_fixed_clock()
+    )
+    assert _downloaded(REQUIREMENTS) == ["01.xlsx"]
+    assert {call[0] for call in writes.calls} == set(REQUIREMENT_SERIES)
+
+
+@responses.activate
 def test_availability_is_one_daily_row_per_fuel(monkeypatch: pytest.MonkeyPatch) -> None:
     writes = Writes()
     monkeypatch.setattr(pipeline, "write_issued", writes)
