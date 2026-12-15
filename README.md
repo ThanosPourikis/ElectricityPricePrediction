@@ -2,6 +2,8 @@
 
 Day-ahead electricity price forecasting for Greece. The project is being rewritten phase by phase: a Python forecasting core that runs as scheduled batch jobs on Postgres, then a static site that shows the forecasts. Progress and decisions are tracked in [docs/PLAN.md](docs/PLAN.md).
 
+New here? [How it works](docs/how-it-works.md) explains what has been built, in plain language.
+
 The original 2021 thesis code and results are at tag [`1.0.0`](https://github.com/ThanosPourikis/ElectricityPricePrediction/tree/1.0.0).
 
 ## Quickstart
