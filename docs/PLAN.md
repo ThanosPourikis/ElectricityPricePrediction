@@ -37,7 +37,7 @@ A best-practice review against the EPF (electricity price forecasting) literatur
 1. **YAGNI in Phase 1:** only the dependencies and `make` targets that Phase 1 uses. Each later phase adds its own.
 2. **`docs/PLAN.md` is public:** neutral voice. From Phase 1 the repo copy is the source of truth.
 3. **One migration tool, plain SQL:** dbmate (DEC-010). Python never creates tables.
-4. **CI split:** unit tests plus integration tests on a disposable Postgres (Testcontainers) on every PR (fixtures only). Live tests against the real sources run in a manual or nightly workflow.
+4. **CI split:** unit tests plus integration tests on a disposable Postgres (Testcontainers) on every PR (fixtures only). Live tests against the real sources run locally with `make test-live` (DEC-020).
 5. **Property-based tests** (hypothesis) for the time grid and DST code, and a coverage report.
 6. **torch in its own dependency group** from the CPU wheel index, so core installs and CI stay light.
 7. **Branch protection on `main`** once CI exists: PR required, CI green, linear history. The maintainer sets it in the GitHub UI.
@@ -89,10 +89,10 @@ The jobs share the maintainer's home server with other services, so they must st
 - **Disk:** data, the source file cache and model artifacts go on the pool with free space, not the root pool.
 - **Network:** the stack publishes no port on the host; the site goes out only through the Cloudflare Tunnel (Phase 7).
 
-## Forecasting problem (being confirmed in Phase 2)
+## Forecasting problem (confirmed in Phase 2)
 
 - **Target:** the Greek day-ahead market clearing price, as published by HEnEx.
-- **Issue time:** D-1 at 10:00 Europe/Athens, before the 13:00 Athens (12:00 CET) gate closure. **Horizon:** every quarter-hour of day D. Phase 2 checks this against the measured publication time of every input and moves the issue time (or drops the late input) if needed. Known conflict: the day-ahead load forecast is only due at 11:00 Athens.
+- **Issue time:** D-1 at 10:00 Europe/Athens, before the 13:00 Athens (12:00 CET) gate closure. **Horizon:** every quarter-hour of day D. Phase 2 confirmed it against the publication times of every input over the whole history (`docs/data-availability.md`). On the few days when no ADMIE forecast is published by then, the input is missing at issue time and the forecast falls back (Phase 5).
 - **Grid:**
   - The canonical grid is 15 minutes, in UTC (`timestamptz`). Delivery days are Brussels days. DST days have 92 or 100 quarter-hours.
   - Prices before Oct 2025 are hourly. They are stored at their own resolution (`resolution_minutes=60`) and expanded to 15 minutes when read (`epp.timegrid.expand_to_quarter_hours`). The backtest compares this with training on post-MTU data only.
@@ -151,7 +151,7 @@ Directories appear in the phase that first needs them, not earlier. The old code
 - **External calls:** explicit timeouts, retries with exponential backoff on transient errors, and every failure logged with the request context (never a secret).
   - Request budgets per host (`ingest/ratelimit.py`, about 80% of a documented limit, a cautious guess where none is documented) are enforced on the client with `pyrate-limiter` and persisted in SQLite under `EPP_DATA_DIR`, so they hold across runs. Short waits block; a budget used up for more than 2 minutes, or an HTTP 429 with a longer `Retry-After`, stops the run cleanly (files already written stay, a rerun continues).
   - A source file that is mislabelled or fails the checks is skipped and counted. It fails the run only if its day is within `GAP_ERROR_WINDOW`, like a missing day.
-- **Testing:** unit tests use only fixtures. `integration` tests use a disposable Postgres. `live` tests call real APIs and run only manually or nightly.
+- **Testing:** unit tests use only fixtures. `integration` tests use a disposable Postgres. `live` tests call real APIs and run only locally (DEC-020).
 - **Security:**
   - Secrets only from the environment or `.env` (gitignored). Commit only `.env.example`.
   - gitleaks in pre-commit and CI; `uv audit` (preview) in CI on the locked dependencies.
@@ -190,7 +190,7 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 - **After merge (maintainer, GitHub UI, still open):** a ruleset on `main` requiring a PR, the CI checks (python, audit, workflows, gitleaks, and integration from Phase 2) and linear history.
 - **Done when:** `make lint test` passes on a clean clone; `uv run epp --help` writes a rotating log under `logs/`; the redaction test passes; the audit is clean; CI is green.
 
-### Phase 2: Data ingestion and storage (in progress)
+### Phase 2: Data ingestion and storage (done)
 - **Migrations:** dbmate (DEC-010), plain SQL in `db/migrations/`, run from its pinned container image by `make migrate` against a dev Postgres 19 in `deploy/docker-compose.yml`. Python never creates tables.
 - `epp/ingest/henex.py`: the day-ahead market clearing price from the HEnEx day-ahead result files (yearly archives and the daily publications page), based on the thesis script `data/get_SMP_files.py`. `epp/ingest/admie.py`: the day-ahead load and RES forecasts from the ADMIE file API (`getOperationMarketFilewRange`), every published version with its `file_published` time, based on `data/ADMHE_files.py` and `data/isp_data.py` (DEC-016). Built on `requests`, BeautifulSoup and `pandas.read_excel`. No token.
 - `epp/ingest/openmeteo.py`: weather **forecasts as issued** for the 6 thesis cities (Athens, Thessaloniki, Patra, Pireas, Hraklio, Larissa): temperature, wind, cloud cover, shortwave radiation. Source: the 00 and 12 UTC runs of ECMWF IFS from Open-Meteo's Single Runs API, which go back to 2024-03-14; there is no as-issued weather before that (DEC-012). Per-city values are stored; no aggregation at ingest.
@@ -198,11 +198,11 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 - **Availability study (required output):** for each series, the publication times the sources record (ADMIE versions over the whole history) and how HEnEx results are timed, written to `docs/data-availability.md`. It confirms or moves the issue time and confirms the delivery-day time zone. First checks: the ADMIE RES forecast categories, the time zone of `file_published`, the file layouts around the October 2025 MTU change, and HEnEx files back to 2020-11.
 - **Data checks** at ingest: every delivery day covered exactly once (92/96/100 quarter-hours, or 23/24/25 hourly), duplicates, prices inside the SDAC limits (-600 and 4000 EUR/MWh). A failed check stops the run with a clear log; files and model runs already written stay. A day with no file is a warning until it is overdue (a day plus the publication lead after its file is due), then an error; with `--source all` the other sources still run.
 - Fixtures under `tests/fixtures/`: real HEnEx and ADMIE files and Open-Meteo runs for short windows (the Oct 2025 MTU change, the Oct 2025 and Mar 2026 DST changes, and 2024-10-27, an old-layout autumn DST day), kept small.
-- Integration tests start Postgres with Testcontainers, so `make test-integration` runs the same way locally and in CI. A `live` workflow (manual and nightly, no secrets needed) runs a real 3-day ingest.
+- Integration tests start Postgres with Testcontainers, so `make test-integration` runs the same way locally and in CI. `make test-live` runs a real 3-day ingest locally. It does not run on GitHub: HEnEx answers its runners with HTTP 403 (DEC-020).
 - `make migrate`, `make ingest`, `make test-integration` and `make test-live` targets. `make verify` includes the integration tests.
 - **Rework on this branch:** the first implementation used ENTSO-E with an own client, parser and HTTP layer. It is replaced by the HEnEx and ADMIE ingestion above, with pandas and existing libraries, so the code shrinks; the store, availability module, checks, Open-Meteo ingestion and tests are kept where they still fit.
 - AGENTS.md gains a "Where to change what" table (add a data source, add a series) and a "Common pitfalls" section, extended in each later phase.
-- **Done when:** unit tests (with hypothesis) cover parsing, time zones, DST and the MTU change; the integration test loads fixtures into Postgres and checks row counts and the "as of" query; the live workflow passes once with the live test run, not skipped; the availability doc exists.
+- **Done when:** unit tests (with hypothesis) cover parsing, time zones, DST and the MTU change; the integration test loads fixtures into Postgres and checks row counts and the "as of" query; `make test-live` passes once, not skipped; the availability doc exists.
 
 ### Phase 3: Features, baselines and walk-forward backtesting
 - `epp/features/`: price lags (D-1 and D-7 same quarter-hour), rolling stats over windows ending at issue time, calendar and Greek holidays, the exogenous forecasts, weather (per city and aggregated variants, available only from 2024-03-14, so weather models train on that window or treat earlier weather as missing). All built through the "as of" query.
@@ -273,11 +273,10 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 
 ## Decisions
 
-Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML) to DEC-019 (self-hosted behind a Cloudflare Tunnel). DEC-001, DEC-006 and DEC-011 are superseded by DEC-013, DEC-014 and DEC-016. New decisions are added there, not here.
+Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML) to DEC-020 (live tests run locally). DEC-001, DEC-006 and DEC-011 are superseded by DEC-013, DEC-014 and DEC-016. New decisions are added there, not here.
 
 ## Open questions
 
-- Phase 2 availability study: the issue time, given the ADMIE versions published at about 09:20 and 13:20 on D-1.
 - Gas (TTF) and carbon (EUA) prices drive Greek prices, but no free, clean source is known. Worth looking for one in Phase 3, or skip?
 - A LICENSE for the public repo (MIT, or none)?
 - Which data the public site may show (the HEnEx terms prohibit republishing their prices), and whether to retire the old pythonanywhere demo.
@@ -285,7 +284,7 @@ Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python own
 ## Verification (end to end)
 
 1. `make verify` green on a fresh clone, and CI green on each phase PR.
-2. `make test-integration`: fixtures into a disposable Postgres, the "as of" query, features, then a backtest on that window. The `live` workflow does the same with a real 3-day ingest.
+2. `make test-integration`: fixtures into a disposable Postgres, the "as of" query, features, then a backtest on that window. `make test-live` does the same with a real 3-day ingest.
 3. Leakage tests pass, and `docs/data-availability.md` matches the availability rules in code.
 4. `make backtest-all` over 2024-2025 produces the leaderboard report with DM tests, stating which models beat LEAR and the EPF naive on post-MTU MAE.
 5. In compose, the scheduled `epp forecast` writes 92-100 rows for tomorrow with p10 <= p50 <= p90, and `epp export` writes JSON that validates against the schemas; after publication, `epp score` writes the day's score.

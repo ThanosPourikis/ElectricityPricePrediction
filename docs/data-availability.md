@@ -15,16 +15,32 @@ What each source publishes, when, and in which time zone and layout. Measured in
 
 ## What it means for the 10:00 Athens issue time
 
+The issue time stays at 10:00 Athens on D-1. Measured on 2026-12-15 over every delivery day from
+2020-11-01 to 2026-12-15: the ADMIE listings (the first version published for each day), the HEnEx
+`PUB_TIME` of every stored file, and the Open-Meteo run metadata.
+
+| Series | Days with a file | Known at 10:00 on D-1 | First version, Athens time (5th, 50th, 95th, 99th percentile) |
+| --- | --- | --- | --- |
+| `admie.load_forecast` | 2,219 | 2,182 (98.3%) | 09:20, 09:20, 09:25, 11:10 |
+| `admie.res_forecast` | 2,185 | 2,139 (97.9%) | 09:20, 09:20, 09:25, 13:25 |
+
 - Load and RES forecast version 1 arrive at about 09:20 to 09:25 Athens time on D-1, so they are
   known at 10:00. Version 2 arrives at about 13:20, after the issue time, so a forecast issued at
   10:00 must use version 1. The store keeps both versions, so the "as of" query picks the right one.
+- On 37 days (load) and 46 days (RES) the first version came after 10:00, mostly at 13:20 (14 load
+  and 23 RES days in 2022 alone, at most 7 a year since). On those days, and on the days with no
+  file at all (see ADMIE below), the forecast is missing at issue time. Moving the issue time would
+  not help: the late versions arrive after the 13:00 gate closure. Features treat the input as
+  missing, and the forecast job falls back (Phase 5).
 - The price of day D is published at about 14:20 on D-1, after the issue time. It is the target,
-  never an input. The price of D-1 was published on D-2 and is known at 10:00 on D-1.
-- The 00 UTC weather run is available at 07:00 UTC, which is 10:00 Athens time in summer and
-  09:00 in winter, so it is usable at 10:00 in both seasons. This is the existing Open-Meteo rule
-  and was not changed.
-- No input needs the issue time moved. The 13:20 version 2 of the ADMIE forecasts is the only
-  late-arriving series, and it is simply not used for the 10:00 issue.
+  never an input. The price of D-1 was published on D-2 and is known at 10:00 on D-1 for every
+  day except two: the files of 2021-10-28 and 2021-10-29 came out on 2021-10-29 at 11:08.
+  HEnEx republished 2026-04-11 to 2026-04-15 on 2026-07-28 and 2026-07-29; the first versions
+  were on time, and the store keeps the late ones as later vintages.
+- The 00 UTC weather run counts as available at 07:00 UTC (run time plus 7 hours), which is 10:00
+  Athens time in summer and 09:00 in winter, so it is usable at 10:00 in both seasons. Open-Meteo's
+  run metadata (`https://api.open-meteo.com/data/ecmwf_ifs/static/meta.json`) gave the 12 UTC run
+  of 2026-12-14 as available after 6 hours 38 minutes, inside the rule.
 
 ## ADMIE
 
