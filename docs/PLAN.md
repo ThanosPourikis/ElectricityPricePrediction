@@ -232,7 +232,7 @@ Each phase follows the workflow above, and each has a "done" check that an agent
   - Besides what DEC-015 lists, a run records a data cut-off (`retrieved_at` no later than T), so it can be rerun on the same data. Every daily forecast records its model version.
 - A common interface `Model.fit(X, y)` / `predict_quantiles(X, qs)`. Quantiles are sorted after prediction, so they never cross.
 - Models (DEC-025):
-  - **LEAR** (lasso autoregressive, with the asinh price transform it normally uses) as the benchmark to beat.
+  - **LEAR** (lasso autoregressive, with the asinh price transform it normally uses) as the benchmark to beat. **Built (first part of Phase 4, DEC-026).** `epp/features_lear.py` builds one wide row per delivery day (hourly means of the price of D-1, D-2, D-3 and D-7 and of the load and RES forecasts of D, D-1 and D-7, and 7 weekday dummies, 247 inputs, all through `read_known_at_issue`). `epp/models/lear.py` fits one model per quarter-hour slot: robust scaling and asinh fitted on the training rows only, `LassoLarsIC` (AIC) for the penalty, then `Lasso` (at most 2500 iterations); the slots that train on the same days share the transformed inputs, the Gram matrix and the noise variance. `lear` trains on 730 days and `lear_short` on 365, and fewer than 300 complete days is an error. The walk-forward is shared with Ridge: the family only supplies its inputs, its minimum of training days, and a fit that returns a predict (`epp backtest --models lear lear_short`). The common `Model.fit` / `predict_quantiles` interface below is still to come; until then the P10 and P90 bands come from past errors (DEC-024).
   - XGBoost and LightGBM with quantile objectives.
   - A DDNN (a feed-forward network that outputs a full price distribution) in PyTorch (`deep` dependency group), scalers fitted on training data only. It replaces the LSTM.
   - Two pretrained models: TabPFN-2 and Chronos-2. Test windows inside their pretraining period are excluded from their scores, and their licences are checked again when they are added.
@@ -284,7 +284,7 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 
 ## Decisions
 
-Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML) to DEC-025 (Phase 4 models). DEC-001, DEC-006 and DEC-011 are superseded by DEC-013, DEC-014 and DEC-016. New decisions are added there, not here.
+Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML) to DEC-026 (LEAR). DEC-001, DEC-006 and DEC-011 are superseded by DEC-013, DEC-014 and DEC-016. New decisions are added there, not here.
 
 ## Open questions
 

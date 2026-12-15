@@ -15,7 +15,7 @@ from epp.ingest.pipeline import ingest_admie, ingest_henex, ingest_openmeteo
 from epp.ingest.ratelimit import HostLimits, RateBudgetExhaustedError
 from epp.ingest.web import make_session
 from epp.logging import configure_logging
-from epp.models.ridge import SPECS
+from epp.models import SPECS
 from epp.store.db import connect
 
 logger = logging.getLogger(__name__)
@@ -44,7 +44,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ingest.add_argument("--start", type=_iso_date, required=True, help="first delivery day")
     ingest.add_argument("--end", type=_iso_date, required=True, help="end delivery day, exclusive")
     backtest = subparsers.add_parser(
-        "backtest", help="score the baseline forecasts and the chosen Ridge models"
+        "backtest", help="score the baseline forecasts and the chosen Ridge and LEAR models"
     )
     backtest.add_argument("--start", type=_iso_date, required=True, help="first delivery day")
     backtest.add_argument(
@@ -55,7 +55,7 @@ def _build_parser() -> argparse.ArgumentParser:
         nargs="+",
         choices=tuple(SPECS),
         default=[],
-        help="Ridge models to score as well (the baselines always run)",
+        help="Ridge and LEAR models to score as well (the baselines always run)",
     )
     return parser
 
@@ -85,7 +85,7 @@ def _run_ingest(settings: Settings, source: str, start: date, end: date) -> list
 
 
 def _run_backtest(settings: Settings, start: date, end: date, models: Sequence[str]) -> int:
-    """Score the baselines and Ridge models, log where the report is. Returns the exit code."""
+    """Score the baselines and the models, log where the report is. Returns the exit code."""
     try:
         with connect(settings) as conn:
             report = run_backtest(conn, start, end, settings.data_dir / "backtests", models)

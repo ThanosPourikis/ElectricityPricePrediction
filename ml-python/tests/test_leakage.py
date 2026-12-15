@@ -11,15 +11,19 @@ from typing import Any
 import pandas as pd
 import psycopg
 import pytest
-from history import INPUTS, Row, history, store, vintage
+from history import INPUTS, LEAR_INPUTS, Row, history, store, vintage
+from sklearn.linear_model import LassoLarsIC
 
+from epp.backtest import walk_forward
 from epp.backtest.bands import BAND_DAYS
 from epp.backtest.baselines import forecast_baselines
 from epp.backtest.run import compute_forecasts
 from epp.features import GROUPS, build_features
+from epp.features_lear import COLUMNS, build_lear_inputs
 from epp.ingest import admie, openmeteo
 from epp.ingest.availability import available_at
 from epp.ingest.henex import SERIES_ID as PRICE
+from epp.models import SPECS, lear
 from epp.store.observations import read_known_at_issue, write_issued
 from epp.timegrid import MARKET_TZ, Point, day_bounds, days_between, issue_time
 
@@ -188,3 +192,43 @@ def test_a_value_published_exactly_at_the_issue_time_is_a_feature(conn: Conn, da
     for column, value in expected.items():
         assert frame[column].to_numpy() == pytest.approx(value), column
     assert (frame["available_at"] == pd.Timestamp(at_issue)).all()
+
+
+# LEAR needs more complete training days than it has inputs, so the history is much longer. To
+# keep this test quick, only what does not matter for leakage is cut down: the minimum number of
+# training days (as small as the 247 inputs allow) and the window of the variant, the blocks (one
+# block holds the 57 days), and the path of the penalty search (10 steps). The inputs, the
+# transforms and the fits are real.
+LEAR_TEST_MIN_DAYS = 250
+LEAR_HISTORY_DAYS = BAND_DAYS + LEAR_TEST_MIN_DAYS + 12
+# Two of the days only, to keep the suite quick: the autumn clock change and a normal day.
+LEAR_DAYS = [date(2025, 10, 26), date(2025, 6, 11)]
+
+
+@pytest.mark.parametrize("day", LEAR_DAYS, ids=str)
+def test_later_vintages_change_no_lear_input_forecast_or_band(
+    conn: Conn, monkeypatch: pytest.MonkeyPatch, day: date
+) -> None:
+    monkeypatch.setattr(lear, "MIN_TRAIN_DAYS", LEAR_TEST_MIN_DAYS)
+    monkeypatch.setattr(walk_forward, "BLOCK_DAYS", BAND_DAYS + 14)
+    monkeypatch.setattr(lear, "LassoLarsIC", partial(LassoLarsIC, max_iter=10))
+    monkeypatch.setitem(SPECS, "lear_short", lear.LearSpec(LEAR_TEST_MIN_DAYS + 6))
+    first = day - timedelta(days=LEAR_HISTORY_DAYS)
+    store(conn, history(first, day + timedelta(days=3), 0, LEAR_INPUTS))
+    inputs_before = build_lear_inputs(conn, [day])
+    forecast_before = compute_forecasts(conn, day, day + timedelta(days=1), ["lear_short"]).table
+    assert not inputs_before[list(COLUMNS)].isna().any().any()
+    assert inputs_before["available_at"].notna().all()
+    assert (inputs_before["available_at"] <= issue_time(day)).all()
+    assert forecast_before[["lear_short", "lear_short_p10", "lear_short_p90"]].notna().all().all()
+    # One minute and three days after the issue time, for the last 70 days up to two days after
+    # the day: every version of the price, load and RES forecasts that came out too late, D-1 and
+    # D-7 included.
+    later = days_between(day - timedelta(days=70), day + timedelta(days=3))
+    after_a_minute = issue_time(day) + timedelta(minutes=1)
+    _store_known_at(conn, later, LEAR_INPUTS, after_a_minute, lambda _s, i: 987_654.0 + i)
+    after_days = issue_time(day) + timedelta(days=3)
+    _store_known_at(conn, later, LEAR_INPUTS, after_days, lambda _s, i: -987_654.0 - i)
+    pd.testing.assert_frame_equal(inputs_before, build_lear_inputs(conn, [day]))
+    forecast_after = compute_forecasts(conn, day, day + timedelta(days=1), ["lear_short"]).table
+    pd.testing.assert_frame_equal(forecast_before, forecast_after)

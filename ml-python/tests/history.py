@@ -4,7 +4,7 @@ Rows go in with ``COPY`` and the availability rules of ``epp.ingest.availability
 fill months of data in a second or two. The values are made up: only the timing is realistic.
 """
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
@@ -26,6 +26,8 @@ HENEX = GROUPS["henex"].series
 WEATHER = openmeteo.SERIES_IDS
 # Every series that a feature group reads.
 INPUTS = tuple(dict.fromkeys(s for group in GROUPS.values() for s in group.series))
+# The series LEAR reads: the price, and the load and RES forecasts with their ISP copies.
+LEAR_INPUTS = (PRICE, *FORECASTS, admie.LOAD_ISP_SERIES, admie.RES_ISP_SERIES)
 
 Row = tuple[Any, ...]
 _COPY = (
@@ -84,16 +86,22 @@ def _pick(values: npt.NDArray[np.float64]) -> Callable[[int], float]:
     return lambda i: float(values[i])
 
 
-def history(first: date, end: date, seed: int = 0) -> Iterator[Row]:
-    """Yield made-up values of every input series for the delivery days ``[first, end)``."""
+def history(first: date, end: date, seed: int = 0, only: Sequence[str] = INPUTS) -> Iterator[Row]:
+    """Yield made-up values of the series ``only`` for the delivery days ``[first, end)``.
+
+    The values of a series do not depend on which others are asked for.
+    """
     rng = np.random.default_rng(seed)
     for day in days_between(first, end):
         weekly = 10 * np.sin(2 * np.pi * day.toordinal() / 7)
         for j, series in enumerate(INPUTS):
             values = rng.normal(100.0 + 10 * j, 10.0, 100)
+            noise = rng.normal(0, 5, 100) if series == PRICE else 0.0
+            if series not in only:
+                continue
             if series == PRICE:
                 hours = np.arange(100) * resolution(series, day) / 60
-                values = 80 + 30 * np.sin(2 * np.pi * hours / 24) + weekly + rng.normal(0, 5, 100)
+                values = 80 + 30 * np.sin(2 * np.pi * hours / 24) + weekly + noise
             yield from vintage(series, day, issued(series, day), _pick(values))
 
 

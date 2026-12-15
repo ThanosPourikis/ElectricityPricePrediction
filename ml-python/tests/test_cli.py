@@ -219,8 +219,8 @@ def test_backtest_passes_the_models_and_refuses_an_unknown_one(
     monkeypatch.setattr(cli, "connect", lambda _settings: nullcontext())
     monkeypatch.setattr(cli, "run_backtest", fake_run)
     argv = ["backtest", "--start", "2025-10-25", "--end", "2025-10-27", "--models"]
-    assert main([*argv, "ridge", "ridge_full"]) == 0
-    assert calls == [["ridge", "ridge_full"]]
+    assert main([*argv, "ridge", "ridge_full", "lear", "lear_short"]) == 0
+    assert calls == [["ridge", "ridge_full", "lear", "lear_short"]]
     with pytest.raises(SystemExit) as excinfo:
         main([*argv, "ridge", "lasso"])
     assert excinfo.value.code == 2
