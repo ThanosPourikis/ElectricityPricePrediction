@@ -10,13 +10,8 @@ import pandas as pd
 import pytest
 
 from epp.backtest import baselines
-from epp.backtest.baselines import (
-    MissingPricesError,
-    day_slots,
-    expand_quarter_hours,
-    forecast_baselines,
-    to_intervals,
-)
+from epp.backtest.baselines import forecast_baselines
+from epp.slots import MissingPricesError, day_slots, expand_quarter_hours, to_intervals
 from epp.store.observations import Connection
 from epp.timegrid import MARKET_TZ, day_bounds
 

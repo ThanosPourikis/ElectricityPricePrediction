@@ -8,7 +8,14 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from epp.backtest.metrics import daily_abs_errors, diebold_mariano, hourly_mae, scores
+from epp.backtest.metrics import (
+    daily_abs_errors,
+    diebold_mariano,
+    hourly_mae,
+    interval_scores,
+    model_names,
+    scores,
+)
 
 DAYS = [date(2024, 12, 31), date(2025, 1, 1), date(2025, 1, 2)]
 STAMPS = pd.to_datetime(
@@ -124,3 +131,62 @@ def test_dm_sign_symmetry_and_identical_losses() -> None:
     assert swapped == pytest.approx(-statistic)
     assert swapped_p == pytest.approx(p_value)
     assert diebold_mariano(better, better) == (0.0, 1.0)
+
+
+BAND_DAYS = [date(2025, 9, 30), date(2025, 10, 1)]
+BAND_STAMPS = pd.to_datetime(
+    ["2025-09-30T10:00Z", "2025-09-30T11:00Z", "2025-10-01T10:00Z", "2025-10-01T11:00Z"]
+)
+BAND_ACTUAL = pd.Series([10.0, 20.0, 30.0, 40.0], index=BAND_STAMPS)
+BANDED = pd.DataFrame(
+    {
+        "day": [d for d in BAND_DAYS for _ in range(2)],
+        "ts_utc": BAND_STAMPS,
+        "epf_naive": [11.0, 19.0, 31.0, 39.0],
+        "epf_naive_p10": [9.0, 17.0, 29.0, 37.0],
+        "epf_naive_p90": [13.0, 21.0, 33.0, 41.0],
+        "ridge": [10.0, 21.0, 30.0, 36.0],
+        "ridge_p10": [8.0, 22.0, 29.0, 35.0],
+        "ridge_p90": [12.0, 26.0, 31.0, 38.0],
+    }
+)
+
+
+def test_the_models_are_the_columns_that_are_not_keys_or_bands() -> None:
+    assert model_names(BANDED) == ["epf_naive", "ridge"]
+    assert model_names(FORECASTS) == ["yesterday", "last_week", "epf_naive"]
+
+
+def test_scores_cover_every_model_in_the_frame() -> None:
+    table = scores(BANDED, BAND_ACTUAL)
+    assert set(table["model"]) == {"epf_naive", "ridge"}
+    assert _row(table, "all", "ridge")["mae"] == pytest.approx((0 + 1 + 0 + 4) / 4)
+    assert _row(table, "all", "epf_naive")["rmae"] == pytest.approx(1.0)
+    assert _row(table, "all", "ridge")["rmae"] == pytest.approx(1.25 / 1.0)
+
+
+def test_pinball_loss_and_coverage_by_hand() -> None:
+    # The ridge band [8, 12] holds 10, [22, 26] misses 20, [29, 31] holds 30, [35, 38] misses 40.
+    # Pinball of P10 and P90 per row: 0.2 and 0.2, 1.8 and 0.6, 0.1 and 0.1, 0.5 and 1.8, whose
+    # means are 0.2, 1.2, 0.1 and 1.15.
+    table = interval_scores(BANDED, BAND_ACTUAL)
+    ridge = table[table["model"] == "ridge"].set_index("scope")
+    assert ridge.loc["all", "pinball"] == pytest.approx((0.2 + 1.2 + 0.1 + 1.15) / 4)
+    assert ridge.loc["all", "coverage"] == pytest.approx(50.0)
+    assert ridge.loc["from 2025-10-01", "pinball"] == pytest.approx((0.1 + 1.15) / 2)
+    assert ridge.loc["from 2025-10-01", "coverage"] == pytest.approx(50.0)
+    naive = table[table["model"] == "epf_naive"].set_index("scope")
+    # [9, 13] holds 10, [17, 21] holds 20, [29, 33] holds 30, [37, 41] holds 40.
+    assert naive.loc["all", "coverage"] == pytest.approx(100.0)
+    # P10 loses 0.1, 0.3, 0.1 and 0.3 and P90 loses 0.3, 0.1, 0.3 and 0.1: 0.2 per row.
+    assert naive.loc["all", "pinball"] == pytest.approx(0.2)
+
+
+def test_a_day_with_a_nan_band_is_dropped_for_every_model() -> None:
+    banded = BANDED.copy()
+    banded.loc[2, "ridge_p10"] = float("nan")
+    table = interval_scores(banded, BAND_ACTUAL)
+    assert set(table["scope"]) == {"all"}
+    ridge = table[table["model"] == "ridge"].iloc[0]
+    assert ridge["pinball"] == pytest.approx((0.2 + 1.2) / 2)
+    assert scores(banded, BAND_ACTUAL).query("scope == 'all'")["days"].tolist() == [1, 1]

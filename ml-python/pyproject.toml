@@ -5,12 +5,14 @@ description = "Greek day-ahead electricity price forecasting"
 requires-python = ">=3.15"
 dependencies = [
     "beautifulsoup4>=4.15.0",
+    "holidays>=0.110",
     "openpyxl>=3.1.5",
     "pandas>=3.1.2",
     "psycopg[binary]>=3.3.10",
     "pydantic-settings>=2.16.4",
     "pyrate-limiter>=4.6.0",
     "requests>=2.34.2",
+    "scikit-learn>=1.10.0",
 ]
 
 [project.scripts]
@@ -51,6 +53,11 @@ strict = true
 python_version = "3.15"
 plugins = ["pydantic.mypy"]
 files = ["src", "tests", "scripts"]
+
+[[tool.mypy.overrides]]
+# scikit-learn ships neither type hints nor a stubs package.
+module = ["sklearn.*"]
+ignore_missing_imports = true
 
 [tool.pydantic-mypy]
 init_forbid_extra = true

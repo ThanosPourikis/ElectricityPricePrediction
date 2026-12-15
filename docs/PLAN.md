@@ -27,7 +27,7 @@ A best-practice review against the EPF (electricity price forecasting) literatur
 4. **Stronger benchmarks.** Add the standard EPF naive (same hour last week for Mon/Sat/Sun, yesterday otherwise) and LEAR (lasso autoregressive), the usual open benchmark. A model only "wins" if it beats LEAR.
 5. **Metrics fit for negative prices.** Drop sMAPE (Greek prices go to zero and below). Use MAE, RMSE, rMAE (relative to naive), pinball loss, interval coverage, and the Diebold-Mariano test for significance.
 6. **No tuning on the test window.** Hyperparameters are tuned only on a validation window before each test window. Promotion needs a significant DM result against the incumbent. Live daily scoring is the true holdout.
-7. **Foundation model chosen when Phase 4 starts**, with covariate support checked (Chronos-Bolt has none; Chronos-2 is believed to, to be confirmed). Test periods that fall inside its pretraining data are excluded from its comparison.
+7. **Two pretrained models, TabPFN-2 and Chronos-2 (DEC-025)**, with covariate support checked when they are added. Test periods that fall inside their pretraining data are excluded from their comparison.
 8. **Reproducible runs.** Every training and backtest run records git SHA, `uv.lock` hash, data window, dataset hash, config and seed.
 9. **Data quality and missing inputs.** Ingest checks (rows per day 92/96/100, duplicates, price bounds, gaps). If an input is missing at issue time, the job falls back to the naive forecast and flags it.
 10. **Daily live scoring** once day D prices are published, stored in a table and shown in the frontend. This is the cheap monitoring that replaces Evidently for now.
@@ -39,7 +39,7 @@ A best-practice review against the EPF (electricity price forecasting) literatur
 3. **One migration tool, plain SQL:** dbmate (DEC-010). Python never creates tables.
 4. **CI split:** unit tests plus integration tests on a disposable Postgres (Testcontainers) on every PR (fixtures only). Live tests against the real sources run locally with `make test-live` (DEC-020).
 5. **Property-based tests** (hypothesis) for the time grid and DST code, and a coverage report.
-6. **torch in its own dependency group** from the CPU wheel index, so core installs and CI stay light.
+6. **torch in its own dependency group**: the GPU build for local training and the CPU build in CI, so core installs and CI stay light.
 7. **Branch protection on `main`** once CI exists: PR required, CI green, linear history. The maintainer sets it in the GitHub UI.
 8. **Security for later phases:** non-root containers with digest-pinned base images and an image scan, no inbound ports for the jobs or the database, security headers on the static site, TypeScript strict plus lockfile audit for the frontend.
 9. **Robust ingestion:** timeouts, retries with backoff, and API rate limits respected.
@@ -137,7 +137,7 @@ Directories appear in the phase that first needs them, not earlier. The old code
   - Pin `requires-python`, add `.python-version`, use current releases of every library.
   - Check versions at the start of each phase. Do not copy version numbers from memory.
 - **uv only:**
-  - `pyproject.toml` with PEP 621 metadata, a committed `uv.lock`, and `[dependency-groups]` (`dev`, and from Phase 4 a `deep` group for torch from the CPU wheel index).
+  - `pyproject.toml` with PEP 621 metadata, a committed `uv.lock`, and `[dependency-groups]` (`dev`, and from Phase 4 a `deep` group for torch: the GPU build locally, the CPU build in CI).
   - No `requirements*.txt`, no Poetry, no pip-tools. CI and images use `uv sync --locked`.
 - **Modern Python:**
   - `src/` layout, full type hints, mypy strict, ruff (lint and format).
@@ -207,12 +207,17 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 ### Phase 3: Features, baselines and walk-forward backtesting (in progress)
 - **Two PRs.** First the baselines and the backtest scores (the three baselines, MAE, RMSE and rMAE, Diebold-Mariano, `make backtest`). Then the features, Ridge and the P10-P90 bands. Ridge moved here from Phase 4: only a model that learns can test retraining, tuning and scaling inside the fold.
 - **Windows (DEC-021).** Development window 2024-01-01 to 2026-06-30, where models are built and compared. Holdout from 2026-07-01, which stays unseen until Phase 4 picks a model; `epp backtest` refuses a window that ends after 2026-07-01.
-- `epp/features/`: price lags (D-1 and D-7 same quarter-hour), rolling stats over windows ending at issue time, calendar and Greek holidays, the exogenous forecasts, the ADMIE requirements and availability of day D (mandatory hydro, commissioning, reserves, available lignite, gas and hydro) and the HEnEx volumes and net imports of D-1 (DEC-022), weather (per city and aggregated variants, available only from 2024-03-14, so weather models train on that window or treat earlier weather as missing). All built through the "as of" query.
+- **Built in the second PR.** `epp/features.py` (groups `base`, `weather`, `henex`, `requirements`, `availability`, all read through `read_known_at_issue`; a missing input is NaN), `epp/models/ridge.py` (seven Ridge variants, one pipeline per Brussels hour), `epp/backtest/walk_forward.py` (weekly retraining, penalty chosen on the 28 days before each block), `epp/backtest/bands.py` (P10 and P90 from the model's own errors of the previous 56 days). `epp backtest --models NAME ...` runs Ridge variants besides the baselines (DEC-024).
+- `epp/features.py` (with the 96 wall-clock slots of `epp/slots.py`), all built through the "as of" query:
+  - Group `base`: the price of the same slot 1, 2 and 7 days before, the mean, minimum and maximum of D-1 and the mean of the last 7 days, the load and RES forecasts of the day (the ISP copy where the forecast file is missing, never a mix within a day), their difference, the weekday, the Greek public holiday flag and the day of the year as a sine and a cosine.
+  - Group `weather`: the mean over the six cities of each weather variable, for the hour of the quarter-hour. City means only, no per-city columns. Weather is available only from 2024-03-14, and a day without it is dropped from the training of a weather variant (and takes the EPF naive forecast if it is a forecast day).
+  - Group `henex`: the volumes and net imports of D-1 (DEC-022), without `henex.volume.other` and `henex.volume.storage`. Storage is 0 for every day until 2026-04-01, so its scale is meaningless when it starts. It is still ingested.
+  - Groups `requirements` and `availability`: the ADMIE requirements (mandatory hydro, commissioning, reserves) and availability (lignite, gas, hydro) of day D.
 - `epp/backtest/`:
   - Rolling-origin backtest: retrain weekly, forecast each day D using only data available at the issue time. Calibration window length is a parameter (expanding or rolling).
   - **Nested evaluation:** hyperparameters are tuned only on a validation window before each test window. The test window is never used for tuning.
   - Metrics per horizon step and overall: MAE, RMSE, rMAE vs the EPF naive, pinball loss and P10-P90 coverage for quantiles. Split before/after the MTU change and per year.
-  - Diebold-Mariano test for every model pair on the same test window.
+  - Diebold-Mariano test of every model against the EPF naive, and of every other Ridge variant against `ridge`, on the same test window (not every pair).
 - Baselines: same quarter-hour yesterday, same quarter-hour last week, and the EPF naive (last week for Mon/Sat/Sun, yesterday otherwise).
 - **Leakage tests (required):**
   - Perturbing all data after the issue time must not change any feature or prediction for that origin.
@@ -221,15 +226,18 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 - `make backtest` target. The report of each PR is committed under `docs/backtests/`.
 - **Done when:** the backtest on fixture data runs in under 60 s in CI, and a real backtest over the development window (2024-01-01 to 2026-06-30) produces a results table for the baselines with DM tests.
 
-### Phase 4: Models, run tracking and the model registry
+### Phase 4: Run tracking, the model registry and the models
+- **Run tracking and the model registry come first**, before the model comparison. A recipe (for example `lear`) is a model type with its inputs and settings. A version is one trained copy of a recipe: a new one at every retrain, never overwritten.
+  - Run tracking in Postgres (DEC-015): each backtest and training run is a row with git SHA, `uv.lock` hash, data window, dataset hash, config, seed and metrics, training time and peak memory. Model artifacts are files on a volume, referenced by checksum.
+  - Besides what DEC-015 lists, a run records a data cut-off (`retrieved_at` no later than T), so it can be rerun on the same data. Every daily forecast records its model version.
 - A common interface `Model.fit(X, y)` / `predict_quantiles(X, qs)`. Quantiles are sorted after prediction, so they never cross.
-- Models:
+- Models (DEC-025):
   - **LEAR** (lasso autoregressive, with the asinh price transform it normally uses) as the benchmark to beat.
-  - KNN, recreating the thesis model.
   - XGBoost and LightGBM with quantile objectives.
-  - LSTM in PyTorch (`deep` dependency group), trained on windows that match inference, scalers fitted on training data only.
-  - One time-series foundation model, chosen at phase start for covariate support (Chronos-2 is the first candidate). Test windows inside its pretraining period are excluded from its scores.
-- Run tracking in Postgres (DEC-015): each backtest and training run is a row with git SHA, `uv.lock` hash, data window, dataset hash, config, seed and metrics, training time and peak memory. Model artifacts are files on a volume, referenced by checksum.
+  - A DDNN (a feed-forward network that outputs a full price distribution) in PyTorch (`deep` dependency group), scalers fitted on training data only. It replaces the LSTM.
+  - Two pretrained models: TabPFN-2 and Chronos-2. Test windows inside their pretraining period are excluded from their scores, and their licences are checked again when they are added.
+  - An average of the best models.
+- torch: the GPU build for local training, the CPU build in CI.
 - `epp report` writes the leaderboard (post-MTU MAE, rMAE, pinball loss, coverage) with Diebold-Mariano tests as Markdown.
 - `epp promote` sets the `production` alias on a model version only if it beats the incumbent with a significant DM test. The alias is a row guarded by a unique index.
 - `make backtest-all` target.
@@ -246,6 +254,7 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 
 ### Phase 6: Export and static site
 - `epp export`: versioned JSON (a schema version in every file) for recent prices with forecasts and the P10-P90 band, daily scores, the leaderboard, and data status (last ingest, fallback days). Written atomically to an output directory, and validated against the JSON Schemas in `schemas/`.
+- **One web app, no separate admin dashboard.** The actual-price line is a switch in `epp export`. Whether the public site shows it is decided at the start of this phase.
 - `frontend/` (Vite, TypeScript strict, eslint, committed lockfile, audit in CI): actual vs forecast with the band, the leaderboard, recent live scores, the feature/driver view, and attribution for HEnEx, ADMIE and Open-Meteo. It reads only the exported JSON.
 - **Done when:** the export test validates against the schemas; the frontend builds and its tests pass against fixture JSON validated by the same schemas; a Playwright smoke test loads the built site.
 
@@ -275,13 +284,13 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 
 ## Decisions
 
-Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML) to DEC-021 (development window and holdout). DEC-001, DEC-006 and DEC-011 are superseded by DEC-013, DEC-014 and DEC-016. New decisions are added there, not here.
+Recorded with their reasons in [decisions.md](decisions.md): DEC-001 (Python owns ML) to DEC-025 (Phase 4 models). DEC-001, DEC-006 and DEC-011 are superseded by DEC-013, DEC-014 and DEC-016. New decisions are added there, not here.
 
 ## Open questions
 
 - Gas (TTF) and carbon (EUA) prices drive Greek prices, but no free, clean source is known. Worth looking for one in Phase 3, or skip?
 - A LICENSE for the public repo (MIT, or none)?
-- Which data the public site may show (the HEnEx terms prohibit republishing their prices), and whether to retire the old pythonanywhere demo.
+- Whether the public site shows the actual-price line (the HEnEx terms prohibit republishing their prices): decided at the start of Phase 6. The line itself is a switch in `epp export`. Also whether to retire the old pythonanywhere demo.
 
 ## Verification (end to end)
 

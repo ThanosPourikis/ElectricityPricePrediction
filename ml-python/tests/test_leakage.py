@@ -3,14 +3,22 @@
 Each test stores a history, reads it, then rewrites the future and reads again.
 """
 
+from collections.abc import Callable, Iterable
 from datetime import date, datetime, timedelta
+from functools import partial
 from typing import Any
 
 import pandas as pd
 import psycopg
 import pytest
+from history import INPUTS, Row, history, store, vintage
 
+from epp.backtest.bands import BAND_DAYS
 from epp.backtest.baselines import forecast_baselines
+from epp.backtest.run import compute_forecasts
+from epp.features import GROUPS, build_features
+from epp.ingest import admie, openmeteo
+from epp.ingest.availability import available_at
 from epp.ingest.henex import SERIES_ID as PRICE
 from epp.store.observations import read_known_at_issue, write_issued
 from epp.timegrid import MARKET_TZ, Point, day_bounds, days_between, issue_time
@@ -100,3 +108,83 @@ def test_baselines_ignore_values_published_after_the_issue_time(conn: Conn, day:
     ).rowcount
     assert changed > 0
     pd.testing.assert_frame_equal(before, forecast_baselines(conn, [day]))
+
+
+# The features and the Ridge forecast. A day needs 90 complete training days before the first
+# block, which starts 56 days before it, so the history starts 160 days before the day.
+HISTORY_DAYS = BAND_DAYS + 104
+ALL_GROUPS = list(GROUPS)
+
+
+def _store_known_at(
+    conn: Conn,
+    days: Iterable[date],
+    series: Iterable[str],
+    known: datetime,
+    value: Callable[[str, int], float],
+) -> None:
+    """Store a vintage of ``series`` for ``days`` that is known from ``known``.
+
+    ``value`` gets the series and the point number.
+    """
+    rows: list[Row] = []
+    for target in days:
+        for name in series:
+            # Weather is known 7 hours after its run, so the run is 7 hours earlier.
+            issued = known - (available_at(name, known) - known)
+            rows.extend(vintage(name, target, issued, partial(value, name)))
+    store(conn, iter(rows))
+
+
+@pytest.mark.parametrize("day", DAYS, ids=str)
+def test_later_vintages_change_no_feature_forecast_or_band(conn: Conn, day: date) -> None:
+    store(conn, history(day - timedelta(days=HISTORY_DAYS), day + timedelta(days=3)))
+    features_before = build_features(conn, [day], ALL_GROUPS)
+    forecast_before = compute_forecasts(conn, day, day + timedelta(days=1), ["ridge"]).table
+    assert features_before["available_at"].notna().all()
+    assert (features_before["available_at"] <= issue_time(day)).all()
+    assert forecast_before[["ridge", "ridge_p10", "ridge_p90"]].notna().all().all()
+    # One minute and three days after the issue time, for the last 70 days up to two days after
+    # the day: the prices of the day and later, and every other input.
+    later = days_between(day - timedelta(days=70), day + timedelta(days=3))
+    after_a_minute = issue_time(day) + timedelta(minutes=1)
+    _store_known_at(conn, later, INPUTS, after_a_minute, lambda _s, i: 987_654.0 + i)
+    after_days = issue_time(day) + timedelta(days=3)
+    _store_known_at(conn, later, INPUTS, after_days, lambda _s, i: -987_654.0 - i)
+    pd.testing.assert_frame_equal(features_before, build_features(conn, [day], ALL_GROUPS))
+    forecast_after = compute_forecasts(conn, day, day + timedelta(days=1), ["ridge"]).table
+    pd.testing.assert_frame_equal(forecast_before, forecast_after)
+
+
+@pytest.mark.parametrize("day", DAYS, ids=str)
+def test_a_value_published_exactly_at_the_issue_time_is_a_feature(conn: Conn, day: date) -> None:
+    store(conn, history(day - timedelta(days=9), day + timedelta(days=2)))
+    index = {series: 1000.0 + j for j, series in enumerate(INPUTS)}
+    at_issue = issue_time(day)
+    for series in INPUTS:
+        refs = [day - timedelta(days=d) for d in range(1, 8)] if series == PRICE else [day]
+        if series in GROUPS["henex"].series:
+            refs = [day - timedelta(days=1)]
+        # Series j is 1000 + j at exactly the issue time, and 5000 + j one second later.
+        _store_known_at(conn, refs, [series], at_issue, lambda s, _i: index[s])
+        later = at_issue + timedelta(seconds=1)
+        _store_known_at(conn, refs, [series], later, lambda s, _i: index[s] + 4000.0)
+    frame = build_features(conn, [day], ALL_GROUPS)
+    load, res = index[admie.LOAD_FORECAST_SERIES], index[admie.RES_FORECAST_SERIES]
+    expected = {
+        "price_d1": index[PRICE],
+        "price_d7": index[PRICE],
+        "price_mean_7d": index[PRICE],
+        "load_forecast": load,
+        "res_forecast": res,
+        "net_load": load - res,
+        **{
+            s: index[s] for g in ("henex", "requirements", "availability") for s in GROUPS[g].series
+        },
+    }
+    for variable in openmeteo.VARIABLES:
+        cities = [index[openmeteo.series_id(c.name, variable)] for c in openmeteo.CITIES]
+        expected[variable] = sum(cities) / len(cities)
+    for column, value in expected.items():
+        assert frame[column].to_numpy() == pytest.approx(value), column
+    assert (frame["available_at"] == pd.Timestamp(at_issue)).all()

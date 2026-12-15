@@ -6,9 +6,9 @@ Electricity Price Prediction: forecasting the Greek day-ahead electricity price.
 
 ```
 ml-python/   uv project, package epp in src/epp/, tests in tests/, scripts/record_fixtures.py
-  src/epp/   config, logging, cli, timegrid, errors; ingest/ (henex, admie, openmeteo, web,
-             ratelimit, availability, checks, pipeline); store/ (db, observations);
-             backtest/ (baselines, metrics, run)
+  src/epp/   config, logging, cli, timegrid, slots, features, errors; ingest/ (henex, admie,
+             openmeteo, web, ratelimit, availability, checks, pipeline); store/ (db, observations);
+             models/ (ridge); backtest/ (baselines, metrics, bands, walk_forward, run)
 db/          migrations/ (dbmate, plain SQL; the only place tables are created)
 deploy/      docker-compose.yml (dev Postgres and the migrate job), .env.example
 docs/        PLAN.md (plan), decisions.md (decision log), archive/ (notes from the thesis)
@@ -32,7 +32,7 @@ Develop inside WSL (Ubuntu) with the checkout on the Linux filesystem, not under
 - `make verify`: everything CI runs (lint, test, test-integration, audit, lint-workflows). Run it before every push.
 - `make migrate`: start the dev database (`deploy/docker-compose.yml`) and apply `db/migrations`. Needs `deploy/.env` (copy `deploy/.env.example`).
 - `make ingest SOURCE=all|henex|admie|openmeteo START=YYYY-MM-DD END=YYYY-MM-DD`: migrate, then ingest the delivery days `[START, END)`
-- `make backtest START=YYYY-MM-DD END=YYYY-MM-DD`: score the baseline forecasts on the delivery days `[START, END)` (defaults 2024-01-01 and 2026-07-01, no `migrate`); writes `report.md` and `forecasts.csv` under `EPP_DATA_DIR/backtests/`. `END` after 2026-07-01 is refused (DEC-021).
+- `make backtest START=YYYY-MM-DD END=YYYY-MM-DD MODELS="ridge ridge_full"`: score the baseline forecasts and the Ridge variants named in `MODELS` (default none, see `SPECS` in `models/ridge.py`) on the delivery days `[START, END)` (defaults 2024-01-01 and 2026-07-01, no `migrate`); writes `report.md` and `forecasts.csv` to a new folder `EPP_DATA_DIR/backtests/<START>_<END>_<UTC time>/`, so a rerun never replaces a result. `END` after 2026-07-01 is refused (DEC-021).
 - `uv --directory ml-python run epp info`: run the CLI
 
 Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-python/.env.example`). The `.env` file is read from the working directory, and the commands above run in `ml-python/`.
@@ -44,6 +44,7 @@ Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-p
 - **Change an availability rule:** only `ingest/availability.py`. Rows already stored keep their old `available_at`, and re-ingesting identical data inserts nothing, so record in `docs/decisions.md` how stored rows are handled.
 - **Add a migration:** a new file in `db/migrations/` with `-- migrate:up` and `-- migrate:down` (dbmate), named `YYYYMMDDHHMMSS_name.sql`. Python never creates or alters tables. Test it with `make test-integration` (it runs the real migrations, and down then up).
 - **Bump the Postgres or dbmate image:** only `deploy/docker-compose.yml`; the integration tests read the image references from it.
+- **Add a feature:** a column in the `Group` of `GROUPS` in `features.py` and its computation in that group's builder. Read inputs only through `read_known_at_issue`; a missing input is NaN. **Add a feature group:** a `Group`, a builder in `_BUILDERS`, and the group in the `SPECS` that use it. **Add a Ridge variant:** one line in `SPECS` in `models/ridge.py`. Extend the leakage tests (`tests/test_leakage.py`, `tests/history.py`) for each new input series.
 
 ## Common pitfalls
 
@@ -70,6 +71,9 @@ Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-p
 - Weather must be as issued. Never use the Historical Forecast or Previous Runs API, or observed or reanalysis data, as forecast inputs.
 - Open-Meteo runs not yet published (or older than 2024-03-14) answer HTTP 400. Recent ones are skipped with a warning; older ones are an error.
 - Model inputs are read only through `store.observations.read_known_at_issue`, which applies each day's issue time. A feature or baseline that reads `observation` any other way can see data published after the issue time.
+- A feature that needs a series that is missing gives NaN for the day, and a Ridge forecast of that day is the EPF naive (counted as a fallback day). Never fill it. The first block of a variant needs 90 complete training days (`TooFewTrainingDaysError`): weather exists only from 2024-03-14, so a weather variant needs a window that starts about 5 months after that (forecasts start 56 days before the window, for the bands).
+- The bands need the model's forecasts of the 56 days before the window, so `compute_forecasts` forecasts from 56 days before `START`. Those days are not scored or written.
+- The target of day T is read at the issue time of T+1 (`training_targets`), never as the latest vintage.
 - Secrets never reach logs or exceptions: only `SecretStr` settings are masked, so never put a credential in a URL that is logged.
 
 ## Rules

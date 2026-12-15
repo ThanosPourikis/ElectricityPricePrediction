@@ -182,19 +182,49 @@ def test_backtest_writes_under_the_data_dir_and_logs_the_report(
 
     from epp import cli  # noqa: PLC0415
 
-    calls: list[tuple[object, object, Path]] = []
+    calls: list[tuple[object, object, Path, list[str]]] = []
 
-    def fake_run(_conn: object, start: object, end: object, out_dir: Path) -> Path:
-        calls.append((start, end, out_dir))
+    def fake_run(
+        _conn: object, start: object, end: object, out_dir: Path, models: list[str]
+    ) -> Path:
+        calls.append((start, end, out_dir, models))
         return out_dir / "report.md"
 
     monkeypatch.setattr(cli, "connect", lambda _settings: nullcontext())
     monkeypatch.setattr(cli, "run_backtest", fake_run)
     assert main(["backtest", "--start", "2025-10-25", "--end", "2025-10-27"]) == 0
-    assert [(str(s), str(e)) for s, e, _ in calls] == [("2025-10-25", "2025-10-27")]
+    assert [(str(s), str(e)) for s, e, _, _ in calls] == [("2025-10-25", "2025-10-27")]
+    assert calls[0][3] == []
     assert calls[0][2] == Path("data") / "backtests"
     text = (isolated_env / "logs" / "epp.log").read_text(encoding="utf-8")
     assert "backtest report written to" in text
+
+
+def test_backtest_passes_the_models_and_refuses_an_unknown_one(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from contextlib import nullcontext  # noqa: PLC0415
+
+    from epp import cli  # noqa: PLC0415
+
+    calls: list[list[str]] = []
+
+    def fake_run(
+        _conn: object, _start: object, _end: object, out_dir: Path, models: list[str]
+    ) -> Path:
+        calls.append(models)
+        return out_dir / "report.md"
+
+    monkeypatch.setattr(cli, "connect", lambda _settings: nullcontext())
+    monkeypatch.setattr(cli, "run_backtest", fake_run)
+    argv = ["backtest", "--start", "2025-10-25", "--end", "2025-10-27", "--models"]
+    assert main([*argv, "ridge", "ridge_full"]) == 0
+    assert calls == [["ridge", "ridge_full"]]
+    with pytest.raises(SystemExit) as excinfo:
+        main([*argv, "ridge", "lasso"])
+    assert excinfo.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
 
 
 def test_backtest_into_the_holdout_fails(

@@ -1,4 +1,4 @@
-"""Scores of the forecasts: MAE, RMSE and rMAE per scope, and the Diebold-Mariano test."""
+"""Scores of the forecasts: errors per scope, the bands, and the Diebold-Mariano test."""
 
 from math import copysign, inf, sqrt
 from statistics import NormalDist
@@ -7,12 +7,29 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
-from epp.backtest.baselines import MODELS
+from epp.backtest.bands import HIGH, LOW
 from epp.timegrid import MARKET_TZ
 
 MTU_START = pd.Timestamp("2025-10-01")
 DM_LAGS = 7
 REFERENCE = "epf_naive"
+_BAND_SUFFIXES = ("_p10", "_p90")
+
+
+def model_names(forecasts: pd.DataFrame) -> list[str]:
+    """Return the models of a forecasts frame: every column but the keys and the bands."""
+    return [
+        column
+        for column in forecasts.columns
+        if column not in ("day", "ts_utc") and not column.endswith(_BAND_SUFFIXES)
+    ]
+
+
+def _scored_frame(forecasts: pd.DataFrame, actual: pd.Series) -> pd.DataFrame:
+    """Return the forecasts with ``actual`` for the days that have every value, bands included."""
+    frame = forecasts.join(actual.rename("actual"), on="ts_utc")
+    incomplete = frame.loc[frame.drop(columns=["day", "ts_utc"]).isna().any(axis=1), "day"].unique()
+    return frame[~frame["day"].isin(incomplete)]
 
 
 def scored_errors(forecasts: pd.DataFrame, actual: pd.Series) -> pd.DataFrame:
@@ -21,11 +38,9 @@ def scored_errors(forecasts: pd.DataFrame, actual: pd.Series) -> pd.DataFrame:
     ``actual`` is indexed by ``ts_utc``. A day with a NaN forecast or a missing actual price is
     dropped for every model, so all models are scored on the same days.
     """
-    frame = forecasts.join(actual.rename("actual"), on="ts_utc")
-    incomplete = frame.loc[frame[[*MODELS, "actual"]].isna().any(axis=1), "day"].unique()
-    frame = frame[~frame["day"].isin(incomplete)]
+    frame = _scored_frame(forecasts, actual)
     errors = frame[["day", "ts_utc"]].copy()
-    for model in MODELS:
+    for model in model_names(forecasts):
         errors[model] = frame[model] - frame["actual"]
     return errors.reset_index(drop=True)
 
@@ -33,7 +48,7 @@ def scored_errors(forecasts: pd.DataFrame, actual: pd.Series) -> pd.DataFrame:
 def daily_abs_errors(forecasts: pd.DataFrame, actual: pd.Series) -> pd.DataFrame:
     """Return the mean absolute error of each model per scored day (rows are days)."""
     errors = scored_errors(forecasts, actual)
-    return errors[list(MODELS)].abs().groupby(errors["day"]).mean()
+    return errors[model_names(forecasts)].abs().groupby(errors["day"]).mean()
 
 
 def scores(forecasts: pd.DataFrame, actual: pd.Series) -> pd.DataFrame:
@@ -43,6 +58,7 @@ def scores(forecasts: pd.DataFrame, actual: pd.Series) -> pd.DataFrame:
     by the MAE of the EPF naive forecast on the same intervals.
     """
     errors = scored_errors(forecasts, actual)
+    models = model_names(forecasts)
     days = pd.to_datetime(errors["day"])
     masks = {"all": days.notna()}
     masks.update({str(year): days.dt.year == year for year in sorted(set(days.dt.year))})
@@ -50,7 +66,7 @@ def scores(forecasts: pd.DataFrame, actual: pd.Series) -> pd.DataFrame:
     masks["from 2025-10-01"] = days >= MTU_START
     rows: list[dict[str, object]] = []
     for scope, mask in masks.items():
-        part = errors[mask][list(MODELS)]
+        part = errors[mask][models]
         if part.empty:
             continue
         mae = part.abs().mean()
@@ -64,7 +80,7 @@ def scores(forecasts: pd.DataFrame, actual: pd.Series) -> pd.DataFrame:
                 "rmae": mae[model] / mae[REFERENCE],
                 "days": errors.loc[mask, "day"].nunique(),
             }
-            for model in MODELS
+            for model in models
         )
     return pd.DataFrame(rows)
 
@@ -73,7 +89,39 @@ def hourly_mae(forecasts: pd.DataFrame, actual: pd.Series) -> pd.DataFrame:
     """Return the MAE of each model (columns) per Brussels hour of the day (rows)."""
     errors = scored_errors(forecasts, actual)
     hour = errors["ts_utc"].dt.tz_convert(MARKET_TZ).dt.hour.rename("hour")
-    return errors[list(MODELS)].abs().groupby(hour).mean()
+    return errors[model_names(forecasts)].abs().groupby(hour).mean()
+
+
+def interval_scores(forecasts: pd.DataFrame, actual: pd.Series) -> pd.DataFrame:
+    """Return the pinball loss and the P10-P90 coverage (percent) per scope and model.
+
+    The pinball loss is the mean of the losses of P10 (quantile 0.1) and P90 (quantile 0.9). The
+    scopes are all days and the days from 2025-10-01, on the days every model is scored on.
+    """
+    frame = _scored_frame(forecasts, actual)
+    days = pd.to_datetime(frame["day"])
+    masks = {"all": days.notna(), "from 2025-10-01": days >= MTU_START}
+    rows: list[dict[str, object]] = []
+    for scope, mask in masks.items():
+        part = frame[mask]
+        if part.empty:
+            continue
+        for model in model_names(forecasts):
+            low, high = part[f"{model}_p10"], part[f"{model}_p90"]
+            loss_low = np.maximum(LOW * (part["actual"] - low), (LOW - 1) * (part["actual"] - low))
+            loss_high = np.maximum(
+                HIGH * (part["actual"] - high), (HIGH - 1) * (part["actual"] - high)
+            )
+            rows.append(
+                {
+                    "scope": scope,
+                    "model": model,
+                    "pinball": float(((loss_low + loss_high) / 2).mean()),
+                    "coverage": float(((part["actual"] >= low) & (part["actual"] <= high)).mean())
+                    * 100,
+                }
+            )
+    return pd.DataFrame(rows)
 
 
 def diebold_mariano(loss_a: npt.ArrayLike, loss_b: npt.ArrayLike) -> tuple[float, float]:
