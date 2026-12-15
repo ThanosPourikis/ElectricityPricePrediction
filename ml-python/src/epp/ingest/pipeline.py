@@ -11,9 +11,15 @@ from epp.errors import EppError
 from epp.ingest import admie, henex
 from epp.ingest.availability import WEATHER_PUBLICATION_DELAY
 from epp.ingest.checks import DataCheckError, run_checks
-from epp.ingest.openmeteo import OpenMeteoClient, RunNotAvailableError, parse_run, run_times
+from epp.ingest.openmeteo import (
+    SERIES_IDS,
+    OpenMeteoClient,
+    RunNotAvailableError,
+    parse_run,
+    run_times,
+)
 from epp.ingest.web import LimitedSession
-from epp.store.observations import Connection, stored_issues, write_issued
+from epp.store.observations import Connection, stored_runs, stored_versions, write_issued
 from epp.timegrid import MARKET_TZ, Point, Vintage, day_bounds, days_between
 
 logger = logging.getLogger(__name__)
@@ -168,9 +174,9 @@ def ingest_admie(
         listed = admie.list_files(session, category, start, end)
         # Versions already stored are not downloaded again, so a rerun after a stop only
         # fetches what is new.
-        stored = stored_issues(conn, series_id)
-        got.update(item.day for item in listed if item.published in stored)
-        new = [item for item in listed if item.published not in stored]
+        stored = stored_versions(conn, series_id)
+        got.update(item.day for item in listed if (item.day, item.published) in stored)
+        new = [item for item in listed if (item.day, item.published) not in stored]
         for item, raw in admie.fetch_files(session, new):
             retrieved_at = now()
             got.add(item.day)
@@ -205,11 +211,16 @@ def ingest_openmeteo(
 ) -> dict[str, int]:
     """Ingest the 00 and 12 UTC runs for the delivery days ``[start, end)``.
 
-    ``retrieved_at`` is ``now()`` taken right after each successful fetch. Returns the rows
-    inserted per series.
+    Runs already stored are not downloaded again, so a rerun after a stop only fetches what is
+    missing. ``retrieved_at`` is ``now()`` taken right after each successful fetch. Returns the
+    rows inserted per series.
     """
     inserted: dict[str, int] = {}
-    for run in run_times(start, end):
+    runs = run_times(start, end)
+    stored = stored_runs(conn, SERIES_IDS)
+    new = [run for run in runs if run not in stored]
+    logger.info("openmeteo: %d of %d runs already stored", len(runs) - len(new), len(runs))
+    for run in new:
         try:
             raw = client.fetch_raw(run)
         except RunNotAvailableError:
