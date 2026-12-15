@@ -9,14 +9,14 @@ import logging
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 import psycopg
 
 from epp.errors import StoreError
 from epp.ingest.availability import available_at
-from epp.timegrid import Point, require_aware
+from epp.timegrid import MARKET_TZ, Point, require_aware
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +39,19 @@ WHERE series_id = ANY(%(series_ids)s)
 ORDER BY series_id, ts_utc, available_at DESC
 """
 
-_SELECT_ISSUED = "SELECT DISTINCT issued_at FROM observation WHERE series_id = %s"
+_SELECT_VERSIONS = """
+SELECT DISTINCT (ts_utc AT TIME ZONE %s)::date, issued_at
+FROM observation
+WHERE series_id = %s
+"""
+
+_SELECT_RUNS = """
+SELECT issued_at
+FROM observation
+WHERE series_id = ANY(%s)
+GROUP BY issued_at
+HAVING count(DISTINCT series_id) = %s
+"""
 
 
 @dataclass(frozen=True)
@@ -112,8 +124,18 @@ def read_as_of(
         return [Observation(*row) for row in cursor.fetchall()]
 
 
-def stored_issues(conn: Connection, series_id: str) -> set[datetime]:
-    """Return the ``issued_at`` of every vintage of ``series_id`` already stored."""
-    with _store_errors("stored_issues", series_id), conn.cursor() as cursor:
-        cursor.execute(_SELECT_ISSUED, (series_id,))
+def stored_versions(conn: Connection, series_id: str) -> set[tuple[date, datetime]]:
+    """Return the delivery day and ``issued_at`` of every stored file of ``series_id``.
+
+    Both are needed: a source can publish the files of several days in the same minute.
+    """
+    with _store_errors("stored_versions", series_id), conn.cursor() as cursor:
+        cursor.execute(_SELECT_VERSIONS, (MARKET_TZ.key, series_id))
+        return {(row[0], row[1]) for row in cursor.fetchall()}
+
+
+def stored_runs(conn: Connection, series_ids: Sequence[str]) -> set[datetime]:
+    """Return the ``issued_at`` of the model runs stored for every one of ``series_ids``."""
+    with _store_errors("stored_runs", ", ".join(series_ids)), conn.cursor() as cursor:
+        cursor.execute(_SELECT_RUNS, (list(series_ids), len(series_ids)))
         return {row[0] for row in cursor.fetchall()}

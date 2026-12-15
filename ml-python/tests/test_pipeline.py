@@ -50,7 +50,8 @@ class FakeConn:
 
 @pytest.fixture(autouse=True)
 def _nothing_stored(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(pipeline, "stored_issues", lambda _conn, _series: set())
+    monkeypatch.setattr(pipeline, "stored_versions", lambda _conn, _series: set())
+    monkeypatch.setattr(pipeline, "stored_runs", lambda _conn, _series: set())
 
 
 def _conn() -> Connection:
@@ -428,9 +429,9 @@ def test_ingest_admie_skips_versions_already_stored(monkeypatch: pytest.MonkeyPa
     first = pipeline.ingest_admie(
         _conn(), make_session(), date(2026, 3, 29), date(2026, 3, 30), _fixed_clock()
     )
-    stored = {call[2] for call in writes.calls}
+    stored = {(date(2026, 3, 29), call[2]) for call in writes.calls}
     downloads = len(responses.calls)
-    monkeypatch.setattr(pipeline, "stored_issues", lambda _conn, _series: stored)
+    monkeypatch.setattr(pipeline, "stored_versions", lambda _conn, _series: stored)
     again = pipeline.ingest_admie(
         _conn(), make_session(), date(2026, 3, 29), date(2026, 3, 30), _fixed_clock()
     )

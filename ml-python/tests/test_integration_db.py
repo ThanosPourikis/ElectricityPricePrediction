@@ -95,6 +95,16 @@ def test_admie_flow_counts_and_rerun_is_a_noop(conn: Conn) -> None:
 
 
 @responses.activate
+def test_admie_file_published_in_the_same_minute_as_a_stored_one_is_fetched(conn: Conn) -> None:
+    mock_admie_day(responses.mock, "20260329")
+    # Another delivery day, published in the same minute as version 1 of DAY.
+    other_day = [Point(datetime(2026, 3, 28, 11, tzinfo=UTC), 1.0, 15)]
+    write_issued(conn, LOAD, other_day, V1, RETRIEVED)
+    inserted = pipeline.ingest_admie(conn, make_session(), DAY, NEXT_DAY, now=_at(RETRIEVED))
+    assert inserted == {LOAD: 2 * 92, RES: 2 * 92}
+
+
+@responses.activate
 def test_admie_as_of_returns_the_version_known_at_the_time(conn: Conn) -> None:
     mock_admie_day(responses.mock, "20260329")
     pipeline.ingest_admie(conn, make_session(), DAY, NEXT_DAY, now=_at(RETRIEVED))
@@ -153,9 +163,29 @@ def test_weather_flow_counts_and_rerun_is_a_noop(
     assert first[TEMPERATURE] == 3 * 72
     assert first[SHORTWAVE] == 3 * 71
     assert _count(conn) == sum(first.values())
-    second = pipeline.ingest_openmeteo(conn, client, *args)
-    assert set(second.values()) == {0}
+    downloads = len(responses.calls)
+    assert pipeline.ingest_openmeteo(conn, client, *args) == {}
+    assert len(responses.calls) == downloads
     assert _count(conn) == sum(first.values())
+
+
+@responses.activate
+def test_weather_run_missing_a_series_is_fetched_again(
+    conn: Conn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pipeline, "run_times", lambda _s, _e: RUNS)
+    _mock_weather()
+    client = OpenMeteoClient(make_session())
+    args = (date(2025, 10, 25), date(2025, 10, 27), _at(datetime(2026, 12, 14, tzinfo=UTC)))
+    pipeline.ingest_openmeteo(conn, client, *args)
+    conn.execute(
+        "DELETE FROM observation WHERE series_id = %s AND issued_at = %s", (TEMPERATURE, RUNS[1])
+    )
+    downloads = len(responses.calls)
+    again = pipeline.ingest_openmeteo(conn, client, *args)
+    assert len(responses.calls) - downloads == 1
+    assert again[TEMPERATURE] == 72
+    assert sum(again.values()) == 72
 
 
 @responses.activate
