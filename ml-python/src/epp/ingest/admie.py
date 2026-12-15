@@ -401,9 +401,7 @@ def parse_requirements(raw: bytes, item: ListedFile) -> dict[str, Vintage]:
         up, down = _reserve_sums(sheet, item.day)
         sums = {
             RES_ISP_SERIES: _unit_sums(sheet, RES_FORECAST_SECTION, item.day),
-            LOAD_ISP_SERIES: _named_row(
-                sheet, LOAD_FORECAST_SECTION, LOAD_FORECAST_ROW, item.day
-            ),
+            LOAD_ISP_SERIES: _named_row(sheet, LOAD_FORECAST_SECTION, LOAD_FORECAST_ROW, item.day),
             MANDATORY_HYDRO_SERIES: _unit_sums(sheet, MANDATORY_HYDRO_SECTION, item.day),
             COMMISSIONING_SERIES: _unit_sums(sheet, COMMISSIONING_SECTION, item.day),
             RESERVE_UP_SERIES: up,
