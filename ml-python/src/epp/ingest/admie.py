@@ -196,8 +196,8 @@ TOTAL_ROW: Final = "Total System"
 TOTAL_COLUMN: Final = "Total"
 RESERVE_PRODUCTS: Final = ("FCR", "aFRR", "mFRR")
 FIRST_VALUE_COLUMN: Final = 2
-RES_FORECAST_SERIES: Final = "admie.res_forecast_isp"
-LOAD_FORECAST_SERIES: Final = "admie.load_forecast_isp"
+RES_ISP_SERIES: Final = "admie.res_forecast_isp"
+LOAD_ISP_SERIES: Final = "admie.load_forecast_isp"
 MANDATORY_HYDRO_SERIES: Final = "admie.mandatory_hydro"
 COMMISSIONING_SERIES: Final = "admie.commissioning"
 RESERVE_UP_SERIES: Final = "admie.reserve_up"
@@ -400,8 +400,8 @@ def parse_requirements(raw: bytes, item: ListedFile) -> dict[str, Vintage]:
         grid = _grid(item.day, minutes)
         up, down = _reserve_sums(sheet, item.day)
         sums = {
-            RES_FORECAST_SERIES: _unit_sums(sheet, RES_FORECAST_SECTION, item.day),
-            LOAD_FORECAST_SERIES: _named_row(
+            RES_ISP_SERIES: _unit_sums(sheet, RES_FORECAST_SECTION, item.day),
+            LOAD_ISP_SERIES: _named_row(
                 sheet, LOAD_FORECAST_SECTION, LOAD_FORECAST_ROW, item.day
             ),
             MANDATORY_HYDRO_SERIES: _unit_sums(sheet, MANDATORY_HYDRO_SECTION, item.day),
@@ -502,8 +502,8 @@ CATEGORIES: Final = {
     # other series of the file are already stored and insert nothing.
     "ISP1Requirements": Category(
         (
-            RES_FORECAST_SERIES,
-            LOAD_FORECAST_SERIES,
+            RES_ISP_SERIES,
+            LOAD_ISP_SERIES,
             MANDATORY_HYDRO_SERIES,
             COMMISSIONING_SERIES,
             RESERVE_UP_SERIES,
