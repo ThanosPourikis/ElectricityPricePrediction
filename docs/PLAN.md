@@ -204,7 +204,7 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 - AGENTS.md gains a "Where to change what" table (add a data source, add a series) and a "Common pitfalls" section, extended in each later phase.
 - **Done when:** unit tests (with hypothesis) cover parsing, time zones, DST and the MTU change; the integration test loads fixtures into Postgres and checks row counts and the "as of" query; `make test-live` passes once, not skipped; the availability doc exists.
 
-### Phase 3: Features, baselines and walk-forward backtesting (in progress)
+### Phase 3: Features, baselines and walk-forward backtesting (done)
 - **Two PRs.** First the baselines and the backtest scores (the three baselines, MAE, RMSE and rMAE, Diebold-Mariano, `make backtest`). Then the features, Ridge and the P10-P90 bands. Ridge moved here from Phase 4: only a model that learns can test retraining, tuning and scaling inside the fold.
 - **Windows (DEC-021).** Development window 2024-01-01 to 2026-06-30, where models are built and compared. Holdout from 2026-07-01, which stays unseen until Phase 4 picks a model; `epp backtest` refuses a window that ends after 2026-07-01.
 - **Built in the second PR.** `epp/features.py` (groups `base`, `weather`, `henex`, `requirements`, `availability`, all read through `read_known_at_issue`; a missing input is NaN), `epp/models/ridge.py` (seven Ridge variants, one pipeline per Brussels hour), `epp/backtest/walk_forward.py` (weekly retraining, penalty chosen on the 28 days before each block), `epp/backtest/bands.py` (P10 and P90 from the model's own errors of the previous 56 days). `epp backtest --models NAME ...` runs Ridge variants besides the baselines (DEC-024).
