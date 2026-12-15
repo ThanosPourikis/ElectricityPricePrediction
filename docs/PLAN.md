@@ -83,7 +83,7 @@ scheduler (supercronic) ─► epp ingest | forecast | score | train | export
 The jobs share the maintainer's home server with other services, so they must stay small and never starve it.
 
 - **Host:** x86_64 laptop, Intel i7-8550U (4 cores, 8 threads), 14 GiB RAM, Ubuntu 26.04, Docker. About 7 GiB of RAM is in use by other services (about 8 GiB available), and the 2 GiB swap is half used. The root ZFS pool is 81% full (43 GB free); a second pool has about 630 GB free.
-- **Postgres:** about 70 MB idle (measured on the pinned image), capped at 512 MB. The full history is an estimated 0.6 to 0.7 GB on disk.
+- **Postgres:** about 70 MB idle (measured on the pinned image), capped at 512 MB. The history loaded up to 2026-12-15 takes 870 MB on disk, before the series of DEC-022.
 - **Jobs:** one at a time (the scheduler never overlaps them), each capped at 3 GB of RAM and 4 CPU threads, at low CPU priority so the other services keep theirs. Ingest, forecast, score and export take a few hundred MB and exit.
 - **Training:** the weekly retrain runs at night inside the same 3 GB and 4-thread cap. A model that cannot train in that budget within about an hour is not promoted, whatever its accuracy (Phase 4 records each model's training time and peak memory next to its scores).
 - **Disk:** data, the source file cache and model artifacts go on the pool with free space, not the root pool.
