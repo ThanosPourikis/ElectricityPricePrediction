@@ -37,6 +37,7 @@ FROM observation
 WHERE series_id = ANY(%(series_ids)s)
   AND ts_utc >= %(start)s AND ts_utc < %(end)s
   AND available_at <= %(as_of)s
+  AND retrieved_at <= %(cutoff)s
 ORDER BY series_id, ts_utc, available_at DESC
 """
 
@@ -49,6 +50,7 @@ JOIN observation o
   ON o.series_id = ANY(%s)
  AND o.ts_utc >= w.window_start AND o.ts_utc < w.window_end
  AND o.available_at <= w.issued
+ AND o.retrieved_at <= %s
 ORDER BY w.day, o.series_id, o.ts_utc, o.available_at DESC
 """
 _KNOWN_COLUMNS = ["day", "series_id", "ts_utc", "value", "resolution_minutes", "available_at"]
@@ -66,6 +68,22 @@ WHERE series_id = ANY(%s)
 GROUP BY issued_at
 HAVING count(DISTINCT series_id) = %s
 """
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """A connection and a data cut-off: the state of the data at ``cutoff``.
+
+    Reads of model inputs and prices take a ``Snapshot`` and only see vintages with
+    ``retrieved_at <= cutoff``. A run that passes one snapshot on reads one state of the data, even
+    while an ingest is writing, and a later run with the same cut-off reads the same state.
+    """
+
+    conn: Connection
+    cutoff: datetime
+
+    def __post_init__(self) -> None:
+        require_aware(cutoff=self.cutoff)
 
 
 @dataclass(frozen=True)
@@ -122,37 +140,49 @@ def write_issued(
 
 
 def read_as_of(
-    conn: Connection,
+    snapshot: Snapshot,
     series_ids: Sequence[str],
     start: datetime,
     end: datetime,
     as_of: datetime,
 ) -> list[Observation]:
-    """Return the latest vintage known at ``as_of`` per series and timestamp in ``[start, end)``."""
+    """Return the latest vintage known at ``as_of`` per series and timestamp in ``[start, end)``.
+
+    Only vintages retrieved by the cut-off of ``snapshot`` count.
+    """
     require_aware(start=start, end=end, as_of=as_of)
-    with _store_errors("read_as_of", ", ".join(series_ids)), conn.cursor() as cursor:
+    with _store_errors("read_as_of", ", ".join(series_ids)), snapshot.conn.cursor() as cursor:
         cursor.execute(
             _SELECT_AS_OF,
-            {"series_ids": list(series_ids), "start": start, "end": end, "as_of": as_of},
+            {
+                "series_ids": list(series_ids),
+                "start": start,
+                "end": end,
+                "as_of": as_of,
+                "cutoff": snapshot.cutoff,
+            },
         )
         return [Observation(*row) for row in cursor.fetchall()]
 
 
 def read_known_at_issue(
-    conn: Connection, series_ids: Sequence[str], days: Sequence[date], *, days_back: int = 0
+    snapshot: Snapshot, series_ids: Sequence[str], days: Sequence[date], *, days_back: int = 0
 ) -> pd.DataFrame:
     """Return, for each delivery day of ``days``, the values known when its forecast is issued.
 
     The values cover the delivery days from ``day - days_back`` to ``day``. Each is the latest
-    vintage with ``available_at <= issue_time(day)``. This is the only way features and models
+    vintage with ``available_at <= issue_time(day)`` that the cut-off of ``snapshot`` has
+    retrieved (``retrieved_at <= snapshot.cutoff``). This is the only way features and models
     read their inputs, so nothing published later can reach them. ``day`` is the day the forecast
     is for, not the day of ``ts_utc``, so with ``days_back`` a value appears once per day using it.
     """
     starts = [day_bounds(day - timedelta(days=days_back), MARKET_TZ)[0] for day in days]
     ends = [day_bounds(day, MARKET_TZ)[1] for day in days]
     issued = [issue_time(day) for day in days]
-    with _store_errors("read_known_at_issue", ", ".join(series_ids)), conn.cursor() as cursor:
-        cursor.execute(_SELECT_KNOWN_AT_ISSUE, (list(days), starts, ends, issued, list(series_ids)))
+    parameters = (list(days), starts, ends, issued, list(series_ids), snapshot.cutoff)
+    name = ", ".join(series_ids)
+    with _store_errors("read_known_at_issue", name), snapshot.conn.cursor() as cursor:
+        cursor.execute(_SELECT_KNOWN_AT_ISSUE, parameters)
         frame = pd.DataFrame(cursor.fetchall(), columns=_KNOWN_COLUMNS)
     for column in ("ts_utc", "available_at"):
         frame[column] = pd.to_datetime(frame[column], utc=True)

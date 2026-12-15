@@ -1,5 +1,6 @@
 import json
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -185,8 +186,15 @@ def test_backtest_writes_under_the_data_dir_and_logs_the_report(
     calls: list[tuple[object, object, Path, list[str]]] = []
 
     def fake_run(
-        _conn: object, start: object, end: object, out_dir: Path, models: list[str]
+        _conn: object,
+        start: object,
+        end: object,
+        out_dir: Path,
+        models: list[str],
+        *,
+        cutoff: datetime | None,
     ) -> Path:
+        assert cutoff is None
         calls.append((start, end, out_dir, models))
         return out_dir / "report.md"
 
@@ -211,8 +219,15 @@ def test_backtest_passes_the_models_and_refuses_an_unknown_one(
     calls: list[list[str]] = []
 
     def fake_run(
-        _conn: object, _start: object, _end: object, out_dir: Path, models: list[str]
+        _conn: object,
+        _start: object,
+        _end: object,
+        out_dir: Path,
+        models: list[str],
+        *,
+        cutoff: datetime | None,
     ) -> Path:
+        assert cutoff is None
         calls.append(models)
         return out_dir / "report.md"
 
@@ -225,6 +240,47 @@ def test_backtest_passes_the_models_and_refuses_an_unknown_one(
         main([*argv, "ridge", "lasso"])
     assert excinfo.value.code == 2
     assert "invalid choice" in capsys.readouterr().err
+
+
+def test_backtest_passes_the_data_cutoff_and_refuses_one_without_a_time_zone(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from contextlib import nullcontext  # noqa: PLC0415
+
+    from epp import cli  # noqa: PLC0415
+
+    cutoffs: list[datetime | None] = []
+
+    def fake_run(
+        _conn: object,
+        _start: object,
+        _end: object,
+        out_dir: Path,
+        _models: list[str],
+        *,
+        cutoff: datetime | None,
+    ) -> Path:
+        cutoffs.append(cutoff)
+        return out_dir / "report.md"
+
+    monkeypatch.setattr(cli, "connect", lambda _settings: nullcontext())
+    monkeypatch.setattr(cli, "run_backtest", fake_run)
+    argv = ["backtest", "--start", "2025-10-25", "--end", "2025-10-27", "--data-cutoff"]
+    assert main([*argv, "2026-12-15T17:00:00+02:00"]) == 0
+    assert main([*argv, "2026-12-15T15:00:00Z"]) == 0
+    assert cutoffs == [
+        datetime(2026, 12, 15, 15, tzinfo=UTC),
+        datetime(2026, 12, 15, 15, tzinfo=UTC),
+    ]
+    assert cutoffs[0] is not None
+    assert cutoffs[0].utcoffset() == timedelta(hours=2)
+    for bad, message in (("2026-12-15T17:00:00", "no time zone"), ("tomorrow", "not a date")):
+        with pytest.raises(SystemExit) as excinfo:
+            main([*argv, bad])
+        assert excinfo.value.code == 2
+        assert message in capsys.readouterr().err
+    assert len(cutoffs) == 2
 
 
 def test_backtest_into_the_holdout_fails(

@@ -1,21 +1,29 @@
-"""The Ridge backtest end to end on generated history: fallback, warm-up and the scores.
+"""The Ridge backtest end to end on generated history: fallback, warm-up and the scores, and what
+the run records (its rows, its report line, its data cut-off).
 
 One run over a window of 14 days is shared by every test. Its history has three days on which the
 load forecast is missing from both its sources (a Monday in the warm-up, and a Monday and a Sunday
 in the window), and the price of every day has a later vintage that is 1000 EUR/MWh higher.
 """
 
+import re
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
 
 import numpy as np
+import pandas as pd
 import psycopg
 import pytest
 from conftest import Database
-from history import PRICE, Row, history, store, vintage
+from history import INPUTS, PRICE, Row, history, issued, snapshot, store, vintage
 
+from epp.backtest.provenance import git_state, lock_sha256
 from epp.backtest.run import Forecasts, compute_forecasts, run_backtest
+from epp.errors import StoreError
 from epp.ingest import admie
 from epp.timegrid import MARKET_TZ, day_bounds, days_between
 
@@ -31,6 +39,10 @@ LOAD_SERIES = (admie.LOAD_FORECAST_SERIES, admie.LOAD_ISP_SERIES)
 # After every issue time of the window.
 REVISED_AT = datetime(2025, 12, 1, tzinfo=UTC)
 REVISION = 1000.0
+# The run reads the data as retrieved by CUTOFF, which is after the revision. LATE is after CUTOFF.
+CUTOFF = datetime(2026, 1, 1, tzinfo=UTC)
+LATE = datetime(2026, 2, 1, tzinfo=UTC)
+LATE_VALUE = 987_654.0
 # The prices of the first 7 days have no lags, so those days are not complete.
 FIRST_COMPLETE = HISTORY_START + timedelta(days=7)
 
@@ -41,6 +53,8 @@ class Run:
 
     forecasts: Forecasts
     report: str
+    report_path: Path
+    database_url: str
 
 
 def _has_load(row: Row) -> bool:
@@ -63,9 +77,11 @@ def run(database: Database, tmp_path_factory: pytest.TempPathFactory) -> Run:
         conn.execute("TRUNCATE observation")
         store(conn, (row for row in history(HISTORY_START, END) if _has_load(row)))
         store(conn, _revisions())
-        forecasts = compute_forecasts(conn, START, END, ["ridge"])
-        report = run_backtest(conn, START, END, tmp_path_factory.mktemp("backtests"), ["ridge"])
-    return Run(forecasts, report.read_text(encoding="utf-8"))
+        forecasts = compute_forecasts(snapshot(conn, CUTOFF), START, END, ["ridge"])
+        report = run_backtest(
+            conn, START, END, tmp_path_factory.mktemp("backtests"), ["ridge"], cutoff=CUTOFF
+        )
+    return Run(forecasts, report.read_text(encoding="utf-8"), report, database.url)
 
 
 def _rows(text: str, heading: str) -> list[list[str]]:
@@ -119,3 +135,163 @@ def test_the_warm_up_is_not_counted_in_the_fallback_penalty_and_training_days_ta
     counts = [_complete_days_before(START), _complete_days_before(START + timedelta(days=7))]
     assert counts == [148, 155]
     assert _rows(run.report, "Training days") == [["ridge", "148", "151.5"]]
+
+
+def _fetch(url: str, query: str, parameters: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+    with psycopg.connect(url) as connection:
+        return connection.execute(query, parameters).fetchall()
+
+
+def _run_row(run: Run, folder: str) -> tuple[Any, ...]:
+    rows = _fetch(run.database_url, "SELECT * FROM backtest_run WHERE folder = %s", (folder,))
+    assert len(rows) == 1
+    return rows[0]
+
+
+def test_the_report_starts_with_the_run_the_code_and_the_data(run: Run) -> None:
+    row = _run_row(run, run.report_path.parent.name)
+    first_line = run.report.split("\n", 1)[0]
+    git = git_state()
+    commit = git.sha[:12] + (" dirty" if git.dirty else "")
+    assert re.fullmatch(
+        rf"Run {row[0]}, git {commit}, data cut-off {re.escape(CUTOFF.isoformat())}, "
+        rf"data {row[6][:12]}",
+        first_line,
+    )
+    assert run.report.split("\n", 2)[1] == ""
+    assert run.report.split("\n", 2)[2].startswith(f"# Backtest {START} to {END}\n")
+
+
+def test_the_run_row_records_the_code_the_data_and_the_cost(run: Run) -> None:
+    row = _run_row(run, run.report_path.parent.name)
+    _id, created, sha, dirty, lock, cutoff, digest, start, end, seconds, memory, folder = row
+    git = git_state()
+    assert (sha, dirty, lock) == (git.sha, git.dirty, lock_sha256())
+    assert cutoff == CUTOFF
+    assert re.fullmatch(r"[0-9a-f]{64}", digest)
+    assert (start, end) == (START, END)
+    assert 0 < seconds < 600
+    assert memory > 1
+    assert folder == run.report_path.parent.name
+    assert abs((datetime.now(UTC) - created).total_seconds()) < 3600
+
+
+def test_the_rows_of_a_run_match_its_report(run: Run) -> None:
+    run_id = _run_row(run, run.report_path.parent.name)[0]
+    stored = {
+        (model, scope): (days, mae, rmse, rmae, pinball, coverage)
+        for model, scope, days, mae, rmse, rmae, pinball, coverage in _fetch(
+            run.database_url,
+            "SELECT model, scope, days, mae, rmse, rmae, pinball_loss, coverage "
+            "FROM backtest_score WHERE run_id = %s",
+            (run_id,),
+        )
+    }
+    scores = {(r[1], r[0]): r for r in _rows(run.report, "Scores")}
+    assert set(stored) == set(scores)
+    for key, (days, mae, rmse, rmae, _pinball, _coverage) in stored.items():
+        _scope, _model, text_mae, text_rmse, text_rmae, text_days = scores[key]
+        assert days == int(text_days)
+        assert f"{mae:.2f}" == text_mae
+        assert f"{rmse:.2f}" == text_rmse
+        assert f"{rmae:.3f}" == text_rmae
+    intervals = {(r[1], r[0]): r for r in _rows(run.report, "Prediction intervals")}
+    assert intervals
+    for key, (*_, pinball, coverage) in stored.items():
+        if key in intervals:
+            assert f"{pinball:.2f}" == intervals[key][2]
+            assert f"{coverage:.1f}" == intervals[key][3]
+        else:
+            assert pinball is None
+            assert coverage is None
+    # Every scope of the intervals is also a scope of the scores, and some scores have none.
+    assert set(intervals) < set(stored)
+    configs = dict(
+        _fetch(
+            run.database_url,
+            "SELECT model, config FROM backtest_model WHERE run_id = %s",
+            (run_id,),
+        )
+    )
+    assert configs == {
+        "yesterday": {"kind": "baseline"},
+        "last_week": {"kind": "baseline"},
+        "epf_naive": {"kind": "baseline"},
+        "ridge": {"kind": "ridge", "groups": ["base"], "train_days": 365},
+    }
+
+
+def _late_vintages() -> Iterator[Row]:
+    """A correction of every input, retrieved after CUTOFF but out one minute after the original."""
+    for day in days_between(HISTORY_START, END):
+        for series in INPUTS:
+            published = issued(series, day) + timedelta(minutes=1)
+            for row in vintage(series, day, published, lambda i: LATE_VALUE + i):
+                yield (*row[:6], LATE)
+
+
+def _stored_scores(run: Run, folder: str) -> list[tuple[Any, ...]]:
+    return _fetch(
+        run.database_url,
+        "SELECT model, scope, days, mae, rmse, rmae, pinball_loss, coverage "
+        "FROM backtest_score s JOIN backtest_run r ON r.id = s.run_id WHERE r.folder = %s "
+        "ORDER BY model, scope",
+        (folder,),
+    )
+
+
+def test_a_vintage_retrieved_after_the_cutoff_changes_no_forecast_and_no_score(
+    run: Run, tmp_path: Path
+) -> None:
+    first = run.report_path
+    with psycopg.connect(run.database_url, autocommit=True) as conn:
+        store(conn, _late_vintages())
+        # The late vintages are in the data: without the cut-off they change the baselines.
+        with_late = compute_forecasts(snapshot(conn, LATE), START, END).table
+        assert not np.allclose(with_late["yesterday"], run.forecasts.table["yesterday"])
+        again = run_backtest(conn, START, END, tmp_path, ["ridge"], cutoff=CUTOFF)
+    assert again.parent.name != first.parent.name
+    before, after = _run_row(run, first.parent.name), _run_row(run, again.parent.name)
+    assert before[0] != after[0]
+    # The same code and data: same cut-off, same hash, same scores, same forecasts.
+    assert before[5] == after[5] == CUTOFF
+    assert before[6] == after[6]
+    assert _stored_scores(run, first.parent.name) == _stored_scores(run, again.parent.name)
+    assert (
+        first.with_name("forecasts.csv").read_bytes()
+        == again.with_name("forecasts.csv").read_bytes()
+    )
+    assert run.report.split("\n", 1)[1] == again.read_text(encoding="utf-8").split("\n", 1)[1]
+
+
+def test_a_failed_report_write_leaves_no_rows(
+    run: Run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tables = ("backtest_run", "backtest_score", "backtest_model")
+    # The folder name has the second of the run: wait for one that no earlier run has used.
+    time.sleep(1.1)
+    counts = [_fetch(run.database_url, f"SELECT count(*) FROM {t}") for t in tables]  # noqa: S608
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        msg = "disk full"
+        raise OSError(msg)
+
+    monkeypatch.setattr(pd.DataFrame, "to_csv", refuse)
+    with (
+        psycopg.connect(run.database_url, autocommit=True) as conn,
+        pytest.raises(OSError, match="disk full"),
+    ):
+        run_backtest(conn, START, END, tmp_path, cutoff=CUTOFF)
+    assert [_fetch(run.database_url, f"SELECT count(*) FROM {t}") for t in tables] == counts  # noqa: S608
+
+
+def test_a_run_whose_rows_cannot_be_inserted_writes_no_report(run: Run, tmp_path: Path) -> None:
+    time.sleep(1.1)
+    with psycopg.connect(run.database_url, autocommit=True) as conn:
+        conn.execute("ALTER TABLE backtest_score ADD CONSTRAINT never CHECK (false) NOT VALID")
+        try:
+            with pytest.raises(StoreError, match="insert_run failed"):
+                run_backtest(conn, START, END, tmp_path, cutoff=CUTOFF)
+        finally:
+            conn.execute("ALTER TABLE backtest_score DROP CONSTRAINT never")
+    assert list(tmp_path.iterdir()) == []

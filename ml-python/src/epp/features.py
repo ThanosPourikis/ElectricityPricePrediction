@@ -30,7 +30,7 @@ from epp.slots import (
     intervals,
     slot_numbers,
 )
-from epp.store.observations import Connection, read_known_at_issue
+from epp.store.observations import Snapshot, read_known_at_issue
 from epp.timegrid import MARKET_TZ, day_bounds
 
 logger = logging.getLogger(__name__)
@@ -101,7 +101,7 @@ GROUPS: Final = {
 # What a builder returns: its columns, aligned to the grid, and the latest ``available_at`` of
 # the inputs it used for each day.
 _Built = tuple[pd.DataFrame, pd.Series]
-_Builder = Callable[[Connection, list[date], pd.DataFrame], _Built]
+_Builder = Callable[[Snapshot, list[date], pd.DataFrame], _Built]
 
 
 def feature_columns(groups: Sequence[str]) -> list[str]:
@@ -164,15 +164,15 @@ def _spread(known: pd.DataFrame, series: Sequence[str], grid: pd.DataFrame) -> _
 
 
 def _own_values(
-    conn: Connection, days: list[date], series: Sequence[str], grid: pd.DataFrame
+    snapshot: Snapshot, days: list[date], series: Sequence[str], grid: pd.DataFrame
 ) -> _Built:
     """Read ``series`` and return their values for the quarter-hours of each delivery day."""
-    return _spread(read_known_at_issue(conn, series, days), series, grid)
+    return _spread(read_known_at_issue(snapshot, series, days), series, grid)
 
 
-def _price_columns(conn: Connection, days: list[date], grid: pd.DataFrame) -> _Built:
+def _price_columns(snapshot: Snapshot, days: list[date], grid: pd.DataFrame) -> _Built:
     """Return the price lags and the daily statistics of D-1 and of the week before."""
-    known = read_known_at_issue(conn, [PRICE], days, days_back=PRICE_DAYS_BACK)
+    known = read_known_at_issue(snapshot, [PRICE], days, days_back=PRICE_DAYS_BACK)
     by_day = dict(iter(expand_quarter_hours(known).groupby("day")))
     values = np.full((len(days), SLOTS_PER_DAY, len(PRICE_COLUMNS)), np.nan)
     for i, day in enumerate(days):
@@ -228,16 +228,16 @@ def choose_forecast_rows(known: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def _forecasts(conn: Connection, days: list[date], grid: pd.DataFrame) -> _Built:
+def _forecasts(snapshot: Snapshot, days: list[date], grid: pd.DataFrame) -> _Built:
     """Return the load and RES forecasts of the day, from the ISP copy where the file is missing."""
-    known = read_known_at_issue(conn, [*FORECAST_PAIRS, *FORECAST_PAIRS.values()], days)
+    known = read_known_at_issue(snapshot, [*FORECAST_PAIRS, *FORECAST_PAIRS.values()], days)
     return _spread(choose_forecast_rows(known), list(FORECAST_PAIRS), grid)
 
 
-def _base(conn: Connection, days: list[date], grid: pd.DataFrame) -> _Built:
+def _base(snapshot: Snapshot, days: list[date], grid: pd.DataFrame) -> _Built:
     """Return the price lags, the load and RES forecasts of the day and the calendar."""
-    prices, price_latest = _price_columns(conn, days, grid)
-    forecasts, forecast_latest = _forecasts(conn, days, grid)
+    prices, price_latest = _price_columns(snapshot, days, grid)
+    forecasts, forecast_latest = _forecasts(snapshot, days, grid)
     load = forecasts[admie.LOAD_FORECAST_SERIES].rename("load_forecast")
     res = forecasts[admie.RES_FORECAST_SERIES].rename("res_forecast")
     columns = pd.concat(
@@ -247,9 +247,9 @@ def _base(conn: Connection, days: list[date], grid: pd.DataFrame) -> _Built:
     return columns[list(GROUPS["base"].columns)], latest
 
 
-def _weather(conn: Connection, days: list[date], grid: pd.DataFrame) -> _Built:
+def _weather(snapshot: Snapshot, days: list[date], grid: pd.DataFrame) -> _Built:
     """Return the mean over the cities of each weather variable for the interval of the day."""
-    values, latest = _own_values(conn, days, GROUPS["weather"].series, grid)
+    values, latest = _own_values(snapshot, days, GROUPS["weather"].series, grid)
     columns = {
         variable: values[
             [openmeteo.series_id(city.name, variable) for city in openmeteo.CITIES]
@@ -259,10 +259,10 @@ def _weather(conn: Connection, days: list[date], grid: pd.DataFrame) -> _Built:
     return pd.DataFrame(columns, index=grid.index), latest
 
 
-def _henex(conn: Connection, days: list[date], grid: pd.DataFrame) -> _Built:
+def _henex(snapshot: Snapshot, days: list[date], grid: pd.DataFrame) -> _Built:
     """Return the HEnEx volumes and net imports at the same slot on D-1."""
     series = GROUPS["henex"].series
-    known = read_known_at_issue(conn, series, days, days_back=1)
+    known = read_known_at_issue(snapshot, series, days, days_back=1)
     by_day = dict(iter(expand_quarter_hours(known).groupby("day")))
     values = np.full((len(days), SLOTS_PER_DAY, len(series)), np.nan)
     for i, day in enumerate(days):
@@ -275,17 +275,17 @@ def _henex(conn: Connection, days: list[date], grid: pd.DataFrame) -> _Built:
     return _by_slot(values, grid, days, series), latest_used(known, before_day=True)
 
 
-def _requirements(conn: Connection, days: list[date], grid: pd.DataFrame) -> _Built:
+def _requirements(snapshot: Snapshot, days: list[date], grid: pd.DataFrame) -> _Built:
     """Return the ADMIE requirements of the day, for its own quarter-hour."""
-    return _own_values(conn, days, GROUPS["requirements"].series, grid)
+    return _own_values(snapshot, days, GROUPS["requirements"].series, grid)
 
 
-def _availability(conn: Connection, days: list[date], grid: pd.DataFrame) -> _Built:
+def _availability(snapshot: Snapshot, days: list[date], grid: pd.DataFrame) -> _Built:
     """Return the ADMIE availability per fuel of the day, constant over the day.
 
     Each is one row for the whole day, which ``expand_quarter_hours`` repeats for each quarter-hour.
     """
-    return _own_values(conn, days, GROUPS["availability"].series, grid)
+    return _own_values(snapshot, days, GROUPS["availability"].series, grid)
 
 
 _BUILDERS: Final[dict[str, _Builder]] = {
@@ -297,7 +297,7 @@ _BUILDERS: Final[dict[str, _Builder]] = {
 }
 
 
-def build_features(conn: Connection, days: list[date], groups: Sequence[str]) -> pd.DataFrame:
+def build_features(snapshot: Snapshot, days: list[date], groups: Sequence[str]) -> pd.DataFrame:
     """Return the features of every real quarter-hour of ``days``, as known at its issue time.
 
     Columns: ``day``, ``ts_utc``, ``slot`` (the Brussels wall-clock quarter-hour, 0 to 95),
@@ -309,7 +309,7 @@ def build_features(conn: Connection, days: list[date], groups: Sequence[str]) ->
     latest: list[pd.Series] = []
     for name in GROUPS:
         if name in groups:
-            columns, used = _BUILDERS[name](conn, days, grid)
+            columns, used = _BUILDERS[name](snapshot, days, grid)
             parts.append(columns)
             latest.append(used)
     per_day = (
@@ -323,14 +323,14 @@ def build_features(conn: Connection, days: list[date], groups: Sequence[str]) ->
     return pd.concat([grid[["day", "ts_utc", "slot", "available_at"]], *parts], axis=1)
 
 
-def training_targets(conn: Connection, days: list[date]) -> pd.Series:
+def training_targets(snapshot: Snapshot, days: list[date]) -> pd.Series:
     """Return the price of each quarter-hour of ``days``, known at the issue time of the next day.
 
     That is never later than the issue time of any day that a model trained on it forecasts, so no
     target leaks. A quarter-hour that was not known is absent. The index is ``ts_utc``.
     """
     next_days = [day + timedelta(days=1) for day in days]
-    known = read_known_at_issue(conn, [PRICE], next_days, days_back=1)
+    known = read_known_at_issue(snapshot, [PRICE], next_days, days_back=1)
     day_of = {day + timedelta(days=1): day for day in days}
     own = known["ts_utc"].dt.tz_convert(MARKET_TZ).dt.date == known["day"].map(day_of)
     prices = expand_quarter_hours(known[own].reset_index(drop=True))

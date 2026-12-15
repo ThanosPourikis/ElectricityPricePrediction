@@ -7,8 +7,8 @@ Electricity Price Prediction: forecasting the Greek day-ahead electricity price.
 ```
 ml-python/   uv project, package epp in src/epp/, tests in tests/, scripts/record_fixtures.py
   src/epp/   config, logging, cli, timegrid, slots, features, errors; ingest/ (henex, admie,
-             openmeteo, web, ratelimit, availability, checks, pipeline); store/ (db, observations);
-             models/ (ridge); backtest/ (baselines, metrics, bands, walk_forward, run)
+             openmeteo, web, ratelimit, availability, checks, pipeline); store/ (db, observations, runs);
+             models/ (ridge, lear); backtest/ (baselines, metrics, bands, walk_forward, provenance, run)
 db/          migrations/ (dbmate, plain SQL; the only place tables are created)
 deploy/      docker-compose.yml (dev Postgres and the migrate job), .env.example
 docs/        PLAN.md (plan), decisions.md (decision log), archive/ (notes from the thesis)
@@ -32,7 +32,7 @@ Develop inside WSL (Ubuntu) with the checkout on the Linux filesystem, not under
 - `make verify`: everything CI runs (lint, test, test-integration, audit, lint-workflows). Run it before every push.
 - `make migrate`: start the dev database (`deploy/docker-compose.yml`) and apply `db/migrations`. Needs `deploy/.env` (copy `deploy/.env.example`).
 - `make ingest SOURCE=all|henex|admie|openmeteo START=YYYY-MM-DD END=YYYY-MM-DD`: migrate, then ingest the delivery days `[START, END)`
-- `make backtest START=YYYY-MM-DD END=YYYY-MM-DD MODELS="ridge ridge_full"`: score the baseline forecasts and the Ridge and LEAR variants named in `MODELS` (default none, see `SPECS` in `models/__init__.py`) on the delivery days `[START, END)` (defaults 2024-01-01 and 2026-07-01, no `migrate`); writes `report.md` and `forecasts.csv` to a new folder `EPP_DATA_DIR/backtests/<START>_<END>_<UTC time>/`, so a rerun never replaces a result. `END` after 2026-07-01 is refused (DEC-021).
+- `make backtest START=YYYY-MM-DD END=YYYY-MM-DD MODELS="ridge ridge_full"`: score the baseline forecasts and the Ridge and LEAR variants named in `MODELS` (default none, see `SPECS` in `models/__init__.py`) on the delivery days `[START, END)` (defaults 2024-01-01 and 2026-07-01, no `migrate`); writes `report.md` and `forecasts.csv` to a new folder `EPP_DATA_DIR/backtests/<START>_<END>_<UTC time>/`, so a rerun never replaces a result. `END` after 2026-07-01 is refused (DEC-021). Needs `make migrate` first: every run is recorded in `backtest_run`, `backtest_score` and `backtest_model` (git SHA and dirty flag, `uv.lock` hash, data cut-off and data hash, window, duration, peak memory, scores, model configs, DEC-027), and the report starts with the run id. `CUTOFF=2026-12-15T17:00:00+02:00` (`--data-cutoff`, a time zone is required, default now) reads only data retrieved by then, so a rerun with the same cut-off scores the same data.
 - `uv --directory ml-python run epp info`: run the CLI
 
 Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-python/.env.example`). The `.env` file is read from the working directory, and the commands above run in `ml-python/`.
@@ -44,6 +44,7 @@ Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-p
 - **Change an availability rule:** only `ingest/availability.py`. Rows already stored keep their old `available_at`, and re-ingesting identical data inserts nothing, so record in `docs/decisions.md` how stored rows are handled.
 - **Add a migration:** a new file in `db/migrations/` with `-- migrate:up` and `-- migrate:down` (dbmate), named `YYYYMMDDHHMMSS_name.sql`. Python never creates or alters tables. Test it with `make test-integration` (it runs the real migrations, and down then up).
 - **Bump the Postgres or dbmate image:** only `deploy/docker-compose.yml`; the integration tests read the image references from it.
+- **Read model inputs or prices:** through a `Snapshot(conn, cutoff)` (`store/observations.py`), never a bare connection, so a run reads one state of the data. Writers and `stored_versions` keep the connection.
 - **Add a feature:** a column in the `Group` of `GROUPS` in `features.py` and its computation in that group's builder. Read inputs only through `read_known_at_issue`; a missing input is NaN. **Add a feature group:** a `Group`, a builder in `_BUILDERS`, and the group in the `SPECS` that use it. **Add a Ridge variant:** one line in `SPECS` in `models/ridge.py`. **Add a LEAR variant:** one line in `SPECS` in `models/lear.py`; its inputs are in `features_lear.py` (one wide row per day, 247 columns), not in `GROUPS`. Extend the leakage tests (`tests/test_leakage.py`, `tests/history.py`) for each new input series.
 
 ## Common pitfalls

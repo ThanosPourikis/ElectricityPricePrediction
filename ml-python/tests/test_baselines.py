@@ -2,7 +2,7 @@
 
 import logging
 from collections.abc import Callable
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import cast
 
 import numpy as np
@@ -12,9 +12,10 @@ import pytest
 from epp.backtest import baselines
 from epp.backtest.baselines import forecast_baselines
 from epp.slots import MissingPricesError, day_slots, expand_quarter_hours, to_intervals
-from epp.store.observations import Connection
+from epp.store.observations import Connection, Snapshot
 from epp.timegrid import MARKET_TZ, day_bounds
 
+SNAPSHOT = Snapshot(cast("Connection", None), datetime(2100, 1, 1, tzinfo=UTC))
 NORMAL, SPRING, AUTUMN = date(2025, 6, 11), date(2025, 3, 30), date(2025, 10, 26)
 
 
@@ -130,7 +131,7 @@ def test_epf_naive_uses_last_week_on_monday_saturday_and_sunday(
 ) -> None:
     monkeypatch.setattr(baselines, "read_known_at_issue", _fake_read())
     day = date(2025, 6, 2) + timedelta(days=offset)  # 2025-06-02 is a Monday
-    frame = forecast_baselines(cast("Connection", None), [day])
+    frame = forecast_baselines(SNAPSHOT, [day])
     assert len(frame) == 96
     yesterday = float((day - timedelta(days=1)).toordinal())
     last_week = float((day - timedelta(days=7)).toordinal())
@@ -146,7 +147,7 @@ def test_a_day_without_its_reference_days_is_nan_and_warned_about(
     days = [date(2025, 6, 10), date(2025, 6, 11), date(2025, 6, 12)]
     monkeypatch.setattr(baselines, "read_known_at_issue", _fake_read(missing=(date(2025, 6, 4),)))
     with caplog.at_level(logging.WARNING):
-        frame = forecast_baselines(cast("Connection", None), days)
+        frame = forecast_baselines(SNAPSHOT, days)
     nan_days = frame.loc[frame["epf_naive"].isna(), "day"].unique()
     assert list(nan_days) == [date(2025, 6, 11)]
     assert frame.loc[frame["day"] == date(2025, 6, 11), list(baselines.MODELS)].isna().all().all()

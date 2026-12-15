@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import cast
 
 import numpy as np
@@ -14,10 +14,10 @@ from epp import features
 from epp.features import GROUPS, PRICE, build_features, feature_columns, training_targets
 from epp.ingest import admie, henex, openmeteo
 from epp.slots import SLOTS_PER_DAY, intervals
-from epp.store.observations import Connection
+from epp.store.observations import Connection, Snapshot
 from epp.timegrid import MARKET_TZ, issue_time
 
-CONN = cast("Connection", None)
+CONN = Snapshot(cast("Connection", None), datetime(2100, 1, 1, tzinfo=UTC))
 MTU = date(2025, 10, 1)
 NORMAL, SPRING, AUTUMN = date(2025, 6, 11), date(2025, 3, 30), date(2025, 10, 26)
 AFTER_SPRING, AFTER_AUTUMN = date(2025, 3, 31), date(2025, 10, 27)

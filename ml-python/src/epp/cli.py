@@ -4,7 +4,7 @@ import argparse
 import logging
 import platform
 from collections.abc import Callable, Sequence
-from datetime import date
+from datetime import date, datetime
 
 from epp import __version__
 from epp.backtest.run import run_backtest
@@ -33,6 +33,18 @@ def _iso_date(text: str) -> date:
         raise argparse.ArgumentTypeError(msg) from None
 
 
+def _aware_datetime(text: str) -> datetime:
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        msg = f"{text!r} is not a date and time like 2026-12-15T17:00:00+02:00"
+        raise argparse.ArgumentTypeError(msg) from None
+    if moment.tzinfo is None:
+        msg = f"{text!r} has no time zone: add an offset such as +02:00 or Z"
+        raise argparse.ArgumentTypeError(msg)
+    return moment
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="epp", description="Greek day-ahead electricity price forecasting."
@@ -56,6 +68,12 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=tuple(SPECS),
         default=[],
         help="Ridge and LEAR models to score as well (the baselines always run)",
+    )
+    backtest.add_argument(
+        "--data-cutoff",
+        type=_aware_datetime,
+        help="read only data retrieved by this time, with a time zone, e.g. "
+        "2026-12-15T17:00:00+02:00 (default: now). The same cut-off reruns a run on the same data",
     )
     return parser
 
@@ -84,11 +102,15 @@ def _run_ingest(settings: Settings, source: str, start: date, end: date) -> list
     return failed
 
 
-def _run_backtest(settings: Settings, start: date, end: date, models: Sequence[str]) -> int:
+def _run_backtest(
+    settings: Settings, start: date, end: date, models: Sequence[str], cutoff: datetime | None
+) -> int:
     """Score the baselines and the models, log where the report is. Returns the exit code."""
     try:
         with connect(settings) as conn:
-            report = run_backtest(conn, start, end, settings.data_dir / "backtests", models)
+            report = run_backtest(
+                conn, start, end, settings.data_dir / "backtests", models, cutoff=cutoff
+            )
     except EppError:
         logger.exception("backtest failed")
         return 1
@@ -127,7 +149,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "backtest":
         if args.end <= args.start:
             parser.error("--end must be after --start")
-        return _run_backtest(settings, args.start, args.end, args.models)
+        return _run_backtest(settings, args.start, args.end, args.models, args.data_cutoff)
 
     parser.print_help()
     return 0

@@ -17,7 +17,7 @@ from epp.slots import (
     expand_quarter_hours,
     to_intervals,
 )
-from epp.store.observations import Connection, read_known_at_issue
+from epp.store.observations import Snapshot, read_known_at_issue
 
 logger = logging.getLogger(__name__)
 
@@ -26,13 +26,13 @@ MODELS = ("yesterday", "last_week", "epf_naive")
 LAST_WEEK_WEEKDAYS = (0, 5, 6)
 
 
-def forecast_baselines(conn: Connection, days: list[date]) -> pd.DataFrame:
+def forecast_baselines(snapshot: Snapshot, days: list[date]) -> pd.DataFrame:
     """Return the three baseline forecasts of every interval of ``days``.
 
     Columns: ``day``, ``ts_utc`` and one per model. Each day reads only what was known at its own
     issue time. If a reference day was not known then, all three forecasts of the day are NaN.
     """
-    known = read_known_at_issue(conn, [henex.SERIES_ID], days, days_back=7)
+    known = read_known_at_issue(snapshot, [henex.SERIES_ID], days, days_back=7)
     by_day = dict(iter(expand_quarter_hours(known).groupby("day")))
     unknown: list[date] = []
     frames: list[pd.DataFrame] = []

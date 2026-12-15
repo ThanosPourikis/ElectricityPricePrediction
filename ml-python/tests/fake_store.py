@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta
 
 import pandas as pd
 
-from epp.store.observations import Connection
+from epp.store.observations import Snapshot
 from epp.timegrid import MARKET_TZ, day_bounds, issue_time
 
 
@@ -47,7 +47,7 @@ def fake_read(
     """Return a function that reads ``sources`` like ``read_known_at_issue``."""
 
     def read(
-        _conn: Connection, series_ids: Sequence[str], days: Sequence[date], *, days_back: int = 0
+        _conn: Snapshot, series_ids: Sequence[str], days: Sequence[date], *, days_back: int = 0
     ) -> pd.DataFrame:
         rows = []
         for day in days:
