@@ -1,11 +1,13 @@
 """Integration tests against a disposable Postgres migrated by the pinned dbmate image."""
 
+import time as clock
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
 import psycopg
 import pytest
 import responses
@@ -21,6 +23,7 @@ from helpers import (
     mock_admie_day,
     mock_admie_files,
 )
+from history import history, store
 from requests import PreparedRequest
 from test_henex import ARCHIVE_PAGE, _zip
 
@@ -402,7 +405,7 @@ def test_run_backtest_writes_the_report_over_the_change_to_15_minutes(
     conn: Conn, tmp_path: Path
 ) -> None:
     rng = np.random.default_rng(1)
-    first, start, end = date(2025, 9, 8), date(2025, 9, 15), date(2025, 11, 24)
+    first, start, end = date(2025, 7, 14), date(2025, 9, 15), date(2025, 11, 24)
     for day in days_between(first, end):
         begin, finish = day_bounds(day, MARKET_TZ)
         # Hourly before 2025-10-01 and every 15 minutes from then on, out at 14:20 on D-1.
@@ -424,7 +427,30 @@ def test_run_backtest_writes_the_report_over_the_change_to_15_minutes(
         assert heading in text
     assert "| before 2025-10-01 | epf_naive |" in text
     assert "| from 2025-10-01 | epf_naive |" in text
-    assert "yesterday vs last_week" in text
+    assert "| yesterday vs epf_naive |" in text
+    assert "## Prediction intervals" in text
+    assert "## Penalties" not in text
     # 69 days of 96 quarter-hours and 2025-10-26 with 100, plus the header.
     csv = report.with_name("forecasts.csv").read_text(encoding="utf-8").splitlines()
     assert len(csv) == 69 * 96 + 100 + 1
+
+
+@pytest.mark.usefixtures("isp_series")
+def test_run_backtest_of_two_ridge_models_on_generated_data(conn: Conn, tmp_path: Path) -> None:
+    start, end = date(2025, 9, 15), date(2025, 10, 13)
+    store(conn, history(start - timedelta(days=170), end))
+    began = clock.monotonic()
+    report = run_backtest(conn, start, end, tmp_path, ["ridge", "ridge_full"])
+    assert clock.monotonic() - began < 60
+    text = report.read_text(encoding="utf-8")
+    for heading in ("## Prediction intervals", "## Fallback days", "## Penalties"):
+        assert heading in text
+    assert "28 days, 28 scored and 0 excluded" in text
+    for pair in ("ridge vs epf_naive", "ridge_full vs epf_naive", "ridge_full vs ridge"):
+        assert f"| {pair} |" in text
+    assert "yesterday vs last_week" not in text
+    frame = pd.read_csv(report.with_name("forecasts.csv"))
+    models = ["yesterday", "last_week", "epf_naive", "ridge", "ridge_full"]
+    bands = [f"{m}_{q}" for m in models for q in ("p10", "p90")]
+    assert list(frame.columns) == ["ts_utc", "day", *models, *bands]
+    assert frame[[*models, *bands]].notna().all().all()

@@ -44,13 +44,14 @@ Ingesting the same data again inserts nothing. `make test-integration` runs the 
 
 ## Backtest
 
-Score the three baseline forecasts (yesterday, last week and the EPF naive, each issued at 10:00 Athens time on the day before) on the delivery days `[START, END)`. It reads the ingested prices, so it needs the database from the section above, but it does not migrate it:
+Score the three baseline forecasts (yesterday, last week and the EPF naive, each issued at 10:00 Athens time on the day before) and, with `MODELS`, Ridge variants (`ridge`, `ridge_long`, `ridge_weather`, `ridge_henex`, `ridge_requirements`, `ridge_availability`, `ridge_full`) on the delivery days `[START, END)`. It reads the ingested prices, so it needs the database from the section above, but it does not migrate it:
 
 ```sh
-make backtest START=2024-01-01 END=2026-07-01   # these are the defaults
+make backtest START=2024-01-01 END=2026-07-01   # these are the defaults, the baselines only
+make backtest MODELS="ridge ridge_full"          # also two Ridge variants
 ```
 
-The report (MAE, RMSE and rMAE per scope, MAE per hour, Diebold-Mariano tests) and the forecasts are written to `EPP_DATA_DIR/backtests/<START>_<END>/`. An END after 2026-07-01 is refused: the days from then on are a holdout that stays unseen until Phase 4 picks a model.
+The report (MAE, RMSE and rMAE per scope, MAE per hour, pinball loss and P10-P90 coverage, fallback days and penalties of the Ridge models, Diebold-Mariano tests) and the forecasts with their P10 and P90 are written to `EPP_DATA_DIR/backtests/<START>_<END>/`. An END after 2026-07-01 is refused: the days from then on are a holdout that stays unseen until Phase 4 picks a model.
 
 ## Data sources
 

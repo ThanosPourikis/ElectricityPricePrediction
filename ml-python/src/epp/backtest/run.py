@@ -1,16 +1,31 @@
-"""Run the baselines over a window of delivery days and write the report and the forecasts."""
+"""Run the baselines and the Ridge variants over a window, and write the report and forecasts."""
 
 import logging
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from itertools import combinations
 from pathlib import Path
 
 import pandas as pd
 
-from epp.backtest.baselines import MODELS, expand_quarter_hours, forecast_baselines
-from epp.backtest.metrics import daily_abs_errors, diebold_mariano, hourly_mae, scores
+from epp.backtest.bands import BAND_DAYS, add_bands
+from epp.backtest.baselines import MODELS, forecast_baselines
+from epp.backtest.metrics import (
+    REFERENCE,
+    daily_abs_errors,
+    diebold_mariano,
+    hourly_mae,
+    interval_scores,
+    model_names,
+    scores,
+)
+from epp.backtest.walk_forward import WalkForwardResult, walk_forward
 from epp.errors import EppError
+from epp.features import GROUPS, build_features, training_targets
 from epp.ingest import henex
+from epp.models.ridge import SPECS
+from epp.slots import expand_quarter_hours
 from epp.store.observations import Connection, read_as_of
 from epp.timegrid import MARKET_TZ, day_bounds, days_between
 
@@ -59,10 +74,45 @@ def _reading(first: str, second: str, p_value: float, statistic: float) -> str:
     return f"{better} has the lower error, and the difference is unlikely to be chance."
 
 
+def _pairs(models: list[str], ridge_models: list[str]) -> list[tuple[str, str]]:
+    """Return the pairs to test: each model against epf_naive, each other Ridge against ridge."""
+    pairs = [(model, REFERENCE) for model in models if model != REFERENCE]
+    if "ridge" in ridge_models:
+        pairs += [(model, "ridge") for model in ridge_models if model != "ridge"]
+    return pairs
+
+
+def _ridge_tables(start: date, runs: dict[str, WalkForwardResult]) -> list[str]:
+    """Return the report sections on fallback days and penalties, for the days from ``start``."""
+    if not runs:
+        return []
+    fallback_rows = [
+        [model, str(sum(day >= start for day in run.fallback_days))] for model, run in runs.items()
+    ]
+    penalty_rows: list[list[str]] = []
+    for model, run in runs.items():
+        counts = Counter(penalty for block, penalty in run.penalties if block >= start)
+        penalty_rows.extend(
+            [model, f"{penalty:g}", str(counts[penalty])] for penalty in sorted(counts)
+        )
+    return [
+        "## Fallback days\n\nDays on which a feature of the model was missing, so its forecast is "
+        "the EPF naive forecast.",
+        _table(["model", "days"], fallback_rows),
+        "## Penalties\n\nThe Ridge penalty chosen before each block of 7 days, and how often.",
+        _table(["model", "penalty", "blocks"], penalty_rows),
+    ]
+
+
 def _report(
-    start: date, end: date, forecasts: pd.DataFrame, actual: pd.Series
+    start: date,
+    end: date,
+    forecasts: pd.DataFrame,
+    actual: pd.Series,
+    runs: dict[str, WalkForwardResult],
 ) -> tuple[str, pd.DataFrame]:
     """Return the Markdown report and the overall scores."""
+    models = model_names(forecasts)
     table = scores(forecasts, actual)
     daily = daily_abs_errors(forecasts, actual)
     total, scored = forecasts["day"].nunique(), len(daily)
@@ -74,29 +124,41 @@ def _report(
         for r in table.itertuples()
     ]
     hour_rows = [
-        [f"{hour:02d}", *(f"{row[model]:.2f}" for model in MODELS)]
+        [f"{hour:02d}", *(f"{row[model]:.2f}" for model in models)]
         for hour, row in hourly_mae(forecasts, actual).iterrows()
     ]
+    band_rows = [
+        [str(r.scope), str(r.model), f"{r.pinball:.2f}", f"{r.coverage:.1f}"]
+        for r in interval_scores(forecasts, actual).itertuples()
+    ]
     dm_rows: list[list[str]] = []
-    for first, second in combinations(MODELS, 2):
+    for first, second in _pairs(models, list(runs)):
         statistic, p_value = diebold_mariano(daily[first], daily[second])
         reading = _reading(first, second, p_value, statistic)
         p_text = "<0.001" if p_value < P_VALUE_FLOOR else f"{p_value:.3f}"
         dm_rows.append([f"{first} vs {second}", f"{statistic:.2f}", p_text, reading])
     text = "\n\n".join(
         [
-            f"# Baseline backtest {start} to {end}",
+            f"# Backtest {start} to {end}",
             f"Delivery days from {start} up to, not including, {end}: {total} days, {scored} "
             f"scored and {total - scored} excluded. A day is excluded for every model when a "
-            "forecast or an actual price is missing. Each forecast is issued at 10:00 Athens "
-            "time on the day before, and only uses what was known then. Prices are in EUR/MWh.",
+            "forecast, a band or an actual price is missing. Each forecast is issued at 10:00 "
+            "Athens time on the day before, and only uses what was known then. Prices are in "
+            "EUR/MWh.",
             "## Scores\n\nrMAE is the MAE divided by the MAE of epf_naive on the same intervals, "
             "so below 1 beats the EPF naive.",
             _table(["scope", "model", "MAE", "RMSE", "rMAE", "days"], score_rows),
             "## MAE per hour\n\nThe hour is the Brussels hour of the delivery day.",
-            _table(["hour", *MODELS], hour_rows),
+            _table(["hour", *models], hour_rows),
+            "## Prediction intervals\n\nThe band of a day is the forecast plus the 10% and 90% "
+            "quantiles of the model's own errors (actual minus forecast) in the 56 days before it, "
+            "per Brussels hour. The pinball loss is the mean of the P10 and P90 losses. Coverage "
+            "is the share of prices inside P10 to P90, 80% if the band is right.",
+            _table(["scope", "model", "pinball loss", "coverage %"], band_rows),
+            *_ridge_tables(start, runs),
             "## Diebold-Mariano tests\n\nOn the daily mean absolute errors, two-sided, "
-            "Newey-West variance with 7 lags, normal distribution. A negative statistic means "
+            "Newey-West variance with 7 lags, normal distribution. Each model is tested against "
+            "epf_naive, and each other Ridge model against ridge. A negative statistic means "
             "the first model is better. A p-value below 0.05 means the difference is unlikely "
             "to be chance.",
             _table(["pair", "statistic", "p-value", "reading"], dm_rows),
@@ -105,8 +167,48 @@ def _report(
     return text + "\n", table
 
 
-def run_backtest(conn: Connection, start: date, end: date, out_dir: Path) -> Path:
-    """Score the baselines on the delivery days ``[start, end)`` and return the report path.
+@dataclass(frozen=True)
+class Forecasts:
+    """The forecasts of the window with their bands, and the walk-forward run of each Ridge."""
+
+    table: pd.DataFrame
+    actual: pd.Series
+    runs: dict[str, WalkForwardResult]
+
+
+def compute_forecasts(
+    conn: Connection, start: date, end: date, models: Sequence[str] = ()
+) -> Forecasts:
+    """Forecast the days ``[start, end)`` with the baselines and the Ridge variants ``models``.
+
+    The forecasts start ``BAND_DAYS`` before ``start``, so each day of the window has a band. The
+    table has only the days of the window: ``day``, ``ts_utc``, one column per model and the
+    ``<model>_p10`` and ``<model>_p90`` columns. ``actual`` is the training target of each
+    quarter-hour (the price as known at the issue time of the next day).
+    """
+    first = start - timedelta(days=BAND_DAYS)
+    specs = {name: SPECS[name] for name in dict.fromkeys(models)}
+    history_start = min([first, *(spec.first_train_day(first) for spec in specs.values())])
+    history = days_between(history_start, end)
+    target = training_targets(conn, history)
+    forecasts = forecast_baselines(conn, days_between(first, end))
+    runs: dict[str, WalkForwardResult] = {}
+    if specs:
+        groups = [name for name in GROUPS if any(name in spec.groups for spec in specs.values())]
+        frame = build_features(conn, history, groups)
+        frame["target"] = frame["ts_utc"].map(target)
+        frame["fallback"] = frame["ts_utc"].map(forecasts.set_index("ts_utc")[REFERENCE])
+        for name, spec in specs.items():
+            runs[name] = walk_forward(name, spec, frame, first, end)
+            forecasts = forecasts.merge(runs[name].forecasts, on=["day", "ts_utc"], how="left")
+    table = add_bands(forecasts, target, [*MODELS, *specs], start)
+    return Forecasts(table, target, runs)
+
+
+def run_backtest(
+    conn: Connection, start: date, end: date, out_dir: Path, models: Sequence[str] = ()
+) -> Path:
+    """Score the baselines and the Ridge variants ``models`` on ``[start, end)``, return the report.
 
     Writes ``report.md`` and ``forecasts.csv`` to ``out_dir / "<start>_<end>"``.
     """
@@ -116,9 +218,10 @@ def run_backtest(conn: Connection, start: date, end: date, out_dir: Path) -> Pat
             "the holdout stays unseen until Phase 4 picks a model"
         )
         raise HoldoutError(msg)
-    forecasts = forecast_baselines(conn, days_between(start, end))
+    result = compute_forecasts(conn, start, end, models)
+    forecasts = result.table
     actual = _actual_prices(conn, start, end)
-    text, overall = _report(start, end, forecasts, actual)
+    text, overall = _report(start, end, forecasts, actual, result.runs)
     folder = out_dir / f"{start}_{end}"
     folder.mkdir(parents=True, exist_ok=True)
     forecasts.to_csv(folder / "forecasts.csv", index=False)

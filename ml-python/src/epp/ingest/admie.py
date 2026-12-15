@@ -183,6 +183,9 @@ def _forecast_parser(series_id: str) -> Callable[[bytes, ListedFile], dict[str, 
     return parse
 
 
+LOAD_FORECAST_SERIES: Final = "admie.load_forecast"
+RES_FORECAST_SERIES: Final = "admie.res_forecast"
+
 # Requirements file (ISP1Requirements). Sections are found by their name in column 0. Each one
 # has a header row with the interval labels (HH:MM, then "Total"), then its rows.
 MANDATORY_HYDRO_SECTION: Final = "Mandatory Hydro"
@@ -454,10 +457,10 @@ class Category:
 # File category to its series and parser.
 CATEGORIES: Final = {
     "ISP1DayAheadLoadForecast": Category(
-        ("admie.load_forecast",), _forecast_parser("admie.load_forecast"), before_gate=False
+        (LOAD_FORECAST_SERIES,), _forecast_parser(LOAD_FORECAST_SERIES), before_gate=False
     ),
     "ISP1DayAheadRESForecast": Category(
-        ("admie.res_forecast",), _forecast_parser("admie.res_forecast"), before_gate=False
+        (RES_FORECAST_SERIES,), _forecast_parser(RES_FORECAST_SERIES), before_gate=False
     ),
     "ISP1Requirements": Category(
         (MANDATORY_HYDRO_SERIES, COMMISSIONING_SERIES, RESERVE_UP_SERIES, RESERVE_DOWN_SERIES),

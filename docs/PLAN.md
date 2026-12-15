@@ -207,12 +207,13 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 ### Phase 3: Features, baselines and walk-forward backtesting (in progress)
 - **Two PRs.** First the baselines and the backtest scores (the three baselines, MAE, RMSE and rMAE, Diebold-Mariano, `make backtest`). Then the features, Ridge and the P10-P90 bands. Ridge moved here from Phase 4: only a model that learns can test retraining, tuning and scaling inside the fold.
 - **Windows (DEC-021).** Development window 2024-01-01 to 2026-06-30, where models are built and compared. Holdout from 2026-07-01, which stays unseen until Phase 4 picks a model; `epp backtest` refuses a window that ends after 2026-07-01.
+- **Built in the second PR.** `epp/features.py` (groups `base`, `weather`, `henex`, `requirements`, `availability`, all read through `read_known_at_issue`; a missing input is NaN), `epp/models/ridge.py` (seven Ridge variants, one pipeline per Brussels hour), `epp/backtest/walk_forward.py` (weekly retraining, penalty chosen on the 28 days before each block), `epp/backtest/bands.py` (P10 and P90 from the model's own errors of the previous 56 days). `epp backtest --models NAME ...` runs Ridge variants besides the baselines (DEC-024).
 - `epp/features/`: price lags (D-1 and D-7 same quarter-hour), rolling stats over windows ending at issue time, calendar and Greek holidays, the exogenous forecasts, the ADMIE requirements and availability of day D (mandatory hydro, commissioning, reserves, available lignite, gas and hydro) and the HEnEx volumes and net imports of D-1 (DEC-022), weather (per city and aggregated variants, available only from 2024-03-14, so weather models train on that window or treat earlier weather as missing). All built through the "as of" query.
 - `epp/backtest/`:
   - Rolling-origin backtest: retrain weekly, forecast each day D using only data available at the issue time. Calibration window length is a parameter (expanding or rolling).
   - **Nested evaluation:** hyperparameters are tuned only on a validation window before each test window. The test window is never used for tuning.
   - Metrics per horizon step and overall: MAE, RMSE, rMAE vs the EPF naive, pinball loss and P10-P90 coverage for quantiles. Split before/after the MTU change and per year.
-  - Diebold-Mariano test for every model pair on the same test window.
+  - Diebold-Mariano test of every model against the EPF naive, and of every other Ridge variant against `ridge`, on the same test window (not every pair).
 - Baselines: same quarter-hour yesterday, same quarter-hour last week, and the EPF naive (last week for Mon/Sat/Sun, yesterday otherwise).
 - **Leakage tests (required):**
   - Perturbing all data after the issue time must not change any feature or prediction for that origin.

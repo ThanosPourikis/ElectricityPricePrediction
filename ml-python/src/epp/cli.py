@@ -15,6 +15,7 @@ from epp.ingest.pipeline import ingest_admie, ingest_henex, ingest_openmeteo
 from epp.ingest.ratelimit import HostLimits, RateBudgetExhaustedError
 from epp.ingest.web import make_session
 from epp.logging import configure_logging
+from epp.models.ridge import SPECS
 from epp.store.db import connect
 
 logger = logging.getLogger(__name__)
@@ -42,10 +43,19 @@ def _build_parser() -> argparse.ArgumentParser:
     ingest.add_argument("--source", choices=SOURCES, required=True)
     ingest.add_argument("--start", type=_iso_date, required=True, help="first delivery day")
     ingest.add_argument("--end", type=_iso_date, required=True, help="end delivery day, exclusive")
-    backtest = subparsers.add_parser("backtest", help="score the baseline forecasts")
+    backtest = subparsers.add_parser(
+        "backtest", help="score the baseline forecasts and the chosen Ridge models"
+    )
     backtest.add_argument("--start", type=_iso_date, required=True, help="first delivery day")
     backtest.add_argument(
         "--end", type=_iso_date, required=True, help="end delivery day, exclusive"
+    )
+    backtest.add_argument(
+        "--models",
+        nargs="+",
+        choices=tuple(SPECS),
+        default=[],
+        help="Ridge models to score as well (the baselines always run)",
     )
     return parser
 
@@ -74,11 +84,11 @@ def _run_ingest(settings: Settings, source: str, start: date, end: date) -> list
     return failed
 
 
-def _run_backtest(settings: Settings, start: date, end: date) -> int:
-    """Score the baselines and log where the report is. Returns the exit code."""
+def _run_backtest(settings: Settings, start: date, end: date, models: Sequence[str]) -> int:
+    """Score the baselines and Ridge models, log where the report is. Returns the exit code."""
     try:
         with connect(settings) as conn:
-            report = run_backtest(conn, start, end, settings.data_dir / "backtests")
+            report = run_backtest(conn, start, end, settings.data_dir / "backtests", models)
     except EppError:
         logger.exception("backtest failed")
         return 1
@@ -117,7 +127,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "backtest":
         if args.end <= args.start:
             parser.error("--end must be after --start")
-        return _run_backtest(settings, args.start, args.end)
+        return _run_backtest(settings, args.start, args.end, args.models)
 
     parser.print_help()
     return 0
