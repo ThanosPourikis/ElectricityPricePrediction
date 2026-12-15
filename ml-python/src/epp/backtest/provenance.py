@@ -1,0 +1,104 @@
+"""What a backtest run records so it can be traced and repeated: the code, the data and the cost.
+
+The code is the git commit (and whether the working tree differs from it) and the hash of
+``uv.lock``. The data is a hash of the inputs the run read, the baselines and the actual prices,
+read at one cut-off. A run that cannot be traced to a commit is not recorded: ``git_state`` raises.
+No secret and no database URL goes into any of it.
+"""
+
+import hashlib
+import resource
+import subprocess
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Final
+
+import pandas as pd
+
+from epp.errors import EppError
+from epp.models import Spec
+from epp.models.ridge import RidgeSpec
+
+PACKAGE_DIR: Final = Path(__file__).resolve().parent
+# ml-python/src/epp/backtest -> ml-python
+LOCK_FILE: Final = PACKAGE_DIR.parents[2] / "uv.lock"
+GIT_TIMEOUT_SECONDS: Final = 30
+# ``ru_maxrss`` is in kilobytes on Linux.
+KILOBYTES_PER_MEGABYTE: Final = 1024
+SHORT_HASH: Final = 12
+
+
+class ProvenanceError(EppError):
+    """The run cannot be traced to its code, so it is not recorded."""
+
+
+@dataclass(frozen=True)
+class GitState:
+    """The commit of the code and whether the working tree has changes (untracked files too)."""
+
+    sha: str
+    dirty: bool
+
+
+def _git(arguments: list[str], cwd: Path) -> str:
+    """Run git with a fixed argument list and return its output."""
+    try:
+        done = subprocess.run(  # noqa: S603
+            ["git", *arguments],  # noqa: S607
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=GIT_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        detail = exc.stderr.strip() if isinstance(exc, subprocess.CalledProcessError) else str(exc)
+        msg = f"cannot read the git state of {cwd} (git {' '.join(arguments)}): {detail}"
+        raise ProvenanceError(msg) from exc
+    return done.stdout.strip()
+
+
+def git_state(cwd: Path = PACKAGE_DIR) -> GitState:
+    """Return the commit and the dirty flag of the repository that contains ``cwd``."""
+    sha = _git(["rev-parse", "HEAD"], cwd)
+    dirty = bool(_git(["status", "--porcelain"], cwd))
+    return GitState(sha, dirty)
+
+
+def lock_sha256(lock: Path = LOCK_FILE) -> str:
+    """Return the SHA-256 of the lock file."""
+    try:
+        return hashlib.sha256(lock.read_bytes()).hexdigest()
+    except OSError as exc:
+        msg = f"cannot read the lock file {lock}: {exc}"
+        raise ProvenanceError(msg) from exc
+
+
+def data_sha256(frames: Mapping[str, pd.DataFrame | pd.Series]) -> str:
+    """Return a stable hash of named frames and series.
+
+    The same values give the same hash; the order of the columns does not matter, the order of the
+    rows does, and one changed value gives another hash. A series is hashed with its index.
+    """
+    digest = hashlib.sha256()
+    for name in sorted(frames):
+        item = frames[name]
+        frame = item.rename_axis("index").reset_index() if isinstance(item, pd.Series) else item
+        digest.update(f"{name}:{len(frame)}:".encode())
+        for column in sorted(frame.columns, key=str):
+            values = pd.util.hash_pandas_object(frame[column], index=False)
+            digest.update(f"{column}:{frame[column].dtype}:".encode())
+            digest.update(values.to_numpy().tobytes())
+    return digest.hexdigest()
+
+
+def peak_memory_mb() -> float:
+    """Return the peak resident memory of this process so far, in MB."""
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / KILOBYTES_PER_MEGABYTE
+
+
+def model_config(spec: Spec) -> dict[str, Any]:
+    """Return the spec of a Ridge or LEAR model as a dict: its kind and every setting."""
+    kind = "ridge" if isinstance(spec, RidgeSpec) else "lear"
+    return {"kind": kind, **asdict(spec)}

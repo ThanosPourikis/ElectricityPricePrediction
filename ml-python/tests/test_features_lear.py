@@ -1,6 +1,6 @@
 """Every LEAR input block by hand: a normal day, both clock changes, the first 15 minute day."""
 
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import cast
 
 import numpy as np
@@ -12,10 +12,10 @@ from epp import features_lear
 from epp.features import PRICE
 from epp.features_lear import COLUMNS, build_lear_inputs
 from epp.ingest import admie
-from epp.store.observations import Connection
+from epp.store.observations import Connection, Snapshot
 from epp.timegrid import issue_time
 
-CONN = cast("Connection", None)
+CONN = Snapshot(cast("Connection", None), datetime(2100, 1, 1, tzinfo=UTC))
 MTU = date(2025, 10, 1)
 NORMAL, SPRING, AUTUMN = date(2025, 6, 11), date(2025, 3, 30), date(2025, 10, 26)
 AFTER_SPRING, AFTER_AUTUMN = date(2025, 3, 31), date(2025, 10, 27)

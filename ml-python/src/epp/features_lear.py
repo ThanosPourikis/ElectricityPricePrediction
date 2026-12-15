@@ -30,7 +30,7 @@ from epp.features import (
 )
 from epp.ingest import admie
 from epp.slots import expand_quarter_hours
-from epp.store.observations import Connection, read_known_at_issue
+from epp.store.observations import Snapshot, read_known_at_issue
 from epp.timegrid import MARKET_TZ, day_bounds
 
 HOURS: Final = 24
@@ -82,7 +82,7 @@ def _hourly_means(rows: pd.DataFrame, days: list[date], lag: int) -> Floats:
     return means
 
 
-def build_lear_inputs(conn: Connection, days: list[date]) -> pd.DataFrame:
+def build_lear_inputs(snapshot: Snapshot, days: list[date]) -> pd.DataFrame:
     """Return the LEAR inputs of ``days``, one row per day, as known at its issue time.
 
     Columns: ``day``, ``available_at`` (the latest ``available_at`` of the rows the day used, NaT
@@ -90,13 +90,13 @@ def build_lear_inputs(conn: Connection, days: list[date]) -> pd.DataFrame:
     """
     blocks: list[Floats] = []
     latest: list[pd.Series] = []
-    prices = read_known_at_issue(conn, [PRICE], days, days_back=PRICE_DAYS_BACK)
+    prices = read_known_at_issue(snapshot, [PRICE], days, days_back=PRICE_DAYS_BACK)
     for lag in PRICE_LAGS:
         rows = _lag_rows(prices, lag)
         blocks.append(_hourly_means(rows, days, lag))
         latest.append(latest_used(rows, before_day=False))
     forecasts = read_known_at_issue(
-        conn, [*FORECAST_PAIRS, *FORECAST_PAIRS.values()], days, days_back=max(FORECAST_LAGS)
+        snapshot, [*FORECAST_PAIRS, *FORECAST_PAIRS.values()], days, days_back=max(FORECAST_LAGS)
     )
     chosen = {lag: choose_forecast_rows(_lag_rows(forecasts, lag)) for lag in FORECAST_LAGS}
     for series in (admie.LOAD_FORECAST_SERIES, admie.RES_FORECAST_SERIES):

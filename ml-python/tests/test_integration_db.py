@@ -24,7 +24,7 @@ from helpers import (
     mock_admie_day,
     mock_admie_files,
 )
-from history import history, store
+from history import history, snapshot, store
 from requests import PreparedRequest
 from test_henex import ARCHIVE_PAGE, _zip
 
@@ -34,7 +34,7 @@ from epp.ingest import admie, henex, openmeteo, pipeline
 from epp.ingest.admie import ATHENS
 from epp.ingest.openmeteo import SERIES_IDS, OpenMeteoClient, series_id
 from epp.ingest.web import make_session
-from epp.store.observations import read_as_of, write_issued
+from epp.store.observations import Snapshot, read_as_of, read_known_at_issue, write_issued
 from epp.timegrid import MARKET_TZ, Point, day_bounds, days_between, issue_time
 
 pytestmark = pytest.mark.integration
@@ -128,9 +128,9 @@ def test_admie_as_of_returns_the_version_known_at_the_time(conn: Conn) -> None:
     pipeline.ingest_admie(conn, make_session(), DAY, NEXT_DAY, now=_at(RETRIEVED))
     ts = datetime(2026, 3, 29, 1, 0, tzinfo=UTC)
     window = (ts, ts + timedelta(minutes=15))
-    assert read_as_of(conn, [LOAD], *window, V1 - timedelta(seconds=1)) == []
-    first = read_as_of(conn, [LOAD], *window, V1)
-    second = read_as_of(conn, [LOAD], *window, V2)
+    assert read_as_of(snapshot(conn), [LOAD], *window, V1 - timedelta(seconds=1)) == []
+    first = read_as_of(snapshot(conn), [LOAD], *window, V1)
+    second = read_as_of(snapshot(conn), [LOAD], *window, V2)
     assert [(o.issued_at, o.available_at, o.resolution_minutes) for o in first] == [(V1, V1, 15)]
     assert [(o.issued_at, o.available_at) for o in second] == [(V2, V2)]
     assert first[0].retrieved_at == RETRIEVED
@@ -162,12 +162,12 @@ def test_henex_flow_counts_and_availability(conn: Conn, tmp_path: Path) -> None:
     published = datetime(2024, 10, 26, 12, 21, 7, tzinfo=UTC)  # 14:21:07 CEST
     start = datetime(2024, 10, 26, 22, tzinfo=UTC)
     stop = start + timedelta(days=1, hours=1)
-    rows = read_as_of(conn, [PRICE], start, stop, published)
+    rows = read_as_of(snapshot(conn), [PRICE], start, stop, published)
     assert len(rows) == 25
     assert {(r.issued_at, r.available_at) for r in rows} == {(published, published)}
-    volumes = read_as_of(conn, list(henex.SERIES_IDS), start, stop, published)
+    volumes = read_as_of(snapshot(conn), list(henex.SERIES_IDS), start, stop, published)
     assert len(volumes) == 25 * len(henex.SERIES_IDS)
-    assert read_as_of(conn, [PRICE], start, stop, published - timedelta(seconds=1)) == []
+    assert read_as_of(snapshot(conn), [PRICE], start, stop, published - timedelta(seconds=1)) == []
 
 
 @responses.activate
@@ -222,14 +222,17 @@ def test_weather_as_of_returns_the_latest_run_known(
     ts = datetime(2025, 10, 26, 0, tzinfo=UTC)  # in all three runs
     window = (ts, ts + timedelta(hours=1))
     delay = timedelta(hours=7)
-    assert read_as_of(conn, [TEMPERATURE], *window, RUNS[0] + delay - timedelta(seconds=1)) == []
+    assert (
+        read_as_of(snapshot(conn), [TEMPERATURE], *window, RUNS[0] + delay - timedelta(seconds=1))
+        == []
+    )
     for run, as_of in [
         (RUNS[0], RUNS[0] + delay),
         (RUNS[1], RUNS[1] + delay),
         (RUNS[2], RUNS[2] + delay),
         (RUNS[2], RUNS[2] + delay + timedelta(days=30)),
     ]:
-        rows = read_as_of(conn, [TEMPERATURE], *window, as_of)
+        rows = read_as_of(snapshot(conn), [TEMPERATURE], *window, as_of)
         assert len(rows) == 1
         assert rows[0].issued_at == run
         assert rows[0].available_at == run + delay
@@ -242,13 +245,39 @@ def test_read_as_of_orders_by_series_then_time(conn: Conn) -> None:
     write_issued(conn, LOAD, points, V1, RETRIEVED)
     write_issued(conn, PRICE, points, V1, RETRIEVED)
     as_of = datetime(2027, 1, 1, tzinfo=UTC)
-    rows = read_as_of(conn, [PRICE, LOAD], ts + timedelta(hours=1), ts + timedelta(hours=3), as_of)
+    rows = read_as_of(
+        snapshot(conn), [PRICE, LOAD], ts + timedelta(hours=1), ts + timedelta(hours=3), as_of
+    )
     assert [(r.series_id, r.ts_utc.hour) for r in rows] == [
         (LOAD, 1),
         (LOAD, 2),
         (PRICE, 1),
         (PRICE, 2),
     ]
+
+
+def test_a_snapshot_hides_the_vintages_retrieved_after_its_cutoff(conn: Conn) -> None:
+    earlier, later = V1 - timedelta(hours=1), V1
+    first_retrieved = RETRIEVED
+    second_retrieved = RETRIEVED + timedelta(days=1)
+    ts = day_bounds(DAY, MARKET_TZ)[0]
+    write_issued(conn, LOAD, [Point(ts, 1.0, 60)], earlier, first_retrieved)
+    write_issued(conn, LOAD, [Point(ts, 2.0, 60)], later, second_retrieved)
+    window = (ts, ts + timedelta(hours=1))
+    far = datetime(2100, 1, 1, tzinfo=UTC)
+    for cutoff, expected in (
+        (first_retrieved - timedelta(seconds=1), []),
+        (first_retrieved, [1.0]),
+        (second_retrieved - timedelta(seconds=1), [1.0]),
+        (second_retrieved, [2.0]),
+        (far, [2.0]),
+    ):
+        snapshot = Snapshot(conn, cutoff)
+        assert [o.value for o in read_as_of(snapshot, [LOAD], *window, far)] == expected
+        known = read_known_at_issue(snapshot, [LOAD], [DAY])
+        assert known["value"].tolist() == expected
+    with pytest.raises(ValueError, match="cutoff must be timezone-aware"):
+        Snapshot(conn, datetime(2026, 3, 28, 15))  # noqa: DTZ001
 
 
 def test_write_issued_is_idempotent(conn: Conn) -> None:
@@ -267,7 +296,7 @@ def test_a_later_version_of_the_same_values_is_a_new_vintage(conn: Conn) -> None
 def test_naive_datetimes_are_rejected(conn: Conn) -> None:
     naive = datetime(2026, 1, 1)  # noqa: DTZ001
     with pytest.raises(ValueError, match="timezone-aware"):
-        read_as_of(conn, [PRICE], naive, naive, naive)
+        read_as_of(snapshot(conn), [PRICE], naive, naive, naive)
 
 
 @responses.activate
@@ -282,6 +311,41 @@ def test_failed_check_leaves_the_table_empty(conn: Conn, tmp_path: Path) -> None
     assert _count(conn) == 0
 
 
+def test_migration_of_the_backtest_runs_down_then_up(database: Database) -> None:
+    tables = ("backtest_run", "backtest_score", "backtest_model")
+    with psycopg.connect(database.url, autocommit=True) as connection:
+        run = connection.execute(
+            "INSERT INTO backtest_run (git_sha, git_dirty, lock_sha256, data_cutoff, data_sha256, "
+            "window_start, window_end, duration_seconds, peak_memory_mb, folder) "
+            "VALUES ('a', false, 'b', %s, 'c', %s, %s, 1, 1, 'folder') RETURNING id",
+            (V1, DAY, NEXT_DAY),
+        ).fetchone()
+        assert run is not None
+        connection.execute(
+            "INSERT INTO backtest_score (run_id, model, scope, days, mae, rmse, rmae) "
+            "VALUES (%s, 'm', 'all', 1, 1, 1, 1)",
+            (run[0],),
+        )
+        connection.execute(
+            "INSERT INTO backtest_model (run_id, model, config) VALUES (%s, 'm', '{}')", (run[0],)
+        )
+    assert database.dbmate("down") == 0
+    with psycopg.connect(database.url) as connection:
+        for table in tables:
+            row = connection.execute("SELECT to_regclass(%s)", (table,)).fetchone()
+            assert row is not None
+            assert row[0] is None
+        row = connection.execute("SELECT count(*) FROM series").fetchone()
+        assert row is not None
+        assert row[0] == len(PUBLISHED_SERIES) + len(SERIES_IDS)
+    assert database.dbmate("up") == 0
+    with psycopg.connect(database.url) as connection:
+        for table in tables:
+            row = connection.execute(f"SELECT count(*) FROM {table}").fetchone()  # noqa: S608
+            assert row is not None
+            assert row[0] == 0
+
+
 def test_migration_of_the_new_series_down_then_up(database: Database) -> None:
     with psycopg.connect(database.url, autocommit=True) as connection:
         connection.execute("TRUNCATE observation")
@@ -292,6 +356,8 @@ def test_migration_of_the_new_series_down_then_up(database: Database) -> None:
                 "INSERT INTO observation VALUES (%s, %s, %s, 1, %s, %s, %s)",
                 (series, daily, V1, resolution, V1, RETRIEVED),
             )
+    # The backtest runs, then the ISP forecasts, then these series.
+    assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
     with psycopg.connect(database.url) as connection:
@@ -325,6 +391,8 @@ def test_migration_of_the_isp_forecasts_down_then_up(database: Database) -> None
                 "INSERT INTO observation VALUES (%s, %s, %s, 1, 15, %s, %s)",
                 (series, V1, V1, V1, RETRIEVED),
             )
+    # The backtest runs, then the ISP forecasts.
+    assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
     with psycopg.connect(database.url) as connection:
         rows = connection.execute("SELECT series_id FROM observation").fetchall()
@@ -338,9 +406,8 @@ def test_migration_of_the_isp_forecasts_down_then_up(database: Database) -> None
 
 
 def test_all_migrations_down_then_up(database: Database) -> None:
-    assert database.dbmate("down") == 0
-    assert database.dbmate("down") == 0
-    assert database.dbmate("down") == 0
+    for _ in range(4):
+        assert database.dbmate("down") == 0
     with psycopg.connect(database.url) as connection:
         row = connection.execute("SELECT to_regclass('observation')").fetchone()
         assert row is not None
@@ -400,7 +467,9 @@ def test_requirements_and_availability_are_stored_and_read_back(  # noqa: PLR091
     start = datetime.combine(day, time(), tzinfo=MARKET_TZ).astimezone(UTC)
     stop = datetime.combine(end, time(), tzinfo=MARKET_TZ).astimezone(UTC)
     as_of = datetime(2027, 1, 1, tzinfo=UTC)
-    daily = read_as_of(conn, ["admie.available_lignite", "admie.available_gas"], start, stop, as_of)
+    daily = read_as_of(
+        snapshot(conn), ["admie.available_lignite", "admie.available_gas"], start, stop, as_of
+    )
     assert [(o.series_id, o.ts_utc, o.resolution_minutes) for o in daily] == [
         ("admie.available_gas", start, daily_minutes),
         ("admie.available_lignite", start, daily_minutes),
@@ -409,11 +478,14 @@ def test_requirements_and_availability_are_stored_and_read_back(  # noqa: PLR091
         (5089.0, published, published),
         (595.0, published, published),
     ]
-    reserve = read_as_of(conn, ["admie.reserve_up"], start, stop, as_of)
+    reserve = read_as_of(snapshot(conn), ["admie.reserve_up"], start, stop, as_of)
     assert len(reserve) == count
     assert {o.resolution_minutes for o in reserve} == {step}
     assert (
-        read_as_of(conn, ["admie.reserve_up"], start, stop, published - timedelta(seconds=1)) == []
+        read_as_of(
+            snapshot(conn), ["admie.reserve_up"], start, stop, published - timedelta(seconds=1)
+        )
+        == []
     )
 
 

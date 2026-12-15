@@ -11,7 +11,7 @@ from typing import Any
 import pandas as pd
 import psycopg
 import pytest
-from history import INPUTS, LEAR_INPUTS, Row, history, store, vintage
+from history import INPUTS, LEAR_INPUTS, Row, history, snapshot, store, vintage
 from sklearn.linear_model import LassoLarsIC
 
 from epp.backtest import walk_forward
@@ -55,13 +55,13 @@ def _store_history(conn: Conn, day: date) -> None:
 @pytest.mark.parametrize("day", DAYS, ids=str)
 def test_values_published_after_the_issue_time_change_nothing(conn: Conn, day: date) -> None:
     _store_history(conn, day)
-    before = read_known_at_issue(conn, [PRICE, LOAD], [day], days_back=7)
+    before = read_known_at_issue(snapshot(conn), [PRICE, LOAD], [day], days_back=7)
     # Test only: the store itself never updates a row.
     changed = conn.execute(
         "UPDATE observation SET value = value * -7 - 13 WHERE available_at > %s", (issue_time(day),)
     ).rowcount
     assert changed > 0
-    after = read_known_at_issue(conn, [PRICE, LOAD], [day], days_back=7)
+    after = read_known_at_issue(snapshot(conn), [PRICE, LOAD], [day], days_back=7)
     pd.testing.assert_frame_equal(before, after)
     assert (after["available_at"] <= issue_time(day)).all()
 
@@ -71,7 +71,7 @@ def test_known_at_issue_holds_yesterdays_price_and_todays_first_load_version(
     conn: Conn, day: date
 ) -> None:
     _store_history(conn, day)
-    frame = read_known_at_issue(conn, [PRICE, LOAD], [day], days_back=7)
+    frame = read_known_at_issue(snapshot(conn), [PRICE, LOAD], [day], days_back=7)
     start, end = day_bounds(day, MARKET_TZ)
     price, load = frame[frame["series_id"] == PRICE], frame[frame["series_id"] == LOAD]
     # All of D-1, also the hours after the issue time, and nothing of D.
@@ -88,30 +88,32 @@ def test_each_day_is_read_at_its_own_issue_time(conn: Conn) -> None:
     day = date(2025, 6, 11)
     _store_history(conn, day)
     days = [day - timedelta(days=1), day]
-    together = read_known_at_issue(conn, [PRICE, LOAD], days, days_back=2)
-    alone = pd.concat([read_known_at_issue(conn, [PRICE, LOAD], [d], days_back=2) for d in days])
+    together = read_known_at_issue(snapshot(conn), [PRICE, LOAD], days, days_back=2)
+    alone = pd.concat(
+        [read_known_at_issue(snapshot(conn), [PRICE, LOAD], [d], days_back=2) for d in days]
+    )
     pd.testing.assert_frame_equal(together, alone.reset_index(drop=True))
 
 
 def test_a_value_published_exactly_at_the_issue_time_is_known(conn: Conn) -> None:
     day = date(2025, 6, 11)
     _store_day(conn, LOAD, day, issue_time(day), 1.0)
-    assert len(read_known_at_issue(conn, [LOAD], [day])) == 24
+    assert len(read_known_at_issue(snapshot(conn), [LOAD], [day])) == 24
     _store_day(conn, PRICE, day, issue_time(day) + timedelta(seconds=1), 1.0)
-    assert read_known_at_issue(conn, [PRICE], [day]).empty
+    assert read_known_at_issue(snapshot(conn), [PRICE], [day]).empty
 
 
 @pytest.mark.parametrize("day", DAYS, ids=str)
 def test_baselines_ignore_values_published_after_the_issue_time(conn: Conn, day: date) -> None:
     _store_history(conn, day)
-    before = forecast_baselines(conn, [day])
+    before = forecast_baselines(snapshot(conn), [day])
     assert before[["yesterday", "last_week", "epf_naive"]].notna().all().all()
     # Test only: the store itself never updates a row.
     changed = conn.execute(
         "UPDATE observation SET value = value * -7 - 13 WHERE available_at > %s", (issue_time(day),)
     ).rowcount
     assert changed > 0
-    pd.testing.assert_frame_equal(before, forecast_baselines(conn, [day]))
+    pd.testing.assert_frame_equal(before, forecast_baselines(snapshot(conn), [day]))
 
 
 # The features and the Ridge forecast. A day needs 90 complete training days before the first
@@ -143,8 +145,10 @@ def _store_known_at(
 @pytest.mark.parametrize("day", DAYS, ids=str)
 def test_later_vintages_change_no_feature_forecast_or_band(conn: Conn, day: date) -> None:
     store(conn, history(day - timedelta(days=HISTORY_DAYS), day + timedelta(days=3)))
-    features_before = build_features(conn, [day], ALL_GROUPS)
-    forecast_before = compute_forecasts(conn, day, day + timedelta(days=1), ["ridge"]).table
+    features_before = build_features(snapshot(conn), [day], ALL_GROUPS)
+    forecast_before = compute_forecasts(
+        snapshot(conn), day, day + timedelta(days=1), ["ridge"]
+    ).table
     assert features_before["available_at"].notna().all()
     assert (features_before["available_at"] <= issue_time(day)).all()
     assert forecast_before[["ridge", "ridge_p10", "ridge_p90"]].notna().all().all()
@@ -155,8 +159,12 @@ def test_later_vintages_change_no_feature_forecast_or_band(conn: Conn, day: date
     _store_known_at(conn, later, INPUTS, after_a_minute, lambda _s, i: 987_654.0 + i)
     after_days = issue_time(day) + timedelta(days=3)
     _store_known_at(conn, later, INPUTS, after_days, lambda _s, i: -987_654.0 - i)
-    pd.testing.assert_frame_equal(features_before, build_features(conn, [day], ALL_GROUPS))
-    forecast_after = compute_forecasts(conn, day, day + timedelta(days=1), ["ridge"]).table
+    pd.testing.assert_frame_equal(
+        features_before, build_features(snapshot(conn), [day], ALL_GROUPS)
+    )
+    forecast_after = compute_forecasts(
+        snapshot(conn), day, day + timedelta(days=1), ["ridge"]
+    ).table
     pd.testing.assert_frame_equal(forecast_before, forecast_after)
 
 
@@ -173,7 +181,7 @@ def test_a_value_published_exactly_at_the_issue_time_is_a_feature(conn: Conn, da
         _store_known_at(conn, refs, [series], at_issue, lambda s, _i: index[s])
         later = at_issue + timedelta(seconds=1)
         _store_known_at(conn, refs, [series], later, lambda s, _i: index[s] + 4000.0)
-    frame = build_features(conn, [day], ALL_GROUPS)
+    frame = build_features(snapshot(conn), [day], ALL_GROUPS)
     load, res = index[admie.LOAD_FORECAST_SERIES], index[admie.RES_FORECAST_SERIES]
     expected = {
         "price_d1": index[PRICE],
@@ -215,8 +223,10 @@ def test_later_vintages_change_no_lear_input_forecast_or_band(
     monkeypatch.setitem(SPECS, "lear_short", lear.LearSpec(LEAR_TEST_MIN_DAYS + 6))
     first = day - timedelta(days=LEAR_HISTORY_DAYS)
     store(conn, history(first, day + timedelta(days=3), 0, LEAR_INPUTS))
-    inputs_before = build_lear_inputs(conn, [day])
-    forecast_before = compute_forecasts(conn, day, day + timedelta(days=1), ["lear_short"]).table
+    inputs_before = build_lear_inputs(snapshot(conn), [day])
+    forecast_before = compute_forecasts(
+        snapshot(conn), day, day + timedelta(days=1), ["lear_short"]
+    ).table
     assert not inputs_before[list(COLUMNS)].isna().any().any()
     assert inputs_before["available_at"].notna().all()
     assert (inputs_before["available_at"] <= issue_time(day)).all()
@@ -229,6 +239,8 @@ def test_later_vintages_change_no_lear_input_forecast_or_band(
     _store_known_at(conn, later, LEAR_INPUTS, after_a_minute, lambda _s, i: 987_654.0 + i)
     after_days = issue_time(day) + timedelta(days=3)
     _store_known_at(conn, later, LEAR_INPUTS, after_days, lambda _s, i: -987_654.0 - i)
-    pd.testing.assert_frame_equal(inputs_before, build_lear_inputs(conn, [day]))
-    forecast_after = compute_forecasts(conn, day, day + timedelta(days=1), ["lear_short"]).table
+    pd.testing.assert_frame_equal(inputs_before, build_lear_inputs(snapshot(conn), [day]))
+    forecast_after = compute_forecasts(
+        snapshot(conn), day, day + timedelta(days=1), ["lear_short"]
+    ).table
     pd.testing.assert_frame_equal(forecast_before, forecast_after)

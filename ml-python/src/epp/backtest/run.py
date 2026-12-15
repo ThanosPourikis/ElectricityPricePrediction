@@ -1,6 +1,7 @@
 """Run the baselines, Ridge and LEAR over a window, and write the report and forecasts."""
 
 import logging
+import time
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -22,6 +23,15 @@ from epp.backtest.metrics import (
     model_names,
     scores,
 )
+from epp.backtest.provenance import (
+    SHORT_HASH,
+    GitState,
+    data_sha256,
+    git_state,
+    lock_sha256,
+    model_config,
+    peak_memory_mb,
+)
 from epp.backtest.walk_forward import WalkForwardResult, walk_forward
 from epp.errors import EppError
 from epp.features import GROUPS, build_features, training_targets
@@ -32,7 +42,8 @@ from epp.models import SPECS
 from epp.models.lear import LearSpec
 from epp.models.ridge import RidgeSpec
 from epp.slots import expand_quarter_hours
-from epp.store.observations import Connection, read_as_of
+from epp.store.observations import Connection, Snapshot, read_as_of
+from epp.store.runs import RunRecord, insert_run
 from epp.timegrid import MARKET_TZ, day_bounds, days_between
 
 logger = logging.getLogger(__name__)
@@ -52,11 +63,15 @@ class NoScoredDaysError(EppError):
     """No day of the window has every forecast and its actual prices."""
 
 
-def _actual_prices(conn: Connection, start: date, end: date) -> pd.Series:
-    """Return the latest vintage of the price of the days ``[start, end)``, every 15 minutes."""
+def _actual_prices(snapshot: Snapshot, start: date, end: date) -> pd.Series:
+    """Return the latest vintage of the price of the days ``[start, end)``, every 15 minutes.
+
+    The latest vintage is the one known at the cut-off of ``snapshot``, so a rerun with the same
+    cut-off reads the same prices.
+    """
     first = day_bounds(start, MARKET_TZ)[0]
     last = day_bounds(end - timedelta(days=1), MARKET_TZ)[1]
-    rows = read_as_of(conn, [henex.SERIES_ID], first, last, datetime.now(UTC))
+    rows = read_as_of(snapshot, [henex.SERIES_ID], first, last, snapshot.cutoff)
     frame = pd.DataFrame(
         [(row.ts_utc, row.value, row.resolution_minutes) for row in rows],
         columns=["ts_utc", "value", "resolution_minutes"],
@@ -144,8 +159,8 @@ def _report(
     forecasts: pd.DataFrame,
     actual: pd.Series,
     runs: dict[str, WalkForwardResult],
-) -> tuple[str, pd.DataFrame]:
-    """Return the Markdown report and the overall scores."""
+) -> tuple[str, pd.DataFrame, pd.DataFrame]:
+    """Return the Markdown report, the overall scores and the interval scores."""
     models = model_names(forecasts)
     table = scores(forecasts, actual)
     daily = daily_abs_errors(forecasts, actual)
@@ -161,9 +176,10 @@ def _report(
         [f"{hour:02d}", *(f"{row[model]:.2f}" for model in models)]
         for hour, row in hourly_mae(forecasts, actual).iterrows()
     ]
+    intervals = interval_scores(forecasts, actual)
     band_rows = [
         [str(r.scope), str(r.model), f"{r.pinball:.2f}", f"{r.coverage:.1f}"]
-        for r in interval_scores(forecasts, actual).itertuples()
+        for r in intervals.itertuples()
     ]
     dm_rows: list[list[str]] = []
     for first, second in _pairs(models, list(runs)):
@@ -198,20 +214,26 @@ def _report(
             _table(["pair", "statistic", "p-value", "reading"], dm_rows),
         ]
     )
-    return text + "\n", table
+    return text + "\n", table, intervals
 
 
 @dataclass(frozen=True)
 class Forecasts:
-    """The forecasts of the window with their bands, and the walk-forward run of each model."""
+    """The forecasts of the window with their bands, and the walk-forward run of each model.
+
+    ``inputs`` is the frame the models were fitted and scored on (empty without a model) and
+    ``baselines`` the baseline forecasts before their bands, kept for the hash of the run's data.
+    """
 
     table: pd.DataFrame
     actual: pd.Series
     runs: dict[str, WalkForwardResult]
+    inputs: pd.DataFrame
+    baselines: pd.DataFrame
 
 
 def compute_forecasts(
-    conn: Connection, start: date, end: date, models: Sequence[str] = ()
+    snapshot: Snapshot, start: date, end: date, models: Sequence[str] = ()
 ) -> Forecasts:
     """Forecast the days ``[start, end)`` with the baselines and the Ridge or LEAR ``models``.
 
@@ -224,8 +246,10 @@ def compute_forecasts(
     specs = {name: SPECS[name] for name in dict.fromkeys(models)}
     history_start = min([first, *(spec.first_train_day(first) for spec in specs.values())])
     history = days_between(history_start, end)
-    target = training_targets(conn, history)
-    forecasts = forecast_baselines(conn, days_between(first, end))
+    target = training_targets(snapshot, history)
+    baselines = forecast_baselines(snapshot, days_between(first, end))
+    forecasts = baselines
+    frame = pd.DataFrame()
     runs: dict[str, WalkForwardResult] = {}
     if specs:
         groups = [
@@ -233,11 +257,11 @@ def compute_forecasts(
             for name in GROUPS
             if any(isinstance(spec, RidgeSpec) and name in spec.groups for spec in specs.values())
         ]
-        frame = build_features(conn, history, groups)
+        frame = build_features(snapshot, history, groups)
         if any(isinstance(spec, LearSpec) for spec in specs.values()):
             # One row per day, repeated on its quarter-hours: a day is complete for LEAR when all
             # of its inputs are known, as for Ridge.
-            inputs = build_lear_inputs(conn, history).drop(columns="available_at")
+            inputs = build_lear_inputs(snapshot, history).drop(columns="available_at")
             frame = frame.merge(inputs, on="day", how="left")
         frame["target"] = frame["ts_utc"].map(target)
         frame["fallback"] = frame["ts_utc"].map(forecasts.set_index("ts_utc")[REFERENCE])
@@ -245,32 +269,84 @@ def compute_forecasts(
             runs[name] = walk_forward(name, spec, frame, first, end)
             forecasts = forecasts.merge(runs[name].forecasts, on=["day", "ts_utc"], how="left")
     table = add_bands(forecasts, target, [*MODELS, *specs], start)
-    return Forecasts(table, target, runs)
+    return Forecasts(table, target, runs, frame, baselines)
 
 
-def run_backtest(
-    conn: Connection, start: date, end: date, out_dir: Path, models: Sequence[str] = ()
+def _header(run_id: int, git: GitState, cutoff: datetime, digest: str) -> str:
+    """Return the first line of the report: the run, the code and the data it used."""
+    commit = git.sha[:SHORT_HASH] + (" dirty" if git.dirty else "")
+    return (
+        f"Run {run_id}, git {commit}, data cut-off {cutoff.isoformat()}, data {digest[:SHORT_HASH]}"
+    )
+
+
+def run_backtest(  # noqa: PLR0913
+    conn: Connection,
+    start: date,
+    end: date,
+    out_dir: Path,
+    models: Sequence[str] = (),
+    *,
+    cutoff: datetime | None = None,
 ) -> Path:
     """Score the baselines and the Ridge or LEAR ``models`` on ``[start, end)``, return the report.
 
-    Writes ``report.md`` and ``forecasts.csv`` to ``out_dir / "<start>_<end>_<UTC time>"``, with
-    the time as ``YYYYMMDDTHHMMSSZ``, so a rerun never replaces an earlier result.
+    Reads only what was retrieved by ``cutoff`` (default: now), so a rerun with the same cut-off
+    reads the same data. Writes ``report.md`` and ``forecasts.csv`` to
+    ``out_dir / "<start>_<end>_<UTC time>"``, with the time as ``YYYYMMDDTHHMMSSZ``, so a rerun
+    never replaces an earlier result. The run (code, data hash, cost, scores and model configs) is
+    inserted in ``backtest_run`` and its tables in the same transaction as the report is written:
+    if the report cannot be written, nothing is recorded. The report starts with the run id.
     """
+    began = time.monotonic()
     if end > HOLDOUT_START:
         msg = (
             f"end {end} is after {HOLDOUT_START}: "
             "the holdout stays unseen until Phase 4 picks a model"
         )
         raise HoldoutError(msg)
-    result = compute_forecasts(conn, start, end, models)
+    # A run that cannot be traced is not worth computing.
+    git = git_state()
+    lock = lock_sha256()
+    snapshot = Snapshot(conn, cutoff or datetime.now(UTC))
+    result = compute_forecasts(snapshot, start, end, models)
     forecasts = result.table
-    actual = _actual_prices(conn, start, end)
-    text, overall = _report(start, end, forecasts, actual, result.runs)
+    actual = _actual_prices(snapshot, start, end)
+    text, overall, intervals = _report(start, end, forecasts, actual, result.runs)
+    digest = data_sha256(
+        {
+            "inputs": result.inputs,
+            "baselines": result.baselines,
+            "target": result.actual,
+            "actual": actual,
+        }
+    )
     folder = out_dir / f"{start}_{end}_{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
-    folder.mkdir(parents=True)
-    forecasts.to_csv(folder / "forecasts.csv", index=False)
-    report = folder / "report.md"
-    report.write_text(text, encoding="utf-8")
+    configs = {
+        **{name: {"kind": "baseline"} for name in MODELS},
+        **{name: model_config(SPECS[name]) for name in result.runs},
+    }
+    record = RunRecord(
+        git_sha=git.sha,
+        git_dirty=git.dirty,
+        lock_sha256=lock,
+        data_cutoff=snapshot.cutoff,
+        data_sha256=digest,
+        window_start=start,
+        window_end=end,
+        duration_seconds=time.monotonic() - began,
+        peak_memory_mb=peak_memory_mb(),
+        folder=folder.name,
+    )
+    with conn.transaction():
+        run_id = insert_run(conn, record, overall, intervals, configs)
+        folder.mkdir(parents=True)
+        forecasts.to_csv(folder / "forecasts.csv", index=False)
+        report = folder / "report.md"
+        report.write_text(
+            _header(run_id, git, snapshot.cutoff, digest) + "\n\n" + text, encoding="utf-8"
+        )
     for row in overall[overall["scope"] == "all"].itertuples():
         logger.info("%s: MAE %.2f, rMAE %.3f", row.model, row.mae, row.rmae)
+    logger.info("run %d recorded", run_id, extra={"run_id": run_id})
     return report

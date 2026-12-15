@@ -15,6 +15,7 @@ import psycopg
 from epp.features import GROUPS
 from epp.ingest import admie, henex, openmeteo
 from epp.ingest.availability import available_at
+from epp.store.observations import Snapshot
 from epp.timegrid import MARKET_TZ, day_bounds, days_between, issue_time
 
 MTU = date(2025, 10, 1)
@@ -28,6 +29,9 @@ WEATHER = openmeteo.SERIES_IDS
 INPUTS = tuple(dict.fromkeys(s for group in GROUPS.values() for s in group.series))
 # The series LEAR reads: the price, and the load and RES forecasts with their ISP copies.
 LEAR_INPUTS = (PRICE, *FORECASTS, admie.LOAD_ISP_SERIES, admie.RES_ISP_SERIES)
+
+# A cut-off after every row the tests store: the snapshot then filters nothing out.
+FAR_FUTURE = datetime(2100, 1, 1, tzinfo=UTC)
 
 Row = tuple[Any, ...]
 _COPY = (
@@ -120,3 +124,8 @@ def store(conn: psycopg.Connection[tuple[Any, ...]], rows: Iterator[Row]) -> Non
     with conn.cursor() as cursor, cursor.copy(_COPY) as copy:
         for row in rows:
             copy.write_row(row)
+
+
+def snapshot(conn: psycopg.Connection[tuple[Any, ...]], cutoff: datetime = FAR_FUTURE) -> Snapshot:
+    """Return the data of ``conn`` as retrieved by ``cutoff`` (default: all of it)."""
+    return Snapshot(conn, cutoff)
