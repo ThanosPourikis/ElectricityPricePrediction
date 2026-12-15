@@ -185,3 +185,20 @@ def test_no_complete_day_in_the_last_28_days_raises_too() -> None:
     frame.loc[gap & (frame["slot"] == 0), "target"] = np.nan
     with pytest.raises(TooFewTrainingDaysError, match="ridge"):
         _run(frame, first, first + timedelta(days=7))
+
+
+def test_the_ridge_forecasts_are_pinned_to_numbers_stored_from_before_lear_shared_the_walk() -> (
+    None
+):
+    frame, first = _history()
+    broken = first + timedelta(days=9)
+    frame.loc[(frame["day"] == broken) & (frame["slot"] == 5), "res_forecast"] = np.nan
+    result = _run(frame, first, first + timedelta(days=14))
+    forecast = result.forecasts["ridge"].to_numpy()
+    assert forecast.sum() == pytest.approx(74572.81195641878, rel=1e-12)
+    assert forecast[[0, 1000, -1]] == pytest.approx(
+        [-3.2449839358417334, -9.469361848894039, 7.4479050504479], rel=1e-12
+    )
+    assert result.penalties == [(first, 0.1), (first + timedelta(days=7), 0.1)]
+    assert result.fallback_days == [broken]
+    assert result.kept_inputs == []

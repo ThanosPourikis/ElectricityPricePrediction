@@ -13,6 +13,7 @@ dependencies = [
     "pyrate-limiter>=4.6.0",
     "requests>=2.34.2",
     "scikit-learn>=1.10.0",
+    "threadpoolctl>=3.8.0",
 ]
 
 [project.scripts]
@@ -55,8 +56,8 @@ plugins = ["pydantic.mypy"]
 files = ["src", "tests", "scripts"]
 
 [[tool.mypy.overrides]]
-# scikit-learn ships neither type hints nor a stubs package.
-module = ["sklearn.*"]
+# scikit-learn and threadpoolctl ship neither type hints nor a stubs package.
+module = ["sklearn.*", "threadpoolctl"]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]

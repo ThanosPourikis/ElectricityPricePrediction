@@ -1,4 +1,4 @@
-"""Run the baselines and the Ridge variants over a window, and write the report and forecasts."""
+"""Run the baselines, Ridge and LEAR over a window, and write the report and forecasts."""
 
 import logging
 from collections import Counter
@@ -8,6 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from statistics import median
 
+import numpy as np
 import pandas as pd
 
 from epp.backtest.bands import BAND_DAYS, add_bands
@@ -24,8 +25,12 @@ from epp.backtest.metrics import (
 from epp.backtest.walk_forward import WalkForwardResult, walk_forward
 from epp.errors import EppError
 from epp.features import GROUPS, build_features, training_targets
+from epp.features_lear import COLUMNS as LEAR_COLUMNS
+from epp.features_lear import build_lear_inputs
 from epp.ingest import henex
-from epp.models.ridge import SPECS
+from epp.models import SPECS
+from epp.models.lear import LearSpec
+from epp.models.ridge import RidgeSpec
 from epp.slots import expand_quarter_hours
 from epp.store.observations import Connection, read_as_of
 from epp.timegrid import MARKET_TZ, day_bounds, days_between
@@ -75,16 +80,16 @@ def _reading(first: str, second: str, p_value: float, statistic: float) -> str:
     return f"{better} has the lower error, and the difference is unlikely to be chance."
 
 
-def _pairs(models: list[str], ridge_models: list[str]) -> list[tuple[str, str]]:
-    """Return the pairs to test: each model against epf_naive, each other Ridge against ridge."""
+def _pairs(models: list[str], learned: list[str]) -> list[tuple[str, str]]:
+    """Return the pairs to test: each model against epf_naive, each other learner against ridge."""
     pairs = [(model, REFERENCE) for model in models if model != REFERENCE]
-    if "ridge" in ridge_models:
-        pairs += [(model, "ridge") for model in ridge_models if model != "ridge"]
+    if "ridge" in learned:
+        pairs += [(model, "ridge") for model in learned if model != "ridge"]
     return pairs
 
 
-def _ridge_tables(start: date, runs: dict[str, WalkForwardResult]) -> list[str]:
-    """Return the report sections on fallback days, penalties and training days, from ``start``.
+def _model_tables(start: date, runs: dict[str, WalkForwardResult]) -> list[str]:
+    """Return the report sections on fallback days, Ridge penalties, training days and LEAR inputs.
 
     Days and blocks before ``start`` are the warm-up of the bands and are not counted.
     """
@@ -103,17 +108,34 @@ def _ridge_tables(start: date, runs: dict[str, WalkForwardResult]) -> list[str]:
     for model, run in runs.items():
         counts_by_block = [days for block, days in run.training_days if block >= start]
         training_rows.append([model, str(min(counts_by_block)), f"{median(counts_by_block):g}"])
-    return [
+    kept_rows = [
+        [model, f"{np.mean([kept for block, kept in run.kept_inputs if block >= start]):.1f}"]
+        for model, run in runs.items()
+        if any(block >= start for block, _ in run.kept_inputs)
+    ]
+    tables = [
         "## Fallback days\n\nDays on which a feature of the model was missing, so its forecast is "
         "the EPF naive forecast.",
         _table(["model", "days"], fallback_rows),
-        "## Penalties\n\nThe Ridge penalty chosen before each block of 7 days, and how often.",
-        _table(["model", "penalty", "blocks"], penalty_rows),
+    ]
+    if penalty_rows:
+        tables += [
+            "## Penalties\n\nThe Ridge penalty chosen before each block of 7 days, and how often.",
+            _table(["model", "penalty", "blocks"], penalty_rows),
+        ]
+    if kept_rows:
+        tables += [
+            f"## Inputs kept\n\nThe mean number of inputs (of {len(LEAR_COLUMNS)}) with a non-zero "
+            "weight in a LEAR slot model, over the blocks of 7 days.",
+            _table(["model", "inputs kept"], kept_rows),
+        ]
+    tables += [
         "## Training days\n\nThe number of complete training days before each block of 7 days "
         "that is scored: the minimum and the median over the blocks. A comparison between two "
         "variants is only fair when these are close.",
         _table(["model", "minimum", "median"], training_rows),
     ]
+    return tables
 
 
 def _report(
@@ -167,12 +189,12 @@ def _report(
             "per Brussels hour. The pinball loss is the mean of the P10 and P90 losses. Coverage "
             "is the share of prices inside P10 to P90, 80% if the band is right.",
             _table(["scope", "model", "pinball loss", "coverage %"], band_rows),
-            *_ridge_tables(start, runs),
+            *_model_tables(start, runs),
             "## Diebold-Mariano tests\n\nOn the daily mean absolute errors, two-sided, "
             "Newey-West variance with 7 lags, normal distribution. Each model is tested against "
-            "epf_naive, and each other Ridge model against ridge. A negative statistic means "
-            "the first model is better. A p-value below 0.05 means the difference is unlikely "
-            "to be chance.",
+            "epf_naive, and each other Ridge or LEAR model against ridge. A negative statistic "
+            "means the first model is better. A p-value below 0.05 means the difference is "
+            "unlikely to be chance.",
             _table(["pair", "statistic", "p-value", "reading"], dm_rows),
         ]
     )
@@ -181,7 +203,7 @@ def _report(
 
 @dataclass(frozen=True)
 class Forecasts:
-    """The forecasts of the window with their bands, and the walk-forward run of each Ridge."""
+    """The forecasts of the window with their bands, and the walk-forward run of each model."""
 
     table: pd.DataFrame
     actual: pd.Series
@@ -191,7 +213,7 @@ class Forecasts:
 def compute_forecasts(
     conn: Connection, start: date, end: date, models: Sequence[str] = ()
 ) -> Forecasts:
-    """Forecast the days ``[start, end)`` with the baselines and the Ridge variants ``models``.
+    """Forecast the days ``[start, end)`` with the baselines and the Ridge or LEAR ``models``.
 
     The forecasts start ``BAND_DAYS`` before ``start``, so each day of the window has a band. The
     table has only the days of the window: ``day``, ``ts_utc``, one column per model and the
@@ -206,8 +228,17 @@ def compute_forecasts(
     forecasts = forecast_baselines(conn, days_between(first, end))
     runs: dict[str, WalkForwardResult] = {}
     if specs:
-        groups = [name for name in GROUPS if any(name in spec.groups for spec in specs.values())]
+        groups = [
+            name
+            for name in GROUPS
+            if any(isinstance(spec, RidgeSpec) and name in spec.groups for spec in specs.values())
+        ]
         frame = build_features(conn, history, groups)
+        if any(isinstance(spec, LearSpec) for spec in specs.values()):
+            # One row per day, repeated on its quarter-hours: a day is complete for LEAR when all
+            # of its inputs are known, as for Ridge.
+            inputs = build_lear_inputs(conn, history).drop(columns="available_at")
+            frame = frame.merge(inputs, on="day", how="left")
         frame["target"] = frame["ts_utc"].map(target)
         frame["fallback"] = frame["ts_utc"].map(forecasts.set_index("ts_utc")[REFERENCE])
         for name, spec in specs.items():
@@ -220,7 +251,7 @@ def compute_forecasts(
 def run_backtest(
     conn: Connection, start: date, end: date, out_dir: Path, models: Sequence[str] = ()
 ) -> Path:
-    """Score the baselines and the Ridge variants ``models`` on ``[start, end)``, return the report.
+    """Score the baselines and the Ridge or LEAR ``models`` on ``[start, end)``, return the report.
 
     Writes ``report.md`` and ``forecasts.csv`` to ``out_dir / "<start>_<end>_<UTC time>"``, with
     the time as ``YYYYMMDDTHHMMSSZ``, so a rerun never replaces an earlier result.

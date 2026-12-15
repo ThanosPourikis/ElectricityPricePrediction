@@ -123,7 +123,7 @@ def _positions(grid: pd.DataFrame, days: list[date]) -> npt.NDArray[np.intp]:
     return np.asarray(grid["day"].map({day: i for i, day in enumerate(days)}), dtype=np.intp)
 
 
-def _slots_or_nan(prices: pd.Series | None, day: date) -> npt.NDArray[np.float64]:
+def slots_or_nan(prices: pd.Series | None, day: date) -> npt.NDArray[np.float64]:
     """Return the 96 slots of ``day``, or all NaN if the day is not known for every quarter-hour."""
     if prices is not None:
         try:
@@ -133,7 +133,7 @@ def _slots_or_nan(prices: pd.Series | None, day: date) -> npt.NDArray[np.float64
     return np.full(SLOTS_PER_DAY, np.nan)
 
 
-def _latest_used(known: pd.DataFrame, *, before_day: bool) -> pd.Series:
+def latest_used(known: pd.DataFrame, *, before_day: bool) -> pd.Series:
     """Return the latest ``available_at`` per day of the rows a day uses.
 
     With ``before_day`` only the rows before the start of the day are used (the lags), otherwise
@@ -160,7 +160,7 @@ def _spread(known: pd.DataFrame, series: Sequence[str], grid: pd.DataFrame) -> _
     )
     index = pd.MultiIndex.from_arrays([grid["day"], grid["ts_utc"]])
     values = wide.reindex(columns=list(series)).reindex(index).set_axis(grid.index)
-    return values.astype(np.float64), _latest_used(known, before_day=False)
+    return values.astype(np.float64), latest_used(known, before_day=False)
 
 
 def _own_values(
@@ -178,12 +178,12 @@ def _price_columns(conn: Connection, days: list[date], grid: pd.DataFrame) -> _B
     for i, day in enumerate(days):
         rows = by_day.get(day)
         prices = None if rows is None else rows.set_index("ts_utc")["value"]
-        week = [_slots_or_nan(prices, day - timedelta(days=back)) for back in range(1, 8)]
+        week = [slots_or_nan(prices, day - timedelta(days=back)) for back in range(1, 8)]
         yesterday = week[0]
         values[i, :, 0], values[i, :, 1], values[i, :, 2] = week[0], week[1], week[6]
         values[i, :, 3], values[i, :, 4] = yesterday.mean(), yesterday.min()
         values[i, :, 5], values[i, :, 6] = yesterday.max(), np.mean(week)
-    return _by_slot(values, grid, days, PRICE_COLUMNS), _latest_used(known, before_day=True)
+    return _by_slot(values, grid, days, PRICE_COLUMNS), latest_used(known, before_day=True)
 
 
 def _calendar_columns(days: list[date], grid: pd.DataFrame) -> pd.DataFrame:
@@ -201,27 +201,37 @@ def _calendar_columns(days: list[date], grid: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def _forecasts(conn: Connection, days: list[date], grid: pd.DataFrame) -> _Built:
-    """Return the load and RES forecasts of the day, from the ISP copy where the file is missing.
+# The forecast file series of the load and of the RES, and their copy in the requirements file.
+FORECAST_PAIRS: Final = {
+    admie.LOAD_FORECAST_SERIES: admie.LOAD_ISP_SERIES,
+    admie.RES_FORECAST_SERIES: admie.RES_ISP_SERIES,
+}
+
+
+def choose_forecast_rows(known: pd.DataFrame) -> pd.DataFrame:
+    """Return the load and RES forecast rows to use, with the ISP copy renamed to the file series.
 
     A day uses the forecast file of a series if it has any of it known at its issue time, and
     otherwise the copy in the requirements file. Never a mix within a day. The ISP rows of a
-    day that uses the file are not used, so they do not count for ``available_at`` either.
+    day that uses the file are dropped, so they do not count for ``available_at`` either.
+    ``known`` holds the rows of every series of ``FORECAST_PAIRS``, and ``day`` is the day that
+    uses them.
     """
-    pairs = {
-        admie.LOAD_FORECAST_SERIES: admie.LOAD_ISP_SERIES,
-        admie.RES_FORECAST_SERIES: admie.RES_ISP_SERIES,
-    }
-    known = read_known_at_issue(conn, [*pairs, *pairs.values()], days)
     kept = known
-    for series, isp in pairs.items():
+    for series, isp in FORECAST_PAIRS.items():
         file_days = known.loc[known["series_id"] == series, "day"].unique()
         kept = kept[~((kept["series_id"] == isp) & kept["day"].isin(file_days))]
-    values, latest = _spread(kept, [*pairs, *pairs.values()], grid)
-    for series, isp in pairs.items():
-        file_days = known.loc[known["series_id"] == series, "day"].unique()
-        values[series] = values[series].where(grid["day"].isin(file_days), values[isp])
-    return values[list(pairs)], latest
+    return kept.assign(
+        series_id=kept["series_id"].replace(
+            dict(zip(FORECAST_PAIRS.values(), FORECAST_PAIRS, strict=True))
+        )
+    )
+
+
+def _forecasts(conn: Connection, days: list[date], grid: pd.DataFrame) -> _Built:
+    """Return the load and RES forecasts of the day, from the ISP copy where the file is missing."""
+    known = read_known_at_issue(conn, [*FORECAST_PAIRS, *FORECAST_PAIRS.values()], days)
+    return _spread(choose_forecast_rows(known), list(FORECAST_PAIRS), grid)
 
 
 def _base(conn: Connection, days: list[date], grid: pd.DataFrame) -> _Built:
@@ -261,8 +271,8 @@ def _henex(conn: Connection, days: list[date], grid: pd.DataFrame) -> _Built:
             continue
         wide = rows.pivot(index="ts_utc", columns="series_id", values="value")
         for j, name in enumerate(series):
-            values[i, :, j] = _slots_or_nan(wide.get(name), day - timedelta(days=1))
-    return _by_slot(values, grid, days, series), _latest_used(known, before_day=True)
+            values[i, :, j] = slots_or_nan(wide.get(name), day - timedelta(days=1))
+    return _by_slot(values, grid, days, series), latest_used(known, before_day=True)
 
 
 def _requirements(conn: Connection, days: list[date], grid: pd.DataFrame) -> _Built:
@@ -302,7 +312,11 @@ def build_features(conn: Connection, days: list[date], groups: Sequence[str]) ->
             columns, used = _BUILDERS[name](conn, days, grid)
             parts.append(columns)
             latest.append(used)
-    per_day = pd.concat(latest, axis=1).max(axis=1)
+    per_day = (
+        pd.concat(latest, axis=1).max(axis=1)
+        if latest
+        else pd.Series(pd.NaT, index=days, dtype="datetime64[ns, UTC]")
+    )
     grid["available_at"] = pd.to_datetime(
         per_day.reindex(grid["day"]).set_axis(grid.index), utc=True
     )
