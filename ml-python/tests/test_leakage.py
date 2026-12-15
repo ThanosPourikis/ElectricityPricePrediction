@@ -3,13 +3,14 @@
 Each test stores a history, reads it, then rewrites the future and reads again.
 """
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import pandas as pd
 import psycopg
 import pytest
 
+from epp.backtest.baselines import forecast_baselines
 from epp.ingest.henex import SERIES_ID as PRICE
 from epp.store.observations import read_known_at_issue, write_issued
 from epp.timegrid import MARKET_TZ, Point, day_bounds, days_between, issue_time
@@ -88,8 +89,14 @@ def test_a_value_published_exactly_at_the_issue_time_is_known(conn: Conn) -> Non
     assert read_known_at_issue(conn, [PRICE], [day]).empty
 
 
-def test_issue_time_follows_athens_clock_changes() -> None:
-    assert issue_time(date(2025, 1, 15)) == datetime(2025, 1, 14, 8, tzinfo=UTC)
-    assert issue_time(date(2025, 7, 15)) == datetime(2025, 7, 14, 7, tzinfo=UTC)
-    # Issued on the day of the change, after it happened.
-    assert issue_time(date(2025, 3, 31)) == datetime(2025, 3, 30, 7, tzinfo=UTC)
+@pytest.mark.parametrize("day", DAYS, ids=str)
+def test_baselines_ignore_values_published_after_the_issue_time(conn: Conn, day: date) -> None:
+    _store_history(conn, day)
+    before = forecast_baselines(conn, [day])
+    assert before[["yesterday", "last_week", "epf_naive"]].notna().all().all()
+    # Test only: the store itself never updates a row.
+    changed = conn.execute(
+        "UPDATE observation SET value = value * -7 - 13 WHERE available_at > %s", (issue_time(day),)
+    ).rowcount
+    assert changed > 0
+    pd.testing.assert_frame_equal(before, forecast_baselines(conn, [day]))

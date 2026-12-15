@@ -225,3 +225,13 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Decision: the live workflow is removed. `make test-live` runs the live test locally, before a change to ingestion is merged. From Phase 5, the daily ingest on the home server and its missed-job alert check the live sources every day.
 - Evidence: the 403 above. GitHub advises against self-hosted runners on public repositories, and a runner would be one more service on the home server for a check the daily ingest already makes.
 - Revisit when: HEnEx stops blocking GitHub runners, or ingestion changes often enough that a scheduled check before Phase 5 is worth a runner.
+
+### DEC-021: Development window to 2026-06, holdout from 2026-07
+
+- Status: Accepted
+- Date: 2026-12-15
+- Area: ml
+- Context: Phase 3 planned to backtest 2024-2025. Prices are hourly until 2025-09-30 and 15 minute from 2025-10-01, and the market changed over this time.
+- Decision: models are built and compared on a development window, 2024-01-01 to 2026-06-30. The delivery days from 2026-07-01 are a holdout that stays unseen until Phase 4 picks a model; `epp backtest` refuses a window that ends after 2026-07-01.
+- Evidence: 2024-2025 has only 3 months of 15 minute prices, while this window has 9. Intervals with a price at or below zero are 0.3% in 2024, 3.5% in 2025 and 14.6% in the first half of 2026, so 2025 alone does not represent the current market. Before the holdout was set, yearly price statistics (mean, spread, share at or below zero) were looked at for all of 2026; no forecast has been scored on the holdout.
+- Revisit when: the holdout has been used, or the market changes again so that the window no longer represents it.

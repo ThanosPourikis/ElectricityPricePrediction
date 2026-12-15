@@ -5,6 +5,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import psycopg
 import pytest
 import responses
@@ -20,12 +21,13 @@ from helpers import (
 from requests import PreparedRequest
 from test_henex import ARCHIVE_PAGE, _zip
 
+from epp.backtest.run import run_backtest
 from epp.errors import StoreError
 from epp.ingest import henex, openmeteo, pipeline
 from epp.ingest.openmeteo import SERIES_IDS, OpenMeteoClient, series_id
 from epp.ingest.web import make_session
 from epp.store.observations import read_as_of, write_issued
-from epp.timegrid import Point
+from epp.timegrid import MARKET_TZ, Point, day_bounds, days_between, issue_time
 
 pytestmark = pytest.mark.integration
 
@@ -282,3 +284,35 @@ def test_series_missing_from_the_table_is_a_store_error(conn: Conn) -> None:
         conn.execute("DELETE FROM series WHERE id = %s", (PRICE,))
         with pytest.raises(StoreError, match=rf"write_issued.*{PRICE}.*ForeignKey"):
             write_issued(conn, PRICE, points, V1, RETRIEVED)
+
+
+def test_run_backtest_writes_the_report_over_the_change_to_15_minutes(
+    conn: Conn, tmp_path: Path
+) -> None:
+    rng = np.random.default_rng(1)
+    first, start, end = date(2025, 9, 8), date(2025, 9, 15), date(2025, 11, 24)
+    for day in days_between(first, end):
+        begin, finish = day_bounds(day, MARKET_TZ)
+        # Hourly before 2025-10-01 and every 15 minutes from then on, out at 14:20 on D-1.
+        minutes = 60 if day < date(2025, 10, 1) else 15
+        count = int((finish - begin) / timedelta(minutes=minutes))
+        points = [
+            Point(begin + timedelta(minutes=minutes * i), float(rng.normal(100, 20)), minutes)
+            for i in range(count)
+        ]
+        published = issue_time(day) + timedelta(hours=4, minutes=20)
+        write_issued(conn, PRICE, points, published, published)
+
+    report = run_backtest(conn, start, end, tmp_path)
+
+    assert report == tmp_path / "2025-09-15_2025-11-24" / "report.md"
+    text = report.read_text(encoding="utf-8")
+    assert "70 days, 70 scored and 0 excluded" in text
+    for heading in ("## Scores", "## MAE per hour", "## Diebold-Mariano tests"):
+        assert heading in text
+    assert "| before 2025-10-01 | epf_naive |" in text
+    assert "| from 2025-10-01 | epf_naive |" in text
+    assert "yesterday vs last_week" in text
+    # 69 days of 96 quarter-hours and 2025-10-26 with 100, plus the header.
+    csv = report.with_name("forecasts.csv").read_text(encoding="utf-8").splitlines()
+    assert len(csv) == 69 * 96 + 100 + 1

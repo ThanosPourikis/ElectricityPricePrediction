@@ -6,7 +6,14 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from epp.timegrid import MARKET_TZ, Point, day_bounds, delivery_day, expand_to_quarter_hours
+from epp.timegrid import (
+    MARKET_TZ,
+    Point,
+    day_bounds,
+    delivery_day,
+    expand_to_quarter_hours,
+    issue_time,
+)
 
 ATHENS = ZoneInfo("Europe/Athens")
 ZONES = st.sampled_from([MARKET_TZ, ATHENS])
@@ -84,3 +91,10 @@ def test_brussels_and_athens_boundaries_differ_by_one_hour() -> None:
     brussels = day_bounds(date(2025, 10, 1), MARKET_TZ)[0]
     athens = day_bounds(date(2025, 10, 1), ATHENS)[0]
     assert brussels - athens == timedelta(hours=1)
+
+
+def test_issue_time_follows_athens_clock_changes() -> None:
+    assert issue_time(date(2025, 1, 15)) == datetime(2025, 1, 14, 8, tzinfo=UTC)
+    assert issue_time(date(2025, 7, 15)) == datetime(2025, 7, 14, 7, tzinfo=UTC)
+    # Issued on the day of the change, after it happened.
+    assert issue_time(date(2025, 3, 31)) == datetime(2025, 3, 30, 7, tzinfo=UTC)

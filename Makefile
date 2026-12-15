@@ -4,7 +4,7 @@ UV := uv --directory ml-python
 COMPOSE := docker compose -f deploy/docker-compose.yml --env-file deploy/.env
 SOURCE ?= all
 
-.PHONY: help setup lint fmt test test-integration test-live audit lint-workflows verify migrate ingest
+.PHONY: help setup lint fmt test test-integration test-live audit lint-workflows verify migrate ingest backtest
 
 help: ## List the recipes
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -48,3 +48,8 @@ ingest: ## Ingest data: make ingest SOURCE=all|henex|admie|openmeteo START=YYYY-
 	@test -n "$(END)" || { echo "END is required, e.g. END=2025-10-27"; exit 1; }
 	@$(MAKE) --no-print-directory migrate
 	$(UV) run epp ingest --source $(SOURCE) --start $(START) --end $(END)
+
+backtest: START ?= 2024-01-01
+backtest: END ?= 2026-07-01
+backtest: ## Score the baselines on the delivery days [START, END): make backtest START=YYYY-MM-DD END=YYYY-MM-DD
+	$(UV) run epp backtest --start $(START) --end $(END)

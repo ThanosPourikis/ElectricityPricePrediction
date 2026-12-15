@@ -7,6 +7,7 @@ from collections.abc import Callable, Sequence
 from datetime import date
 
 from epp import __version__
+from epp.backtest.run import run_backtest
 from epp.config import Settings, get_settings
 from epp.errors import EppError
 from epp.ingest.openmeteo import OpenMeteoClient
@@ -41,6 +42,11 @@ def _build_parser() -> argparse.ArgumentParser:
     ingest.add_argument("--source", choices=SOURCES, required=True)
     ingest.add_argument("--start", type=_iso_date, required=True, help="first delivery day")
     ingest.add_argument("--end", type=_iso_date, required=True, help="end delivery day, exclusive")
+    backtest = subparsers.add_parser("backtest", help="score the baseline forecasts")
+    backtest.add_argument("--start", type=_iso_date, required=True, help="first delivery day")
+    backtest.add_argument(
+        "--end", type=_iso_date, required=True, help="end delivery day, exclusive"
+    )
     return parser
 
 
@@ -66,6 +72,18 @@ def _run_ingest(settings: Settings, source: str, start: date, end: date) -> list
                     logger.exception("ingest of %s failed", name)
                     failed.append(name)
     return failed
+
+
+def _run_backtest(settings: Settings, start: date, end: date) -> int:
+    """Score the baselines and log where the report is. Returns the exit code."""
+    try:
+        with connect(settings) as conn:
+            report = run_backtest(conn, start, end, settings.data_dir / "backtests")
+    except EppError:
+        logger.exception("backtest failed")
+        return 1
+    logger.info("backtest report written to %s", report)
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -95,6 +113,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             logger.error("ingest failed for: %s", ", ".join(failed))
             return 1
         return 0
+
+    if args.command == "backtest":
+        if args.end <= args.start:
+            parser.error("--end must be after --start")
+        return _run_backtest(settings, args.start, args.end)
 
     parser.print_help()
     return 0
