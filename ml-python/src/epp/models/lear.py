@@ -12,7 +12,7 @@ nothing else. The forecast is transformed back to EUR/MWh.
 import warnings
 from dataclasses import dataclass
 from datetime import date
-from typing import Final, Self
+from typing import Final
 
 import numpy as np
 import numpy.typing as npt
@@ -22,12 +22,11 @@ from threadpoolctl import threadpool_limits
 
 from epp.features_lear import DOW_COLUMNS
 from epp.models.ridge import window_start
+from epp.models.scaling import RobustAsinh, transform_inputs
 
 # Fewer complete training days than this is an error: the penalty by AIC needs more days than the
 # 247 inputs, and a fit on a few more is noise.
 MIN_TRAIN_DAYS: Final = 300
-# The MAD of a normal distribution is 0.6745 times its standard deviation.
-MAD_TO_STD: Final = 0.6745
 # The iteration limit of the Lasso, as in the reference implementation.
 LASSO_MAX_ITER: Final = 2500
 
@@ -53,32 +52,6 @@ SPECS: Final = {
 
 
 @dataclass(frozen=True)
-class RobustAsinh:
-    """Centre on the median, divide by the scaled MAD, then asinh, per column.
-
-    A column with MAD 0 is centred only (its divisor is 1).
-    """
-
-    centre: Floats
-    scale: Floats
-
-    @classmethod
-    def fit(cls, values: Floats) -> Self:
-        """Fit the median and the scaled MAD of every column of ``values``."""
-        centre = np.median(values, axis=0)
-        mad = np.median(np.abs(values - centre), axis=0) / MAD_TO_STD
-        return cls(centre, np.where(mad == 0.0, 1.0, mad))
-
-    def forward(self, values: Floats) -> Floats:
-        """Return the transformed ``values``."""
-        return np.asarray(np.arcsinh((values - self.centre) / self.scale), dtype=np.float64)
-
-    def inverse(self, values: Floats) -> Floats:
-        """Return the ``values`` that ``forward`` turns into ``values``."""
-        return np.asarray(np.sinh(values) * self.scale + self.centre, dtype=np.float64)
-
-
-@dataclass(frozen=True)
 class SlotModel:
     """The transforms and the linear weights of one slot."""
 
@@ -89,17 +62,11 @@ class SlotModel:
 
     def predict(self, features: Floats) -> Floats:
         """Return the forecast in EUR/MWh of each row of ``features``."""
-        z = _transform(self.inputs, features) @ self.weights + self.intercept
+        z = transform_inputs(self.inputs, features) @ self.weights + self.intercept
         return self.target.inverse(z[:, None])[:, 0]
 
 
 Slots = dict[int, SlotModel]
-
-
-def _transform(inputs: RobustAsinh, features: Floats) -> Floats:
-    """Scale every column but the weekday dummies at the end."""
-    split = features.shape[1] - len(DOW_COLUMNS)
-    return np.hstack([inputs.forward(features[:, :split]), features[:, split:]])
 
 
 def _solve_slot(centred_x: Floats, centred_y: Floats, gram: Floats, noise: float) -> Floats:
@@ -133,7 +100,7 @@ def _fit_group(features: Floats, targets: Floats) -> list[SlotModel]:
     split = features.shape[1] - len(DOW_COLUMNS)
     inputs = RobustAsinh.fit(features[:, :split])
     scaled = RobustAsinh.fit(targets)
-    x = _transform(inputs, features)
+    x = transform_inputs(inputs, features)
     y = scaled.forward(targets)
     x_mean, y_mean = x.mean(axis=0), y.mean(axis=0)
     centred_x, centred_y = x - x_mean, y - y_mean

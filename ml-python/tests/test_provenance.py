@@ -140,6 +140,18 @@ def test_the_model_config_has_the_kind_and_every_setting() -> None:
     assert model_config(SPECS["ridge_long"])["train_days"] is None
 
 
+def test_the_model_config_of_a_ddnn_has_its_kind_fixed_settings_seeds_and_device() -> None:
+    config = model_config(SPECS["ddnn_long"])
+    assert config["kind"] == "ddnn"
+    assert config["train_days"] == 1460
+    settings = config["settings"]
+    assert settings["seeds"] == [0, 1, 2, 3]
+    assert settings["members"] == 4
+    assert settings["max_epochs"] == 1500
+    assert settings["device"] in ("cpu", "cuda")
+    json.dumps(config)
+
+
 def test_the_model_config_of_a_tree_model_has_its_kind_library_and_fixed_settings() -> None:
     config = model_config(SPECS["xgboost_henex"])
     assert config["kind"] == "trees"

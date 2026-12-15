@@ -23,7 +23,7 @@ from epp.features_lear import COLUMNS, build_lear_inputs
 from epp.ingest import admie, openmeteo
 from epp.ingest.availability import available_at
 from epp.ingest.henex import SERIES_ID as PRICE
-from epp.models import SPECS, lear, trees
+from epp.models import SPECS, ddnn, ddnn_net, lear, trees
 from epp.store.observations import read_known_at_issue, write_issued
 from epp.timegrid import MARKET_TZ, Point, day_bounds, days_between, issue_time
 
@@ -225,16 +225,21 @@ def test_later_vintages_change_no_lear_input_forecast_or_band(
     monkeypatch.setattr(walk_forward, "BLOCK_DAYS", BAND_DAYS + 14)
     monkeypatch.setattr(lear, "LassoLarsIC", partial(LassoLarsIC, max_iter=10))
     monkeypatch.setitem(SPECS, "lear_short", lear.LearSpec(LEAR_TEST_MIN_DAYS + 6))
+    # The DDNN has the inputs of LEAR: two members and a few epochs, the rest is real.
+    monkeypatch.setattr(ddnn, "MIN_TRAIN_DAYS", LEAR_TEST_MIN_DAYS)
+    monkeypatch.setattr(ddnn, "MEMBERS", 2)
+    monkeypatch.setattr(ddnn_net, "MAX_EPOCHS", 10)
+    monkeypatch.setitem(SPECS, "ddnn", ddnn.DdnnSpec(LEAR_TEST_MIN_DAYS + 6))
+    models = ["lear_short", "ddnn"]
     first = day - timedelta(days=LEAR_HISTORY_DAYS)
     store(conn, history(first, day + timedelta(days=3), 0, LEAR_INPUTS))
     inputs_before = build_lear_inputs(snapshot(conn), [day])
-    forecast_before = compute_forecasts(
-        snapshot(conn), day, day + timedelta(days=1), ["lear_short"]
-    ).table
+    forecast_before = compute_forecasts(snapshot(conn), day, day + timedelta(days=1), models).table
     assert not inputs_before[list(COLUMNS)].isna().any().any()
     assert inputs_before["available_at"].notna().all()
     assert (inputs_before["available_at"] <= issue_time(day)).all()
-    assert forecast_before[["lear_short", "lear_short_p10", "lear_short_p90"]].notna().all().all()
+    bands = [f"{model}{suffix}" for model in models for suffix in ("", "_p10", "_p90")]
+    assert forecast_before[bands].notna().all().all()
     # One minute and three days after the issue time, for the last 70 days up to two days after
     # the day: every version of the price, load and RES forecasts that came out too late, D-1 and
     # D-7 included.
@@ -244,7 +249,5 @@ def test_later_vintages_change_no_lear_input_forecast_or_band(
     after_days = issue_time(day) + timedelta(days=3)
     _store_known_at(conn, later, LEAR_INPUTS, after_days, lambda _s, i: -987_654.0 - i)
     pd.testing.assert_frame_equal(inputs_before, build_lear_inputs(snapshot(conn), [day]))
-    forecast_after = compute_forecasts(
-        snapshot(conn), day, day + timedelta(days=1), ["lear_short"]
-    ).table
+    forecast_after = compute_forecasts(snapshot(conn), day, day + timedelta(days=1), models).table
     pd.testing.assert_frame_equal(forecast_before, forecast_after)

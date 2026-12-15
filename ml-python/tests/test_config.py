@@ -13,11 +13,20 @@ def test_defaults() -> None:
     assert settings.log_max_bytes == 5_000_000
     assert settings.log_backup_count == 5
     assert settings.data_dir == Path("data")
+    assert settings.ddnn_device == "cpu"
 
 
 def test_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EPP_LOG_LEVEL", "DEBUG")
     assert get_settings().log_level == "DEBUG"
+
+
+def test_the_ddnn_device_is_cpu_or_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EPP_DDNN_DEVICE", "cuda")
+    assert get_settings().ddnn_device == "cuda"
+    monkeypatch.setenv("EPP_DDNN_DEVICE", "tpu")
+    with pytest.raises(ValidationError):
+        get_settings()
 
 
 def test_invalid_level_rejected(monkeypatch: pytest.MonkeyPatch) -> None:

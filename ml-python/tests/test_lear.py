@@ -17,12 +17,12 @@ from epp.models import lear as lear_module
 from epp.models.lear import (
     MIN_TRAIN_DAYS,
     LearSpec,
-    RobustAsinh,
     fit_slots,
     mean_kept,
     predict_slots,
 )
 from epp.models.ridge import HISTORY_START
+from epp.models.scaling import RobustAsinh, transform_inputs
 
 SLOTS = 4
 WIDTH = 5 + len(DOW_COLUMNS)
@@ -123,7 +123,7 @@ def test_the_weekday_dummies_are_not_scaled() -> None:
     model = models[0]
     assert len(model.inputs.centre) == WIDTH - 7
     probe = features[:5].copy()
-    scaled = lear_module._transform(model.inputs, probe)
+    scaled = transform_inputs(model.inputs, probe)
     np.testing.assert_array_equal(scaled[:, -7:], probe[:, -7:])
     assert not np.allclose(scaled[:, :-7], probe[:, :-7])
 

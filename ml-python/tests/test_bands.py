@@ -115,3 +115,26 @@ def test_the_repeated_autumn_hour_pools_its_eight_errors() -> None:
     # Brussels hour 2 of the autumn day holds the errors 8 to 15: quantiles 8.7 and 14.3.
     np.testing.assert_allclose(hour_two["m_p10"], FORECAST + 8.7)
     np.testing.assert_allclose(hour_two["m_p90"], FORECAST + 14.3)
+
+
+def test_a_model_with_its_own_band_keeps_it_and_a_fallback_day_gets_the_naive_band() -> None:
+    forecasts, actual = _frame()
+    forecasts["epf_naive"] = forecasts["m"] + 5.0
+    day = forecasts["day"]
+    fallback, own = START + timedelta(days=58), START + timedelta(days=59)
+    # A model that forecasts a distribution: its band is its own, and it fell back on one day.
+    forecasts["d"] = np.where(day == fallback, forecasts["epf_naive"], forecasts["m"] + 1.0)
+    forecasts["d_p10"] = np.where(day == fallback, np.nan, forecasts["d"] - 3.0)
+    forecasts["d_p90"] = np.where(day == fallback, np.nan, forecasts["d"] + 4.0)
+    result = add_bands(forecasts, actual, ["epf_naive", "m", "d"], fallback)
+    mine = result[result["day"] == own]
+    np.testing.assert_array_equal(mine["d_p10"], mine["d"] - 3.0)
+    np.testing.assert_array_equal(mine["d_p90"], mine["d"] + 4.0)
+    naive = result[result["day"] == fallback]
+    np.testing.assert_array_equal(naive["d"], naive["epf_naive"])
+    np.testing.assert_array_equal(naive["d_p10"], naive["epf_naive_p10"])
+    np.testing.assert_array_equal(naive["d_p90"], naive["epf_naive_p90"])
+    # The others still get the band of their past errors.
+    assert not np.allclose(mine["m_p10"], mine["m"] - 3.0)
+    assert result[["d_p10", "d_p90", "m_p10", "m_p90"]].notna().all().all()
+    assert list(result.columns).count("d_p10") == 1

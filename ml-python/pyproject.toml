@@ -33,6 +33,31 @@ dev = [
     "testcontainers>=4.15.0",
     "types-requests>=2.33.0.20261030",
 ]
+# torch for the DDNN, in two builds that never install together: the CPU build (CI and machines
+# without an NVIDIA GPU, the default) and the CUDA build. See [tool.uv] below and the README.
+deep-cpu = ["torch>=2.15.0"]
+deep-gpu = ["torch>=2.15.0"]
+
+[tool.uv]
+default-groups = ["dev", "deep-cpu"]
+conflicts = [[{ group = "deep-cpu" }, { group = "deep-gpu" }]]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", group = "deep-cpu" },
+    # No CUDA build exists for macOS.
+    { index = "pytorch-cuda", group = "deep-gpu", marker = "sys_platform != 'darwin'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cuda"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
 
 [build-system]
 requires = ["uv_build>=0.13.15,<0.14.0"]

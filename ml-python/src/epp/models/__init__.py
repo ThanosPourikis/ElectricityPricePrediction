@@ -2,8 +2,8 @@
 
 from typing import Final
 
-from epp.models import lear, ridge, trees
+from epp.models import ddnn, lear, ridge, trees
 
-Spec = ridge.RidgeSpec | lear.LearSpec | trees.TreeSpec
+Spec = ridge.RidgeSpec | lear.LearSpec | trees.TreeSpec | ddnn.DdnnSpec
 
-SPECS: Final[dict[str, Spec]] = {**ridge.SPECS, **lear.SPECS, **trees.SPECS}
+SPECS: Final[dict[str, Spec]] = {**ridge.SPECS, **lear.SPECS, **trees.SPECS, **ddnn.SPECS}

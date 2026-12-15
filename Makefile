@@ -1,35 +1,45 @@
 # Run `make` with no target to list the recipes. Recipes run from the repo root.
 .DEFAULT_GOAL := help
 UV := uv --directory ml-python
+# The torch build of the DDNN: cpu (CI and machines without an NVIDIA GPU) or gpu (CUDA). Every
+# recipe syncs to the same groups, so none swaps one build for the other. Use a GPU with
+# `make setup TORCH=gpu`, and set TORCH=gpu in your shell (export TORCH=gpu) for the later recipes.
+TORCH ?= cpu
+GROUPS := --no-default-groups --group dev --group deep-$(TORCH)
+RUN := $(UV) run $(GROUPS)
 COMPOSE := docker compose -f deploy/docker-compose.yml --env-file deploy/.env
 SOURCE ?= all
+
+ifeq ($(filter $(TORCH),cpu gpu),)
+$(error TORCH must be cpu or gpu, not "$(TORCH)")
+endif
 
 .PHONY: help setup lint fmt test test-integration test-live audit lint-workflows verify migrate ingest backtest
 
 help: ## List the recipes
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-16s %s\n", $$1, $$2}'
 
-setup: ## Install locked dependencies and the git hooks
-	$(UV) sync --locked
+setup: ## Install locked dependencies (TORCH=cpu or gpu, default cpu) and the git hooks
+	$(UV) sync --locked $(GROUPS)
 	uvx pre-commit install
 
 lint: ## Lint, format check and type check
-	$(UV) run ruff check .
-	$(UV) run ruff format --check .
-	$(UV) run mypy
+	$(RUN) ruff check .
+	$(RUN) ruff format --check .
+	$(RUN) mypy
 
 fmt: ## Apply formatting and autofixes
-	$(UV) run ruff format .
-	$(UV) run ruff check --fix .
+	$(RUN) ruff format .
+	$(RUN) ruff check --fix .
 
 test: ## Run the unit tests with a coverage report
-	$(UV) run pytest
+	$(RUN) pytest
 
 test-integration: ## Run the integration tests (needs Docker: Postgres and dbmate containers)
-	$(UV) run pytest -m integration
+	$(RUN) pytest -m integration
 
 test-live: ## Run the live tests against the real APIs (needs Docker and the network)
-	$(UV) run pytest -m live
+	$(RUN) pytest -m live
 
 audit: ## Audit the locked dependencies for known vulnerabilities (uv audit is a preview feature)
 	$(UV) audit --locked --preview-features audit-command
@@ -47,9 +57,9 @@ ingest: ## Ingest data: make ingest SOURCE=all|henex|admie|openmeteo START=YYYY-
 	@test -n "$(START)" || { echo "START is required, e.g. START=2025-10-25"; exit 1; }
 	@test -n "$(END)" || { echo "END is required, e.g. END=2025-10-27"; exit 1; }
 	@$(MAKE) --no-print-directory migrate
-	$(UV) run epp ingest --source $(SOURCE) --start $(START) --end $(END)
+	$(RUN) epp ingest --source $(SOURCE) --start $(START) --end $(END)
 
 backtest: START ?= 2024-01-01
 backtest: END ?= 2026-07-01
-backtest: ## Score the baselines and MODELS (Ridge, LEAR and tree names) on [START, END): make backtest START=YYYY-MM-DD END=YYYY-MM-DD MODELS="ridge ridge_full" CUTOFF=2026-12-15T17:00:00+02:00
-	$(UV) run epp backtest --start $(START) --end $(END) $(if $(MODELS),--models $(MODELS)) $(if $(CUTOFF),--data-cutoff $(CUTOFF))
+backtest: ## Score the baselines and MODELS (Ridge, LEAR, tree and DDNN names) on [START, END): make backtest START=YYYY-MM-DD END=YYYY-MM-DD MODELS="ridge ridge_full" CUTOFF=2026-12-15T17:00:00+02:00
+	$(RUN) epp backtest --start $(START) --end $(END) $(if $(MODELS),--models $(MODELS)) $(if $(CUTOFF),--data-cutoff $(CUTOFF))
