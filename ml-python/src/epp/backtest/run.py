@@ -1,4 +1,4 @@
-"""Run the baselines and the Ridge, LEAR and tree models over a window, write the report."""
+"""Run the baselines and the Ridge, LEAR, tree and DDNN models over a window, write the report."""
 
 import logging
 import time
@@ -38,7 +38,9 @@ from epp.features import GROUPS, build_features, training_targets
 from epp.features_lear import COLUMNS as LEAR_COLUMNS
 from epp.features_lear import build_lear_inputs
 from epp.ingest import henex
-from epp.models import SPECS
+from epp.models import SPECS, ddnn
+from epp.models.ddnn import MAX_EPOCHS, DdnnSpec
+from epp.models.ddnn import SPECS as DDNN_SPECS
 from epp.models.lear import LearSpec
 from epp.models.ridge import RidgeSpec
 from epp.models.trees import MAX_TREES, TreeSpec
@@ -99,17 +101,19 @@ def _reading(first: str, second: str, p_value: float, statistic: float) -> str:
 
 def _pairs(models: list[str], learned: list[str]) -> list[tuple[str, str]]:
     """Return the pairs to test: each model against epf_naive, each other learner against ridge, and
-    each tree model against lear."""
+    each tree or DDNN model against lear."""
     pairs = [(model, REFERENCE) for model in models if model != REFERENCE]
     if "ridge" in learned:
         pairs += [(model, "ridge") for model in learned if model != "ridge"]
     if "lear" in learned:
-        pairs += [(model, "lear") for model in learned if model in TREE_SPECS]
+        pairs += [
+            (model, "lear") for model in learned if model in TREE_SPECS or model in DDNN_SPECS
+        ]
     return pairs
 
 
 def _model_tables(start: date, runs: dict[str, WalkForwardResult]) -> list[str]:
-    """Return the report sections on fallback days, Ridge penalties, LEAR inputs, trees and days.
+    """Return the report sections on fallback days, penalties, LEAR inputs, trees, epochs, days.
 
     Days and blocks before ``start`` are the warm-up of the bands and are not counted.
     """
@@ -145,6 +149,18 @@ def _model_tables(start: date, runs: dict[str, WalkForwardResult]) -> list[str]:
                     str(max(counts_by_block)),
                 ]
             )
+    epoch_rows = []
+    for model, run in runs.items():
+        epochs_by_block = [count for block, count in run.epochs if block >= start]
+        if epochs_by_block:
+            epoch_rows.append(
+                [
+                    model,
+                    f"{min(epochs_by_block):.1f}",
+                    f"{median(epochs_by_block):.1f}",
+                    f"{max(epochs_by_block):.1f}",
+                ]
+            )
     tables = [
         "## Fallback days\n\nDays on which a feature of the model was missing, so its forecast is "
         "the EPF naive forecast.",
@@ -167,6 +183,14 @@ def _model_tables(start: date, runs: dict[str, WalkForwardResult]) -> list[str]:
             f"by early stopping (at most {MAX_TREES}): the minimum, the median and the maximum "
             f"over the blocks. A maximum of {MAX_TREES} means the search hit its upper limit.",
             _table(["model", "minimum", "median", "maximum"], tree_rows),
+        ]
+    if epoch_rows:
+        tables += [
+            "## Epochs\n\nThe number of epochs of the weights a DDNN kept (the best epoch of each "
+            "member, averaged over its members), per block of 7 days that is scored: the minimum, "
+            f"the median and the maximum over the blocks. A maximum near {MAX_EPOCHS} means the "
+            "training hit its upper limit.",
+            _table(["model", "minimum", "median", "maximum"], epoch_rows),
         ]
     tables += [
         "## Training days\n\nThe number of complete training days before each block of 7 days "
@@ -201,6 +225,14 @@ def _report(
         for hour, row in hourly_mae(forecasts, actual).iterrows()
     ]
     intervals = interval_scores(forecasts, actual)
+    own = [model for model, run in runs.items() if f"{model}_p10" in run.forecasts.columns]
+    own_text = (
+        f" {', '.join(own)} {'has' if len(own) == 1 else 'have'} its own band: the 10%, 50% and "
+        "90% quantiles of its forecast distribution, and the band of the EPF naive forecast on a "
+        "day that fell back."
+        if own
+        else ""
+    )
     band_rows = [
         [str(r.scope), str(r.model), f"{r.pinball:.2f}", f"{r.coverage:.1f}"]
         for r in intervals.itertuples()
@@ -227,7 +259,7 @@ def _report(
             "## Prediction intervals\n\nThe band of a day is the forecast plus the 10% and 90% "
             "quantiles of the model's own errors (actual minus forecast) in the 56 days before it, "
             "per Brussels hour. The pinball loss is the mean of the P10 and P90 losses. Coverage "
-            "is the share of prices inside P10 to P90, 80% if the band is right.",
+            "is the share of prices inside P10 to P90, 80% if the band is right." + own_text,
             _table(["scope", "model", "pinball loss", "coverage %"], band_rows),
             *_model_tables(start, runs),
             "## Diebold-Mariano tests\n\nOn the daily mean absolute errors, two-sided, "
@@ -260,7 +292,7 @@ class Forecasts:
 def compute_forecasts(
     snapshot: Snapshot, start: date, end: date, models: Sequence[str] = ()
 ) -> Forecasts:
-    """Forecast the days ``[start, end)`` with the baselines and the Ridge, LEAR or tree ``models``.
+    """Forecast the days ``[start, end)`` with the baselines and the learned ``models``.
 
     The forecasts start ``BAND_DAYS`` before ``start``, so each day of the window has a band. The
     table has only the days of the window: ``day``, ``ts_utc``, one column per model and the
@@ -269,6 +301,8 @@ def compute_forecasts(
     """
     first = start - timedelta(days=BAND_DAYS)
     specs = {name: SPECS[name] for name in dict.fromkeys(models)}
+    if any(isinstance(spec, DdnnSpec) for spec in specs.values()):
+        ddnn.require_torch()
     history_start = min([first, *(spec.first_train_day(first) for spec in specs.values())])
     history = days_between(history_start, end)
     target = training_targets(snapshot, history)
@@ -286,7 +320,7 @@ def compute_forecasts(
             )
         ]
         frame = build_features(snapshot, history, groups)
-        if any(isinstance(spec, LearSpec) for spec in specs.values()):
+        if any(isinstance(spec, LearSpec | DdnnSpec) for spec in specs.values()):
             # One row per day, repeated on its quarter-hours: a day is complete for LEAR when all
             # of its inputs are known, as for Ridge.
             inputs = build_lear_inputs(snapshot, history).drop(columns="available_at")
@@ -317,7 +351,7 @@ def run_backtest(  # noqa: PLR0913
     *,
     cutoff: datetime | None = None,
 ) -> Path:
-    """Score the baselines and the Ridge, LEAR or tree ``models`` on ``[start, end)``.
+    """Score the baselines and the Ridge, LEAR, tree or DDNN ``models`` on ``[start, end)``.
 
     Returns the report.
 

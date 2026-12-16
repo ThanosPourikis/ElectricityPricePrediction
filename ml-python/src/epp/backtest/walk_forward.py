@@ -1,4 +1,4 @@
-"""Walk-forward forecasts of a Ridge, LEAR or tree variant, retrained every 7 days.
+"""Walk-forward forecasts of a Ridge, LEAR, tree or DDNN variant, retrained every 7 days.
 
 The days are cut in blocks of 7 from the first one. Before the block that starts on W, the model
 is fitted on the complete days that end on W-1. Complete means every feature of the variant and
@@ -20,7 +20,7 @@ import pandas as pd
 from epp.errors import EppError
 from epp.features import feature_columns
 from epp.features_lear import COLUMNS as LEAR_COLUMNS
-from epp.models import Spec, lear, trees
+from epp.models import Spec, ddnn, lear, trees
 from epp.models.ridge import PENALTIES, fit_hours, predict_hours
 
 logger = logging.getLogger(__name__)
@@ -43,8 +43,10 @@ class WalkForwardResult:
     """The forecasts of one variant, the days that fell back, and what each block chose.
 
     ``penalties`` (Ridge) holds the penalty of each block, ``kept_inputs`` (LEAR) the mean number
-    of inputs the slot models kept and ``trees`` (XGBoost, LightGBM) the number of trees. The ones
-    that do not apply to the variant are empty.
+    of inputs the slot models kept, ``trees`` (XGBoost, LightGBM) the number of trees and
+    ``epochs`` (DDNN) the mean number of epochs of the members. The ones that do not apply to the
+    variant are empty. A DDNN has bands of its own: ``forecasts`` has ``<name>_p10`` and
+    ``<name>_p90`` columns, NaN on the days that fell back.
     ``training_days`` holds the number of complete training days of each block.
     """
 
@@ -54,6 +56,7 @@ class WalkForwardResult:
     training_days: list[tuple[date, int]]
     kept_inputs: list[tuple[date, float]]
     trees: list[tuple[date, int]]
+    epochs: list[tuple[date, float]]
 
 
 @dataclass(frozen=True)
@@ -64,6 +67,9 @@ class _Fit:
     penalty: float | None = None
     kept: float | None = None
     trees: int | None = None
+    epochs: float | None = None
+    # P10 and P90 of the model itself, if it has them.
+    band: Callable[[Floats, Ints], tuple[Floats, Floats]] | None = None
 
 
 # Fits a model on the rows of the training days (features, target, slots, days) before the block
@@ -107,6 +113,20 @@ def _fit_lear(features: Floats, target: Floats, slots: Ints, days: Ints, _start:
     return _Fit(lambda x, s: lear.predict_slots(models, x, s), kept=lear.mean_kept(models))
 
 
+def _fit_ddnn(features: Floats, target: Floats, slots: Ints, days: Ints, _start: int) -> _Fit:
+    ensemble = ddnn.fit_ensemble(features, target, slots, days)
+
+    def band(x: Floats, s: Ints) -> tuple[Floats, Floats]:
+        quantiles = ensemble.quantiles(x, s)
+        return quantiles.low, quantiles.high
+
+    return _Fit(
+        lambda x, s: ensemble.quantiles(x, s).median,
+        epochs=ensemble.mean_epochs(),
+        band=band,
+    )
+
+
 def _trees_fitter(library: trees.Library) -> _Fitter:
     def fit(features: Floats, target: Floats, slots: Ints, days: Ints, start: int) -> _Fit:
         forest = trees.fit_forest(library, features, target, slots, days >= start - TUNE_DAYS)
@@ -119,10 +139,40 @@ def _plan(spec: Spec) -> _Plan:
     """Return what the family of ``spec`` needs."""
     if isinstance(spec, lear.LearSpec):
         return _Plan(list(LEAR_COLUMNS), lear.MIN_TRAIN_DAYS, 0, _fit_lear)
+    if isinstance(spec, ddnn.DdnnSpec):
+        return _Plan(list(LEAR_COLUMNS), ddnn.MIN_TRAIN_DAYS, 0, _fit_ddnn)
     columns = feature_columns(spec.groups)
     if isinstance(spec, trees.TreeSpec):
         return _Plan(columns, MIN_TRAIN_DAYS, TUNE_DAYS, _trees_fitter(spec.library))
     return _Plan(columns, MIN_TRAIN_DAYS, TUNE_DAYS, _fit_ridge)
+
+
+def _forecast_block(  # noqa: PLR0913
+    name: str,
+    frame: pd.DataFrame,
+    fitted: _Fit,
+    *,
+    features: Floats,
+    slots: Ints,
+    rows: Ints,
+    usable: npt.NDArray[np.bool_],
+) -> pd.DataFrame:
+    """Return the forecasts of ``rows``: the fit where ``usable``, else the fallback.
+
+    A model with a band of its own has ``<name>_p10`` and ``<name>_p90`` too, NaN on the fallback
+    days: ``add_bands`` gives those the band of the EPF naive forecast.
+    """
+    piece = frame.iloc[rows][["day", "ts_utc"]].copy()
+    piece[name] = np.nan
+    piece.loc[usable, name] = fitted.predict(features[rows[usable]], slots[rows[usable]])
+    piece.loc[~usable, name] = frame["fallback"].iloc[rows[~usable]].to_numpy()
+    if fitted.band is not None:
+        band = [f"{name}_p10", f"{name}_p90"]
+        piece[band] = np.nan
+        piece.loc[usable, band] = np.column_stack(
+            fitted.band(features[rows[usable]], slots[rows[usable]])
+        )
+    return piece
 
 
 def walk_forward(
@@ -139,7 +189,7 @@ def walk_forward(
     of the variant gets ``fallback`` and is listed in ``fallback_days``. Raises
     ``TooFewTrainingDaysError`` if a block has too few complete days: for Ridge fewer than
     ``MIN_TRAIN_DAYS`` or none in the ``TUNE_DAYS`` before it (the same for the trees), for LEAR
-    fewer than ``lear.MIN_TRAIN_DAYS``.
+    fewer than ``lear.MIN_TRAIN_DAYS`` (the same for the DDNN).
     """
     plan = _plan(spec)
     features = frame[plan.columns].to_numpy(dtype=np.float64)
@@ -158,6 +208,7 @@ def walk_forward(
     training_days: list[tuple[date, int]] = []
     kept_inputs: list[tuple[date, float]] = []
     tree_counts: list[tuple[date, int]] = []
+    epoch_counts: list[tuple[date, float]] = []
     for start in (first + timedelta(days=n) for n in range(0, (end - first).days, BLOCK_DAYS)):
         stop = min(start + timedelta(days=BLOCK_DAYS), end)
         w, lowest = start.toordinal(), spec.first_train_day(start).toordinal()
@@ -177,12 +228,13 @@ def walk_forward(
             kept_inputs.append((start, fitted.kept))
         if fitted.trees is not None:
             tree_counts.append((start, fitted.trees))
+        if fitted.epochs is not None:
+            epoch_counts.append((start, fitted.epochs))
         rows = np.flatnonzero((days >= w) & (days < stop.toordinal()))
         usable = day_known[position[rows]]
-        piece = frame.iloc[rows][["day", "ts_utc"]].copy()
-        piece[name] = np.nan
-        piece.loc[usable, name] = fitted.predict(features[rows[usable]], slots[rows[usable]])
-        piece.loc[~usable, name] = frame["fallback"].iloc[rows[~usable]].to_numpy()
+        piece = _forecast_block(
+            name, frame, fitted, features=features, slots=slots, rows=rows, usable=usable
+        )
         fallback_days.extend(sorted(set(piece.loc[~usable, "day"])))
         pieces.append(piece)
     if fallback_days:
@@ -200,4 +252,5 @@ def walk_forward(
         training_days,
         kept_inputs,
         tree_counts,
+        epoch_counts,
     )

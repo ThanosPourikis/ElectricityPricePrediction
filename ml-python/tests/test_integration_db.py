@@ -29,13 +29,14 @@ from history import history, snapshot, store
 from requests import PreparedRequest
 from test_henex import ARCHIVE_PAGE, _zip
 
+from epp.backtest import walk_forward
 from epp.backtest.run import run_backtest
 from epp.errors import StoreError
 from epp.ingest import admie, henex, openmeteo, pipeline
 from epp.ingest.admie import ATHENS
 from epp.ingest.openmeteo import SERIES_IDS, OpenMeteoClient, series_id
 from epp.ingest.web import make_session
-from epp.models import trees
+from epp.models import ddnn, ddnn_net, trees
 from epp.store.observations import Snapshot, read_as_of, read_known_at_issue, write_issued
 from epp.timegrid import MARKET_TZ, Point, day_bounds, days_between, issue_time
 
@@ -614,3 +615,33 @@ def test_run_backtest_of_both_tree_libraries_on_generated_data(
     assert stored is not None
     assert stored[0]["kind"] == "trees"
     assert stored[0]["settings"]["max_trees"] == 60
+
+
+def test_run_backtest_of_a_ddnn_on_generated_data(
+    conn: Conn, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The same fit with fewer days, members and epochs, and two blocks (the warm-up of the bands
+    # and the window): quicker.
+    monkeypatch.setattr(ddnn, "MIN_TRAIN_DAYS", 60)
+    monkeypatch.setattr(ddnn, "MEMBERS", 2)
+    monkeypatch.setattr(ddnn_net, "MAX_EPOCHS", 10)
+    monkeypatch.setattr(walk_forward, "BLOCK_DAYS", 56)
+    start, end = date(2025, 9, 15), date(2025, 9, 29)
+    store(conn, history(start - timedelta(days=170), end))
+    report = run_backtest(conn, start, end, tmp_path, ["ddnn"])
+    text = report.read_text(encoding="utf-8")
+    assert "14 days, 14 scored and 0 excluded" in text
+    assert "## Epochs" in text
+    assert "ddnn has its own band" in text
+    assert "| ddnn vs epf_naive |" in text
+    frame = pd.read_csv(report.with_name("forecasts.csv"))
+    assert frame[["ddnn", "ddnn_p10", "ddnn_p90"]].notna().all().all()
+    assert (frame["ddnn_p10"] <= frame["ddnn"]).all()
+    assert (frame["ddnn"] <= frame["ddnn_p90"]).all()
+    stored = conn.execute(
+        "SELECT config FROM backtest_model WHERE model = 'ddnn' ORDER BY run_id DESC LIMIT 1"
+    ).fetchone()
+    assert stored is not None
+    assert stored[0]["kind"] == "ddnn"
+    assert stored[0]["settings"]["seeds"] == [0, 1]  # the members of this test
+    assert stored[0]["settings"]["device"] in ("cpu", "cuda")

@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     log_backup_count: NonNegativeInt = 5
     data_dir: Path = Path("data")
     database_url: SecretStr | None = None
+    # The DDNN is faster on the CPU than on the GPU (DEC-029); cuda needs the GPU build of torch.
+    ddnn_device: Literal["cpu", "cuda"] = "cpu"
 
 
 def get_settings() -> Settings:
