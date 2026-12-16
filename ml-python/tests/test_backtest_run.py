@@ -7,7 +7,6 @@ in the window), and the price of every day has a later vintage that is 1000 EUR/
 """
 
 import re
-import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -19,6 +18,7 @@ import pandas as pd
 import psycopg
 import pytest
 from conftest import Database
+from helpers import advancing_clock
 from history import INPUTS, PRICE, Row, history, issued, snapshot, store, vintage
 
 from epp.backtest.provenance import git_state, lock_sha256
@@ -268,8 +268,8 @@ def test_a_failed_report_write_leaves_no_rows(
     run: Run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tables = ("backtest_run", "backtest_score", "backtest_model")
-    # The folder name has the second of the run: wait for one that no earlier run has used.
-    time.sleep(1.1)
+    # The folder name has the second of the run: a second that no earlier run has used.
+    advancing_clock(monkeypatch)
     counts = [_fetch(run.database_url, f"SELECT count(*) FROM {t}") for t in tables]  # noqa: S608
 
     def refuse(*_args: object, **_kwargs: object) -> None:
@@ -285,8 +285,10 @@ def test_a_failed_report_write_leaves_no_rows(
     assert [_fetch(run.database_url, f"SELECT count(*) FROM {t}") for t in tables] == counts  # noqa: S608
 
 
-def test_a_run_whose_rows_cannot_be_inserted_writes_no_report(run: Run, tmp_path: Path) -> None:
-    time.sleep(1.1)
+def test_a_run_whose_rows_cannot_be_inserted_writes_no_report(
+    run: Run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    advancing_clock(monkeypatch)
     with psycopg.connect(run.database_url, autocommit=True) as conn:
         conn.execute("ALTER TABLE backtest_score ADD CONSTRAINT never CHECK (false) NOT VALID")
         try:

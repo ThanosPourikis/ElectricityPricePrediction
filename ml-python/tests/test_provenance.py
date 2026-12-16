@@ -1,6 +1,7 @@
 """What a run records: the data hash, the git state, the lock hash, the model configs."""
 
 import hashlib
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -137,6 +138,26 @@ def test_the_model_config_has_the_kind_and_every_setting() -> None:
     }
     assert model_config(SPECS["lear_short"]) == {"kind": "lear", "train_days": 365}
     assert model_config(SPECS["ridge_long"])["train_days"] is None
+
+
+def test_the_model_config_of_a_tree_model_has_its_kind_library_and_fixed_settings() -> None:
+    config = model_config(SPECS["xgboost_henex"])
+    assert config["kind"] == "trees"
+    assert config["library"] == "xgboost"
+    assert config["groups"] == ("base", "henex")
+    assert config["train_days"] == 730
+    assert config["settings"]["objective"] == "reg:absoluteerror"
+    assert config["settings"]["random_state"] == 0
+    assert config["settings"]["max_trees"] == 2000
+    assert config["settings"]["patience"] == 50
+    other = model_config(SPECS["lightgbm"])
+    assert (other["kind"], other["library"]) == ("trees", "lightgbm")
+    assert other["settings"]["objective"] == "l1"
+    assert other["settings"]["deterministic"] is True
+    assert other["settings"]["random_state"] == 0
+    assert other["settings"]["n_jobs"] == 4
+    json.dumps(config)
+    json.dumps(other)
 
 
 def test_the_peak_memory_is_positive() -> None:

@@ -1,17 +1,20 @@
 """Shared test helpers."""
 
+import itertools
 import json
 import warnings
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, datetime, timedelta, tzinfo
 from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import pandas as pd
+import pytest
 import responses
 from responses import matchers
 
+from epp.backtest import run as backtest_run
 from epp.ingest import admie
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -21,6 +24,26 @@ ADMIE = FIXTURES / "admie"
 OPENMETEO = FIXTURES / "openmeteo"
 REPO_ROOT = TESTS_DIR.parent.parent
 FORECAST_CATEGORIES = ("ISP1DayAheadLoadForecast", "ISP1DayAheadRESForecast")
+
+
+_HOURS_AHEAD = itertools.count(1)
+
+
+def advancing_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every ``datetime.now`` of ``run_backtest`` an hour later than the one before.
+
+    The report folder of a run is named by the second it starts, so two runs need different
+    seconds. This gives them that without waiting.
+    """
+    real = datetime
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            later = real.now(tz) + timedelta(hours=next(_HOURS_AHEAD))
+            return cls.fromtimestamp(later.timestamp(), tz)
+
+    monkeypatch.setattr(backtest_run, "datetime", Later)
 
 
 def henex_file(day: str) -> bytes:
