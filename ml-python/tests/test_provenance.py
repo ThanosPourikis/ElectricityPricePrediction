@@ -164,6 +164,20 @@ def test_the_model_config_of_chronos_has_the_weights_the_context_and_the_device(
     json.dumps(config)
 
 
+def test_the_model_config_of_tabpfn_has_the_weights_the_context_and_the_device() -> None:
+    config = model_config(SPECS["tabpfn_full"])
+    assert config["kind"] == "tabpfn"
+    assert config["groups"] == SPECS["ridge_full"].groups  # type: ignore[union-attr]
+    settings = config["settings"]
+    assert settings["model"] == "Prior-Labs/TabPFN-v2-reg"
+    assert settings["revision"] == "02a44705ff7790b50cded404bc59adb94da456a1"
+    assert settings["sha256"].startswith("2ab5a07d")
+    assert settings["context_days"] == 365
+    assert settings["seed"] == 0
+    assert settings["device"] == "cpu"
+    json.dumps(config)
+
+
 def test_the_model_config_of_a_tree_model_has_its_kind_library_and_fixed_settings() -> None:
     config = model_config(SPECS["xgboost_henex"])
     assert config["kind"] == "trees"

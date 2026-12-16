@@ -137,13 +137,13 @@ def settings() -> dict[str, Any]:
         "context_length": CONTEXT,
         "quantiles": QUANTILES,
         "dtype": DTYPE,
-        "device": get_settings().chronos_device,
+        "device": get_settings().pretrained_device,
     }
 
 
 @functools.cache
 def load_pipeline() -> Pipeline:
-    """Return the Chronos-2 pipeline on ``EPP_CHRONOS_DEVICE``, loaded once per process.
+    """Return the Chronos-2 pipeline on ``EPP_PRETRAINED_DEVICE``, loaded once per process.
 
     The weights are downloaded to ``cache_dir()`` if they are not there yet. If they are, nothing
     is requested from the network. Raises ``ChronosMissingError`` without the package and
@@ -155,10 +155,10 @@ def load_pipeline() -> Pipeline:
     import torch  # noqa: PLC0415
     from chronos import Chronos2Pipeline  # noqa: PLC0415
 
-    device = get_settings().chronos_device
+    device = get_settings().pretrained_device
     if device == "cuda" and not torch.cuda.is_available():
         msg = (
-            "EPP_CHRONOS_DEVICE=cuda but torch sees no GPU: use the GPU build "
+            "EPP_PRETRAINED_DEVICE=cuda but torch sees no GPU: use the GPU build "
             "(make setup TORCH=gpu)"
         )
         raise DeviceError(msg)

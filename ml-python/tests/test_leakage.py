@@ -12,6 +12,7 @@ import pandas as pd
 import psycopg
 import pytest
 from fake_chronos import FakePipeline
+from fake_tabpfn import FakeRegressor
 from history import INPUTS, LEAR_INPUTS, Row, history, snapshot, store, vintage
 from sklearn.linear_model import LassoLarsIC
 
@@ -24,7 +25,7 @@ from epp.features_lear import COLUMNS, build_lear_inputs
 from epp.ingest import admie, openmeteo
 from epp.ingest.availability import available_at
 from epp.ingest.henex import SERIES_ID as PRICE
-from epp.models import SPECS, chronos, ddnn, ddnn_net, lear, trees
+from epp.models import SPECS, chronos, ddnn, ddnn_net, lear, tabpfn, trees
 from epp.store.observations import read_known_at_issue, write_issued
 from epp.timegrid import MARKET_TZ, Point, day_bounds, days_between, issue_time
 
@@ -147,11 +148,12 @@ def _store_known_at(
 def test_later_vintages_change_no_feature_forecast_or_band(
     conn: Conn, monkeypatch: pytest.MonkeyPatch, day: date
 ) -> None:
-    # Ridge, one variant of each tree library and Chronos-2 (with a fake pipeline that depends on
-    # all its inputs). To keep this quick the trees get one block of the 57 days, and a search of
-    # at most 60 trees: the inputs and the fits are real.
-    models = ["ridge", "xgboost", "lightgbm", "chronos"]
+    # Ridge, one variant of each tree library, Chronos-2 and TabPFN-2 (with a fake pipeline and a
+    # fake regressor that depend on all their inputs). To keep this quick the trees get one block of
+    # the 57 days, and a search of at most 60 trees: the inputs and the fits are real.
+    models = ["ridge", "xgboost", "lightgbm", "chronos", "tabpfn"]
     monkeypatch.setattr(chronos, "load_pipeline", FakePipeline)
+    monkeypatch.setattr(tabpfn, "load_regressor", FakeRegressor)
     monkeypatch.setattr(walk_forward, "BLOCK_DAYS", BAND_DAYS + 14)
     monkeypatch.setattr(trees, "MAX_TREES", 60)
     store(conn, history(day - timedelta(days=HISTORY_DAYS), day + timedelta(days=3)))

@@ -17,11 +17,12 @@ from typing import Any, Final
 import pandas as pd
 
 from epp.errors import EppError
-from epp.models import Spec, chronos, ddnn, trees
+from epp.models import Spec, chronos, ddnn, tabpfn, trees
 from epp.models.chronos import ChronosSpec
 from epp.models.ddnn import DdnnSpec
 from epp.models.lear import LearSpec
 from epp.models.ridge import RidgeSpec
+from epp.models.tabpfn import TabpfnSpec
 
 PACKAGE_DIR: Final = Path(__file__).resolve().parent
 # ml-python/src/epp/backtest -> ml-python
@@ -106,7 +107,8 @@ def model_config(spec: Spec) -> dict[str, Any]:
 
     A tree model has the fixed settings of its library too, and the seed is one of them. A DDNN has
     its fixed settings, its seeds and the device it trains on. Chronos-2 has its weights (name and
-    commit), its context length and the device it runs on.
+    commit), its context length and the device it runs on. TabPFN-2 has its weights (name, commit
+    and checksum), its context and the device.
     """
     if isinstance(spec, RidgeSpec):
         return {"kind": "ridge", **asdict(spec)}
@@ -116,4 +118,6 @@ def model_config(spec: Spec) -> dict[str, Any]:
         return {"kind": "ddnn", **asdict(spec), "settings": ddnn.settings()}
     if isinstance(spec, ChronosSpec):
         return {"kind": "chronos", **asdict(spec), "settings": chronos.settings()}
+    if isinstance(spec, TabpfnSpec):
+        return {"kind": "tabpfn", **asdict(spec), "settings": tabpfn.settings()}
     return {"kind": "trees", **asdict(spec), "settings": trees.settings(spec)}

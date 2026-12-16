@@ -1,11 +1,15 @@
-"""Walk-forward forecasts of a Ridge, LEAR, tree, DDNN or Chronos-2 variant, retrained every 7 days.
+"""Walk-forward forecasts of a Ridge, LEAR, tree, DDNN, Chronos-2 or TabPFN-2 variant.
+
+The trained models are retrained every 7 days.
 
 The days are cut in blocks of 7 from the first one. Before the block that starts on W, the model
 is fitted on the complete days that end on W-1. Complete means every feature of the variant and
 the target are known for every quarter-hour of the day. The block itself is never used, not for
 the penalty either. The blocks, the training window, the completeness and the fallback are the
 same for the families. Only the fit and the predict of a family differ (``_plan``). Chronos-2 is
-not fitted: it forecasts each day from the 84 days before it, and the fallback is the same.
+not fitted: it forecasts each day from the 84 days before it, and the fallback is the same. TabPFN-2
+is not fitted either: it forecasts each day from a context of the 365 days before it, but the
+complete days of that window count as training days, as for Ridge.
 """
 
 import logging
@@ -21,7 +25,7 @@ import pandas as pd
 from epp.errors import EppError
 from epp.features import PRICE_COLUMNS, feature_columns
 from epp.features_lear import COLUMNS as LEAR_COLUMNS
-from epp.models import Spec, chronos, ddnn, lear, trees
+from epp.models import Spec, chronos, ddnn, lear, tabpfn, trees
 from epp.models.ridge import PENALTIES, fit_hours, predict_hours
 
 logger = logging.getLogger(__name__)
@@ -46,7 +50,7 @@ class WalkForwardResult:
     ``penalties`` (Ridge) holds the penalty of each block, ``kept_inputs`` (LEAR) the mean number
     of inputs the slot models kept, ``trees`` (XGBoost, LightGBM) the number of trees and
     ``epochs`` (DDNN) the mean number of epochs of the members. The ones that do not apply to the
-    variant are empty. A DDNN and Chronos-2 have bands of their own: ``forecasts`` has
+    variant are empty. A DDNN, Chronos-2 and TabPFN-2 have bands of their own: ``forecasts`` has
     ``<name>_p10`` and ``<name>_p90`` columns, NaN on the days that fell back.
     ``training_days`` holds the number of complete training days of each block (empty for
     Chronos-2, which is not trained).
@@ -72,8 +76,8 @@ class _Fit:
     epochs: float | None = None
     # P10 and P90 of the model itself, if it has them.
     band: Callable[[Floats, Ints], tuple[Floats, Floats]] | None = None
-    # A model that reads the rows before each day (Chronos-2) forecasts the rows, given by their
-    # positions in the frame, instead of ``predict``: P10, P50 and P90 of each.
+    # A model that reads the rows before each day (Chronos-2, TabPFN-2) forecasts the rows, given
+    # by their positions in the frame, instead of ``predict``: P10, P50 and P90 of each.
     days: Callable[[Ints], tuple[Floats, Floats, Floats]] | None = None
 
 
@@ -90,8 +94,10 @@ class _Plan:
     minimum: int
     # Days before the block of which one must be complete (0: no such rule).
     recent: int
-    # None: the model is not fitted (Chronos-2, see ``_chronos_fitter``).
+    # None: the model is not fitted but reads the rows before each day (``_day_fitter``).
     fit: _Fitter | None
+    # Whether the complete days of the window are the training days of the model (not Chronos-2).
+    trained: bool = True
 
 
 def _choose_penalty(features: Floats, target: Floats, slots: Ints, days: Ints, split: int) -> float:
@@ -178,6 +184,48 @@ def _chronos_fitter(
     return fit
 
 
+def _tabpfn_fitter(features: Floats, target: Floats, slots: Ints, days: Ints) -> _Fitter:
+    """Return the "fit" of TabPFN-2: a context of the rows before each day, no training.
+
+    ``features`` and ``target`` are those of the whole frame, ``slots`` and ``days`` the slot and
+    the day of each row. The context of a day is ``tabpfn.context_rows`` and its inputs are the
+    feature columns and the slot.
+    """
+    inputs = np.column_stack([features, slots])
+
+    def fit(_x: Floats, _y: Floats, _slots: Ints, _days: Ints, _start: int) -> _Fit:
+        regressor = tabpfn.load_regressor()
+
+        def forecast(rows: Ints) -> tuple[Floats, Floats, Floats]:
+            found = np.empty((len(rows), len(tabpfn.QUANTILES)))
+            for day in np.unique(days[rows]):
+                mine = days[rows] == day
+                first = int(rows[mine][0])
+                last = first + int(mine.sum())
+                context = tabpfn.context_rows(days, slots, target, first)
+                found[mine] = tabpfn.forecast_day(
+                    regressor, inputs[context], target[context], inputs[first:last]
+                )
+            return found[:, 0], found[:, 1], found[:, 2]
+
+        return _Fit(_by_rows, days=forecast)
+
+    return fit
+
+
+def _day_fitter(
+    name: str, spec: Spec, columns: list[str], frame: tuple[Floats, Floats, Ints, Ints]
+) -> _Fitter:
+    """Return the "fit" of a model that reads the rows before each day instead of being fitted.
+
+    ``frame`` is the features, the target, the slots and the days of the whole frame.
+    """
+    features, target, slots, days = frame
+    if isinstance(spec, tabpfn.TabpfnSpec):
+        return _tabpfn_fitter(features, target, slots, days)
+    return _chronos_fitter(name, features, target, days, columns)
+
+
 def _trees_fitter(library: trees.Library) -> _Fitter:
     def fit(features: Floats, target: Floats, slots: Ints, days: Ints, start: int) -> _Fit:
         forest = trees.fit_forest(library, features, target, slots, days >= start - TUNE_DAYS)
@@ -195,7 +243,9 @@ def _plan(spec: Spec) -> _Plan:
     columns = feature_columns(spec.groups)
     if isinstance(spec, chronos.ChronosSpec):
         # It sees the prices itself: the price columns are not covariates.
-        return _Plan([c for c in columns if c not in PRICE_COLUMNS], 0, 0, None)
+        return _Plan([c for c in columns if c not in PRICE_COLUMNS], 0, 0, None, trained=False)
+    if isinstance(spec, tabpfn.TabpfnSpec):
+        return _Plan(columns, MIN_TRAIN_DAYS, 0, None)
     if isinstance(spec, trees.TreeSpec):
         return _Plan(columns, MIN_TRAIN_DAYS, TUNE_DAYS, _trees_fitter(spec.library))
     return _Plan(columns, MIN_TRAIN_DAYS, TUNE_DAYS, _fit_ridge)
@@ -250,14 +300,15 @@ def walk_forward(
     ``TooFewTrainingDaysError`` if a block has too few complete days: for Ridge fewer than
     ``MIN_TRAIN_DAYS`` or none in the ``TUNE_DAYS`` before it (the same for the trees), for LEAR
     fewer than ``lear.MIN_TRAIN_DAYS`` (the same for the DDNN), for Chronos-2 fewer than
-    ``chronos.CONTEXT`` quarter-hours of ``frame`` before the block.
+    ``chronos.CONTEXT`` quarter-hours of ``frame`` before the block, for TabPFN-2 fewer than
+    ``MIN_TRAIN_DAYS`` complete days in the 365 before it.
     """
     plan = _plan(spec)
     features = frame[plan.columns].to_numpy(dtype=np.float64)
     target = frame["target"].to_numpy(dtype=np.float64)
-    slots = frame["slot"].to_numpy(dtype=np.int_)
     days = np.array([day.toordinal() for day in frame["day"]], dtype=np.int_)
-    fit_block = plan.fit or _chronos_fitter(name, features, target, days, plan.columns)
+    slots = frame["slot"].to_numpy(dtype=np.int_)
+    fit_block = plan.fit or _day_fitter(name, spec, plan.columns, (features, target, slots, days))
     known = ~np.isnan(features).any(axis=1)
     complete = known & ~np.isnan(target)
     # Row flags per day: a day counts only if all its rows do.
@@ -282,7 +333,7 @@ def walk_forward(
                 needs += f", and one in the {plan.recent} days before"
             msg = f"{name}: {train_days} complete training days before {start}, {needs}"
             raise TooFewTrainingDaysError(msg)
-        if plan.fit is not None:
+        if plan.trained:
             training_days.append((start, train_days))
         fitted = fit_block(features[train], target[train], slots[train], days[train], w)
         if fitted.penalty is not None:

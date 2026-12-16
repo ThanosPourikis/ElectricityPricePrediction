@@ -1,4 +1,4 @@
-"""Run the baselines and the Ridge, LEAR, tree, DDNN and Chronos-2 models over a window, report."""
+"""Run the baselines and the learned and pretrained models over a window, and write the report."""
 
 import logging
 import time
@@ -33,17 +33,18 @@ from epp.backtest.provenance import (
     model_config,
     peak_memory_mb,
 )
-from epp.backtest.walk_forward import WalkForwardResult, walk_forward
+from epp.backtest.walk_forward import BLOCK_DAYS, WalkForwardResult, walk_forward
 from epp.errors import EppError
 from epp.features import GROUPS, build_features, training_targets
 from epp.features_lear import COLUMNS as LEAR_COLUMNS
 from epp.features_lear import build_lear_inputs
 from epp.ingest import henex
-from epp.models import SPECS, chronos, ddnn
+from epp.models import SPECS, chronos, ddnn, tabpfn
 from epp.models.chronos import ChronosSpec
 from epp.models.ddnn import MAX_EPOCHS, DdnnSpec
 from epp.models.lear import LearSpec
 from epp.models.ridge import RidgeSpec
+from epp.models.tabpfn import TabpfnSpec
 from epp.models.trees import MAX_TREES, TreeSpec
 from epp.slots import expand_quarter_hours
 from epp.store.observations import Connection, Snapshot, read_as_of
@@ -116,17 +117,38 @@ def _pairs(models: list[str], learned: list[str]) -> list[tuple[str, str]]:
 
 def _pretrained(models: list[str]) -> str:
     """Return the report section on the pretrained ``models``: the weights and what they saw."""
-    config = chronos.settings()
     unseen = f"{UNSEEN_START:%Y-%m-%d}"
+    parts: list[str] = []
+    named = [model for model in models if isinstance(SPECS[model], ChronosSpec)]
+    if named:
+        config = chronos.settings()
+        parts.append(
+            f"{', '.join(named)} {'is' if len(named) == 1 else 'are'} not trained here. It uses "
+            f"the weights {config['model']} at commit {config['revision']} "
+            f"({config['licence']}), with {config['package']} {config['package_version']}, "
+            f"{config['dtype']}, on {config['device']}. Its context is the "
+            f"{config['context_length']} quarter-hours ({chronos.CONTEXT_DAYS} days) before each "
+            f"day. The weights were published on {config['weights_published']}."
+        )
+    named = [model for model in models if isinstance(SPECS[model], TabpfnSpec)]
+    if named:
+        config = tabpfn.settings()
+        parts.append(
+            f"{', '.join(named)} {'is' if len(named) == 1 else 'are'} not trained here. It uses "
+            f"the weights {config['model']} (TabPFN version 2) at commit {config['revision']}, "
+            f"file {config['file']} with sha256 {config['sha256']} ({config['licence']}), "
+            f"with {config['package']} {config['package_version']}, on {config['device']}, "
+            f"seed {config['seed']}. Its context is one quarter-hour per hour of the "
+            f"{config['context_days']} days before each day, at most {config['max_rows']} rows, "
+            "read again for each day, so it sees the newest prices every day while the trained "
+            f"models are refitted every {BLOCK_DAYS} days. The weights were published on "
+            f"{config['weights_published']} and the model card does not state the data they were "
+            "trained on."
+        )
     return (
-        f"## Pretrained model\n\n{', '.join(models)} is not trained here. It uses the weights "
-        f"{config['model']} at commit {config['revision']} ({config['licence']}), with "
-        f"{config['package']} {config['package_version']}, {config['dtype']}, on "
-        f"{config['device']}. Its context is the {config['context_length']} quarter-hours "
-        f"({chronos.CONTEXT_DAYS} days) before each day. The weights were published on "
-        f"{config['weights_published']} and may have seen the prices before that, so only the "
-        f"days from {unseen} on are certain to be unseen by them: read the scope "
-        f'"from {unseen}" of the scores.'
+        f"## Pretrained models\n\n{' '.join(parts)} The weights may have seen the prices before "
+        f"they were published, so only the days from {unseen} on are certain to be unseen by "
+        f'them: read the scope "from {unseen}" of the scores.'
     )
 
 
@@ -261,7 +283,7 @@ def _report(
         [str(r.scope), str(r.model), f"{r.pinball:.2f}", f"{r.coverage:.1f}"]
         for r in intervals.itertuples()
     ]
-    pretrained = [model for model in runs if isinstance(SPECS[model], ChronosSpec)]
+    pretrained = [model for model in runs if isinstance(SPECS[model], ChronosSpec | TabpfnSpec)]
     dm_rows: list[list[str]] = []
     for first, second in _pairs(models, list(runs)):
         statistic, p_value = diebold_mariano(daily[first], daily[second])
@@ -331,6 +353,8 @@ def compute_forecasts(
         ddnn.require_torch()
     if any(isinstance(spec, ChronosSpec) for spec in specs.values()):
         chronos.require_chronos()
+    if any(isinstance(spec, TabpfnSpec) for spec in specs.values()):
+        tabpfn.require_tabpfn()
     history_start = min([first, *(spec.first_train_day(first) for spec in specs.values())])
     history = days_between(history_start, end)
     target = training_targets(snapshot, history)
@@ -343,7 +367,8 @@ def compute_forecasts(
             name
             for name in GROUPS
             if any(
-                isinstance(spec, RidgeSpec | TreeSpec | ChronosSpec) and name in spec.groups
+                isinstance(spec, RidgeSpec | TreeSpec | ChronosSpec | TabpfnSpec)
+                and name in spec.groups
                 for spec in specs.values()
             )
         ]
