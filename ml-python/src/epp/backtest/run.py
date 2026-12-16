@@ -1,4 +1,4 @@
-"""Run the baselines and the Ridge, LEAR, tree and DDNN models over a window, write the report."""
+"""Run the baselines and the Ridge, LEAR, tree, DDNN and Chronos-2 models over a window, report."""
 
 import logging
 import time
@@ -16,6 +16,7 @@ from epp.backtest.bands import BAND_DAYS, add_bands
 from epp.backtest.baselines import MODELS, forecast_baselines
 from epp.backtest.metrics import (
     REFERENCE,
+    UNSEEN_START,
     daily_abs_errors,
     diebold_mariano,
     hourly_mae,
@@ -38,13 +39,12 @@ from epp.features import GROUPS, build_features, training_targets
 from epp.features_lear import COLUMNS as LEAR_COLUMNS
 from epp.features_lear import build_lear_inputs
 from epp.ingest import henex
-from epp.models import SPECS, ddnn
+from epp.models import SPECS, chronos, ddnn
+from epp.models.chronos import ChronosSpec
 from epp.models.ddnn import MAX_EPOCHS, DdnnSpec
-from epp.models.ddnn import SPECS as DDNN_SPECS
 from epp.models.lear import LearSpec
 from epp.models.ridge import RidgeSpec
 from epp.models.trees import MAX_TREES, TreeSpec
-from epp.models.trees import SPECS as TREE_SPECS
 from epp.slots import expand_quarter_hours
 from epp.store.observations import Connection, Snapshot, read_as_of
 from epp.store.runs import RunRecord, insert_run
@@ -101,15 +101,33 @@ def _reading(first: str, second: str, p_value: float, statistic: float) -> str:
 
 def _pairs(models: list[str], learned: list[str]) -> list[tuple[str, str]]:
     """Return the pairs to test: each model against epf_naive, each other learner against ridge, and
-    each tree or DDNN model against lear."""
+    each model that is neither Ridge nor LEAR against lear."""
     pairs = [(model, REFERENCE) for model in models if model != REFERENCE]
     if "ridge" in learned:
         pairs += [(model, "ridge") for model in learned if model != "ridge"]
     if "lear" in learned:
         pairs += [
-            (model, "lear") for model in learned if model in TREE_SPECS or model in DDNN_SPECS
+            (model, "lear")
+            for model in learned
+            if not isinstance(SPECS[model], RidgeSpec | LearSpec)
         ]
     return pairs
+
+
+def _pretrained(models: list[str]) -> str:
+    """Return the report section on the pretrained ``models``: the weights and what they saw."""
+    config = chronos.settings()
+    unseen = f"{UNSEEN_START:%Y-%m-%d}"
+    return (
+        f"## Pretrained model\n\n{', '.join(models)} is not trained here. It uses the weights "
+        f"{config['model']} at commit {config['revision']} ({config['licence']}), with "
+        f"{config['package']} {config['package_version']}, {config['dtype']}, on "
+        f"{config['device']}. Its context is the {config['context_length']} quarter-hours "
+        f"({chronos.CONTEXT_DAYS} days) before each day. The weights were published on "
+        f"{config['weights_published']} and may have seen the prices before that, so only the "
+        f"days from {unseen} on are certain to be unseen by them: read the scope "
+        f'"from {unseen}" of the scores.'
+    )
 
 
 def _model_tables(start: date, runs: dict[str, WalkForwardResult]) -> list[str]:
@@ -128,10 +146,15 @@ def _model_tables(start: date, runs: dict[str, WalkForwardResult]) -> list[str]:
         penalty_rows.extend(
             [model, f"{penalty:g}", str(counts[penalty])] for penalty in sorted(counts)
         )
-    training_rows = []
-    for model, run in runs.items():
-        counts_by_block = [days for block, days in run.training_days if block >= start]
-        training_rows.append([model, str(min(counts_by_block)), f"{median(counts_by_block):g}"])
+    trained = {
+        model: [days for block, days in run.training_days if block >= start]
+        for model, run in runs.items()
+    }
+    training_rows = [
+        [model, str(min(counts)), f"{median(counts):g}"]
+        for model, counts in trained.items()
+        if counts
+    ]
     kept_rows = [
         [model, f"{np.mean([kept for block, kept in run.kept_inputs if block >= start]):.1f}"]
         for model, run in runs.items()
@@ -192,12 +215,13 @@ def _model_tables(start: date, runs: dict[str, WalkForwardResult]) -> list[str]:
             "training hit its upper limit.",
             _table(["model", "minimum", "median", "maximum"], epoch_rows),
         ]
-    tables += [
-        "## Training days\n\nThe number of complete training days before each block of 7 days "
-        "that is scored: the minimum and the median over the blocks. A comparison between two "
-        "variants is only fair when these are close.",
-        _table(["model", "minimum", "median"], training_rows),
-    ]
+    if training_rows:
+        tables += [
+            "## Training days\n\nThe number of complete training days before each block of 7 days "
+            "that is scored: the minimum and the median over the blocks. A comparison between two "
+            "variants is only fair when these are close.",
+            _table(["model", "minimum", "median"], training_rows),
+        ]
     return tables
 
 
@@ -237,6 +261,7 @@ def _report(
         [str(r.scope), str(r.model), f"{r.pinball:.2f}", f"{r.coverage:.1f}"]
         for r in intervals.itertuples()
     ]
+    pretrained = [model for model in runs if isinstance(SPECS[model], ChronosSpec)]
     dm_rows: list[list[str]] = []
     for first, second in _pairs(models, list(runs)):
         statistic, p_value = diebold_mariano(daily[first], daily[second])
@@ -261,11 +286,12 @@ def _report(
             "per Brussels hour. The pinball loss is the mean of the P10 and P90 losses. Coverage "
             "is the share of prices inside P10 to P90, 80% if the band is right." + own_text,
             _table(["scope", "model", "pinball loss", "coverage %"], band_rows),
+            *([_pretrained(pretrained)] if pretrained else []),
             *_model_tables(start, runs),
             "## Diebold-Mariano tests\n\nOn the daily mean absolute errors, two-sided, "
             "Newey-West variance with 7 lags, normal distribution. Each model is tested against "
-            "epf_naive, each other Ridge, LEAR or tree model against ridge, and each tree model "
-            "against lear when it is in the run. A negative statistic "
+            "epf_naive, each other learned model against ridge, and each one that is neither Ridge "
+            "nor LEAR against lear, when those are in the run. A negative statistic "
             "means the first model is better. A p-value below 0.05 means the difference is "
             "unlikely to be chance.",
             _table(["pair", "statistic", "p-value", "reading"], dm_rows),
@@ -303,6 +329,8 @@ def compute_forecasts(
     specs = {name: SPECS[name] for name in dict.fromkeys(models)}
     if any(isinstance(spec, DdnnSpec) for spec in specs.values()):
         ddnn.require_torch()
+    if any(isinstance(spec, ChronosSpec) for spec in specs.values()):
+        chronos.require_chronos()
     history_start = min([first, *(spec.first_train_day(first) for spec in specs.values())])
     history = days_between(history_start, end)
     target = training_targets(snapshot, history)
@@ -315,7 +343,7 @@ def compute_forecasts(
             name
             for name in GROUPS
             if any(
-                isinstance(spec, RidgeSpec | TreeSpec) and name in spec.groups
+                isinstance(spec, RidgeSpec | TreeSpec | ChronosSpec) and name in spec.groups
                 for spec in specs.values()
             )
         ]
@@ -351,7 +379,7 @@ def run_backtest(  # noqa: PLR0913
     *,
     cutoff: datetime | None = None,
 ) -> Path:
-    """Score the baselines and the Ridge, LEAR, tree or DDNN ``models`` on ``[start, end)``.
+    """Score the baselines and the learned ``models`` on the delivery days ``[start, end)``.
 
     Returns the report.
 

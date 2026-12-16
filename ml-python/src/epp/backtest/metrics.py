@@ -11,6 +11,9 @@ from epp.backtest.bands import HIGH, LOW
 from epp.timegrid import MARKET_TZ
 
 MTU_START = pd.Timestamp("2025-10-01")
+# The first day after the publication of the weights of Chronos-2 (2025-10-30) and the days after
+# it, which the pretrained model cannot have seen.
+UNSEEN_START = pd.Timestamp("2025-11-01")
 DM_LAGS = 7
 REFERENCE = "epf_naive"
 _BAND_SUFFIXES = ("_p10", "_p90")
@@ -54,8 +57,9 @@ def daily_abs_errors(forecasts: pd.DataFrame, actual: pd.Series) -> pd.DataFrame
 def scores(forecasts: pd.DataFrame, actual: pd.Series) -> pd.DataFrame:
     """Return MAE, RMSE, rMAE and the number of days per scope and model.
 
-    Scopes: all days, each calendar year, and before and from 2025-10-01. rMAE is the MAE divided
-    by the MAE of the EPF naive forecast on the same intervals.
+    Scopes: all days, each calendar year, before and from 2025-10-01, and from 2025-11-01 (after
+    the weights of Chronos-2 were published). rMAE is the MAE divided by the MAE of the EPF naive
+    forecast on the same intervals.
     """
     errors = scored_errors(forecasts, actual)
     models = model_names(forecasts)
@@ -64,6 +68,7 @@ def scores(forecasts: pd.DataFrame, actual: pd.Series) -> pd.DataFrame:
     masks.update({str(year): days.dt.year == year for year in sorted(set(days.dt.year))})
     masks["before 2025-10-01"] = days < MTU_START
     masks["from 2025-10-01"] = days >= MTU_START
+    masks["from 2025-11-01"] = days >= UNSEEN_START
     rows: list[dict[str, object]] = []
     for scope, mask in masks.items():
         part = errors[mask][models]
@@ -96,11 +101,16 @@ def interval_scores(forecasts: pd.DataFrame, actual: pd.Series) -> pd.DataFrame:
     """Return the pinball loss and the P10-P90 coverage (percent) per scope and model.
 
     The pinball loss is the mean of the losses of P10 (quantile 0.1) and P90 (quantile 0.9). The
-    scopes are all days and the days from 2025-10-01, on the days every model is scored on.
+    scopes are all days, the days from 2025-10-01 and the days from 2025-11-01, on the days every
+    model is scored on.
     """
     frame = _scored_frame(forecasts, actual)
     days = pd.to_datetime(frame["day"])
-    masks = {"all": days.notna(), "from 2025-10-01": days >= MTU_START}
+    masks = {
+        "all": days.notna(),
+        "from 2025-10-01": days >= MTU_START,
+        "from 2025-11-01": days >= UNSEEN_START,
+    }
     rows: list[dict[str, object]] = []
     for scope, mask in masks.items():
         part = frame[mask]

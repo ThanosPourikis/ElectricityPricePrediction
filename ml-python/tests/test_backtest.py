@@ -7,7 +7,7 @@ from typing import cast
 import pandas as pd
 import pytest
 
-from epp.backtest.run import HoldoutError, _model_tables, _pairs, run_backtest
+from epp.backtest.run import HoldoutError, _model_tables, _pairs, _pretrained, run_backtest
 from epp.backtest.walk_forward import WalkForwardResult
 from epp.store.observations import Connection
 
@@ -73,9 +73,46 @@ def test_the_report_has_penalties_for_ridge_and_inputs_kept_for_lear() -> None:
     assert "| xgboost | 100.0" not in text
 
 
-def test_every_learner_is_tested_against_ridge_and_a_tree_or_ddnn_model_against_lear() -> None:
-    models = ["yesterday", "epf_naive", "ridge", "lear", "xgboost", "lightgbm_full", "ddnn"]
-    learned = ["ridge", "lear", "xgboost", "lightgbm_full", "ddnn"]
+def test_a_model_that_is_not_trained_has_no_training_days_row_and_a_fallback_row() -> None:
+    day = date(2025, 10, 6)
+    runs = {
+        "ridge": WalkForwardResult(pd.DataFrame(), [], [(day, 1.0)], [(day, 150)], [], [], []),
+        "chronos": WalkForwardResult(pd.DataFrame(), [day], [], [], [], [], []),
+    }
+    text = "\n\n".join(_model_tables(day, runs))
+    assert "| ridge | 150 | 150 |" in text
+    assert "| chronos | 1 |" in text
+    assert "| chronos | " not in text.split("## Training days")[1]
+    only = "\n\n".join(_model_tables(day, {"chronos": runs["chronos"]}))
+    assert "## Training days" not in only
+    assert "| chronos | 1 |" in only
+
+
+def test_the_report_says_which_weights_chronos_uses_and_which_days_they_cannot_have_seen() -> None:
+    text = _pretrained(["chronos"])
+    assert text.startswith("## Pretrained model")
+    assert (
+        "amazon/chronos-2 at commit 95a9710e2596287d08352589f42634fa5abdf0a7 (Apache-2.0)" in text
+    )
+    assert "8064 quarter-hours (84 days)" in text
+    assert "published on 2025-10-30" in text
+    assert "days from 2025-11-01 on are certain to be unseen" in text
+    assert '"from 2025-11-01"' in text
+    assert "float32, on cpu" in text
+
+
+def test_every_learner_is_tested_against_ridge_and_the_other_families_against_lear() -> None:
+    models = [
+        "yesterday",
+        "epf_naive",
+        "ridge",
+        "lear",
+        "xgboost",
+        "lightgbm_full",
+        "ddnn",
+        "chronos",
+    ]
+    learned = ["ridge", "lear", "xgboost", "lightgbm_full", "ddnn", "chronos"]
     assert _pairs(models, learned) == [
         ("yesterday", "epf_naive"),
         ("ridge", "epf_naive"),
@@ -83,13 +120,16 @@ def test_every_learner_is_tested_against_ridge_and_a_tree_or_ddnn_model_against_
         ("xgboost", "epf_naive"),
         ("lightgbm_full", "epf_naive"),
         ("ddnn", "epf_naive"),
+        ("chronos", "epf_naive"),
         ("lear", "ridge"),
         ("xgboost", "ridge"),
         ("lightgbm_full", "ridge"),
         ("ddnn", "ridge"),
+        ("chronos", "ridge"),
         ("xgboost", "lear"),
         ("lightgbm_full", "lear"),
         ("ddnn", "lear"),
+        ("chronos", "lear"),
     ]
 
 

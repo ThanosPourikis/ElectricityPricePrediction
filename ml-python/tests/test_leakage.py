@@ -11,6 +11,7 @@ from typing import Any
 import pandas as pd
 import psycopg
 import pytest
+from fake_chronos import FakePipeline
 from history import INPUTS, LEAR_INPUTS, Row, history, snapshot, store, vintage
 from sklearn.linear_model import LassoLarsIC
 
@@ -23,7 +24,7 @@ from epp.features_lear import COLUMNS, build_lear_inputs
 from epp.ingest import admie, openmeteo
 from epp.ingest.availability import available_at
 from epp.ingest.henex import SERIES_ID as PRICE
-from epp.models import SPECS, ddnn, ddnn_net, lear, trees
+from epp.models import SPECS, chronos, ddnn, ddnn_net, lear, trees
 from epp.store.observations import read_known_at_issue, write_issued
 from epp.timegrid import MARKET_TZ, Point, day_bounds, days_between, issue_time
 
@@ -146,9 +147,11 @@ def _store_known_at(
 def test_later_vintages_change_no_feature_forecast_or_band(
     conn: Conn, monkeypatch: pytest.MonkeyPatch, day: date
 ) -> None:
-    # Ridge and one variant of each tree library. To keep this quick the trees get one block of
-    # the 57 days, and a search of at most 60 trees: the inputs and the fits are real.
-    models = ["ridge", "xgboost", "lightgbm"]
+    # Ridge, one variant of each tree library and Chronos-2 (with a fake pipeline that depends on
+    # all its inputs). To keep this quick the trees get one block of the 57 days, and a search of
+    # at most 60 trees: the inputs and the fits are real.
+    models = ["ridge", "xgboost", "lightgbm", "chronos"]
+    monkeypatch.setattr(chronos, "load_pipeline", FakePipeline)
     monkeypatch.setattr(walk_forward, "BLOCK_DAYS", BAND_DAYS + 14)
     monkeypatch.setattr(trees, "MAX_TREES", 60)
     store(conn, history(day - timedelta(days=HISTORY_DAYS), day + timedelta(days=3)))
@@ -170,6 +173,56 @@ def test_later_vintages_change_no_feature_forecast_or_band(
     )
     forecast_after = compute_forecasts(snapshot(conn), day, day + timedelta(days=1), models).table
     pd.testing.assert_frame_equal(forecast_before, forecast_after)
+
+
+def _changed(
+    conn: Conn, day: date, where: str, params: tuple[Any, ...]
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Return the Chronos-2 forecast of ``day`` before and after a change of the rows ``where``.
+
+    The change is rolled back. Only rows known at the issue time are shifted, except in the first
+    case that the caller makes.
+    """
+    models = ["chronos"]
+    before = compute_forecasts(snapshot(conn), day, day + timedelta(days=1), models).table
+    with conn.transaction(force_rollback=True):
+        changed = conn.execute(
+            f"UPDATE observation SET value = value + 1000 WHERE {where}",  # noqa: S608
+            params,
+        ).rowcount
+        assert changed > 0
+        after = compute_forecasts(snapshot(conn), day, day + timedelta(days=1), models).table
+    return before, after
+
+
+@pytest.mark.parametrize("day", DAYS, ids=str)
+def test_chronos_reads_the_prices_and_inputs_before_the_issue_time_and_nothing_later(
+    conn: Conn, monkeypatch: pytest.MonkeyPatch, day: date
+) -> None:
+    # The fake pipeline depends on every price and covariate of the context and on the covariates
+    # of the day, so a change that reaches the model changes the forecast.
+    monkeypatch.setattr(chronos, "load_pipeline", FakePipeline)
+    start = day - timedelta(days=BAND_DAYS + chronos.HISTORY_DAYS + 3)
+    store(conn, history(start, day + timedelta(days=3), 0, LEAR_INPUTS))
+    issue = issue_time(day)
+    own = day_bounds(day, MARKET_TZ)
+    before_day = day_bounds(day - timedelta(days=1), MARKET_TZ)
+    month_ago = day_bounds(day - timedelta(days=30), MARKET_TZ)
+    known = "series_id = %s AND ts_utc >= %s AND ts_utc < %s AND available_at <= %s"
+    # Anything published after the issue time changes nothing.
+    before, after = _changed(conn, day, "available_at > %s", (issue,))
+    pd.testing.assert_frame_equal(before, after)
+    # The day before (the latest price in the context), a price a month earlier, the load forecast
+    # of the day (a known covariate) and the load forecast of a month earlier (a past covariate)
+    # all change it.
+    for series, bounds in (
+        (PRICE, before_day),
+        (PRICE, month_ago),
+        (LOAD, own),
+        (LOAD, month_ago),
+    ):
+        before, after = _changed(conn, day, known, (series, *bounds, issue))
+        assert not before.equals(after), (series, bounds)
 
 
 @pytest.mark.parametrize("day", DAYS, ids=str)
