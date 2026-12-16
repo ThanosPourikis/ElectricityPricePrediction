@@ -152,6 +152,18 @@ def test_the_model_config_of_a_ddnn_has_its_kind_fixed_settings_seeds_and_device
     json.dumps(config)
 
 
+def test_the_model_config_of_chronos_has_the_weights_the_context_and_the_device() -> None:
+    config = model_config(SPECS["chronos"])
+    assert config["kind"] == "chronos"
+    assert config["groups"] == ("base",)
+    settings = config["settings"]
+    assert settings["model"] == "amazon/chronos-2"
+    assert settings["revision"] == "95a9710e2596287d08352589f42634fa5abdf0a7"
+    assert settings["context_length"] == 8064
+    assert settings["device"] == "cpu"
+    json.dumps(config)
+
+
 def test_the_model_config_of_a_tree_model_has_its_kind_library_and_fixed_settings() -> None:
     config = model_config(SPECS["xgboost_henex"])
     assert config["kind"] == "trees"

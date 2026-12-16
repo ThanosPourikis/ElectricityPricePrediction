@@ -72,6 +72,34 @@ def test_scopes_split_by_year_and_by_the_change_to_15_minutes() -> None:
     assert _row(table, "before 2025-10-01", "last_week")["days"] == 2
 
 
+def test_the_days_from_2025_11_01_are_a_scope_of_the_scores_and_of_the_bands() -> None:
+    # The weights of Chronos-2 came out on 2025-10-30: the scope holds the days after it only.
+    days = [date(2025, 10, 31), date(2025, 11, 1), date(2025, 11, 2)]
+    stamps = pd.to_datetime(["2025-10-31T10:00Z", "2025-11-01T10:00Z", "2025-11-02T10:00Z"])
+    actual = pd.Series([10.0, 20.0, 30.0], index=stamps)
+    forecasts = pd.DataFrame(
+        {
+            "day": days,
+            "ts_utc": stamps,
+            "epf_naive": [11.0, 21.0, 31.0],
+            "epf_naive_p10": [9.0, 19.0, 29.0],
+            "epf_naive_p90": [13.0, 23.0, 33.0],
+            "ridge": [10.0, 20.0, 34.0],
+            "ridge_p10": [8.0, 18.0, 32.0],
+            "ridge_p90": [12.0, 22.0, 36.0],
+        }
+    )
+    table = scores(forecasts, actual).set_index(["scope", "model"])
+    assert table.loc[("all", "ridge"), "days"] == 3
+    assert table.loc[("from 2025-11-01", "ridge"), "days"] == 2
+    assert table.loc[("from 2025-11-01", "ridge"), "mae"] == pytest.approx(2.0)
+    assert table.loc[("from 2025-11-01", "epf_naive"), "mae"] == pytest.approx(1.0)
+    assert table.loc[("from 2025-11-01", "ridge"), "rmae"] == pytest.approx(2.0)
+    bands = interval_scores(forecasts, actual).set_index(["scope", "model"])
+    assert bands.loc[("from 2025-11-01", "ridge"), "coverage"] == pytest.approx(50.0)
+    assert bands.loc[("from 2025-11-01", "epf_naive"), "coverage"] == pytest.approx(100.0)
+
+
 def test_daily_and_hourly_errors_by_hand() -> None:
     daily = daily_abs_errors(FORECASTS, ACTUAL)
     assert daily.index.tolist() == DAYS[:2]

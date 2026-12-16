@@ -13,6 +13,7 @@ import psycopg
 import pytest
 import responses
 from conftest import Database
+from fake_chronos import FakePipeline
 from helpers import (
     ADMIE,
     OPENMETEO,
@@ -36,7 +37,7 @@ from epp.ingest import admie, henex, openmeteo, pipeline
 from epp.ingest.admie import ATHENS
 from epp.ingest.openmeteo import SERIES_IDS, OpenMeteoClient, series_id
 from epp.ingest.web import make_session
-from epp.models import ddnn, ddnn_net, trees
+from epp.models import chronos, ddnn, ddnn_net, trees
 from epp.store.observations import Snapshot, read_as_of, read_known_at_issue, write_issued
 from epp.timegrid import MARKET_TZ, Point, day_bounds, days_between, issue_time
 
@@ -615,6 +616,35 @@ def test_run_backtest_of_both_tree_libraries_on_generated_data(
     assert stored is not None
     assert stored[0]["kind"] == "trees"
     assert stored[0]["settings"]["max_trees"] == 60
+
+
+def test_run_backtest_of_chronos_with_a_fake_pipeline_on_generated_data(
+    conn: Conn, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(chronos, "load_pipeline", FakePipeline)
+    start, end = date(2025, 11, 10), date(2025, 11, 24)
+    store(conn, history(start - timedelta(days=150), end))
+    report = run_backtest(conn, start, end, tmp_path, ["chronos"])
+    text = report.read_text(encoding="utf-8")
+    assert "14 days, 14 scored and 0 excluded" in text
+    assert "## Pretrained model" in text
+    assert "amazon/chronos-2 at commit 95a9710e2596287d08352589f42634fa5abdf0a7" in text
+    assert "chronos has its own band" in text
+    assert "| chronos vs epf_naive |" in text
+    assert "| from 2025-11-01 | chronos |" in text
+    assert "## Training days" not in text
+    frame = pd.read_csv(report.with_name("forecasts.csv"))
+    assert frame[["chronos", "chronos_p10", "chronos_p90"]].notna().all().all()
+    assert (frame["chronos_p10"] < frame["chronos"]).all()
+    assert (frame["chronos"] < frame["chronos_p90"]).all()
+    stored = conn.execute(
+        "SELECT config FROM backtest_model WHERE model = 'chronos' ORDER BY run_id DESC LIMIT 1"
+    ).fetchone()
+    assert stored is not None
+    assert stored[0]["kind"] == "chronos"
+    assert stored[0]["settings"]["revision"] == "95a9710e2596287d08352589f42634fa5abdf0a7"
+    assert stored[0]["settings"]["context_length"] == 8064
+    assert stored[0]["settings"]["device"] == "cpu"
 
 
 def test_run_backtest_of_a_ddnn_on_generated_data(

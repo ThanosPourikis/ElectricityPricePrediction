@@ -14,6 +14,7 @@ def test_defaults() -> None:
     assert settings.log_backup_count == 5
     assert settings.data_dir == Path("data")
     assert settings.ddnn_device == "cpu"
+    assert settings.chronos_device == "cpu"
 
 
 def test_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -25,6 +26,17 @@ def test_the_ddnn_device_is_cpu_or_cuda(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setenv("EPP_DDNN_DEVICE", "cuda")
     assert get_settings().ddnn_device == "cuda"
     monkeypatch.setenv("EPP_DDNN_DEVICE", "tpu")
+    with pytest.raises(ValidationError):
+        get_settings()
+
+
+def test_the_chronos_device_is_cpu_or_cuda_and_is_not_the_ddnn_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("EPP_CHRONOS_DEVICE", "cuda")
+    assert get_settings().chronos_device == "cuda"
+    assert get_settings().ddnn_device == "cpu"
+    monkeypatch.setenv("EPP_CHRONOS_DEVICE", "tpu")
     with pytest.raises(ValidationError):
         get_settings()
 

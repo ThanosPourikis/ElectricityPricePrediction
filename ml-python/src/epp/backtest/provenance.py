@@ -17,7 +17,8 @@ from typing import Any, Final
 import pandas as pd
 
 from epp.errors import EppError
-from epp.models import Spec, ddnn, trees
+from epp.models import Spec, chronos, ddnn, trees
+from epp.models.chronos import ChronosSpec
 from epp.models.ddnn import DdnnSpec
 from epp.models.lear import LearSpec
 from epp.models.ridge import RidgeSpec
@@ -101,10 +102,11 @@ def peak_memory_mb() -> float:
 
 
 def model_config(spec: Spec) -> dict[str, Any]:
-    """Return the spec of a Ridge, LEAR, tree or DDNN model as a dict: its kind and every setting.
+    """Return the spec of a learned model as a dict: its kind and every setting.
 
     A tree model has the fixed settings of its library too, and the seed is one of them. A DDNN has
-    its fixed settings, its seeds and the device it trains on.
+    its fixed settings, its seeds and the device it trains on. Chronos-2 has its weights (name and
+    commit), its context length and the device it runs on.
     """
     if isinstance(spec, RidgeSpec):
         return {"kind": "ridge", **asdict(spec)}
@@ -112,4 +114,6 @@ def model_config(spec: Spec) -> dict[str, Any]:
         return {"kind": "lear", **asdict(spec)}
     if isinstance(spec, DdnnSpec):
         return {"kind": "ddnn", **asdict(spec), "settings": ddnn.settings()}
+    if isinstance(spec, ChronosSpec):
+        return {"kind": "chronos", **asdict(spec), "settings": chronos.settings()}
     return {"kind": "trees", **asdict(spec), "settings": trees.settings(spec)}

@@ -33,10 +33,11 @@ dev = [
     "testcontainers>=4.15.0",
     "types-requests>=2.33.0.20261030",
 ]
-# torch for the DDNN, in two builds that never install together: the CPU build (CI and machines
-# without an NVIDIA GPU, the default) and the CUDA build. See [tool.uv] below and the README.
-deep-cpu = ["torch>=2.15.0"]
-deep-gpu = ["torch>=2.15.0"]
+# torch for the DDNN and Chronos-2 (chronos-forecasting), in two builds of torch that never install
+# together: the CPU build (CI and machines without an NVIDIA GPU, the default) and the CUDA build.
+# See [tool.uv] below and the README.
+deep-cpu = ["chronos-forecasting>=3.0.0", "torch>=2.15.0"]
+deep-gpu = ["chronos-forecasting>=3.0.0", "torch>=2.15.0"]
 
 [tool.uv]
 default-groups = ["dev", "deep-cpu"]
@@ -83,8 +84,8 @@ plugins = ["pydantic.mypy"]
 files = ["src", "tests", "scripts"]
 
 [[tool.mypy.overrides]]
-# scikit-learn and threadpoolctl ship neither type hints nor a stubs package.
-module = ["sklearn.*", "threadpoolctl"]
+# scikit-learn, threadpoolctl and chronos-forecasting ship neither type hints nor a stubs package.
+module = ["sklearn.*", "threadpoolctl", "chronos"]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]
