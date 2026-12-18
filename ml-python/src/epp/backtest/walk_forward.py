@@ -13,6 +13,7 @@ complete days of that window count as training days, as for Ridge.
 """
 
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -285,6 +286,26 @@ def _forecast_block(  # noqa: PLR0913
     return piece
 
 
+def _log_progress(name: str, block: tuple[int, int], start: date, began: float) -> None:
+    """Log that block ``done`` of ``total`` (``block``), from ``start``, is done, and the time left.
+
+    ``began`` is the ``time.monotonic()`` of the start of the walk-forward. The time left assumes
+    the blocks still to come take as long as the ones done.
+    """
+    done, total = block
+    elapsed = time.monotonic() - began
+    logger.info(
+        "%s: block %d of %d (from %s) done, %.0f s so far, about %.0f s left",
+        name,
+        done,
+        total,
+        start,
+        elapsed,
+        elapsed / done * (total - done),
+        extra={"model": name, "block": done, "blocks": total},
+    )
+
+
 def walk_forward(
     name: str,
     spec: Spec,
@@ -322,7 +343,9 @@ def walk_forward(
     kept_inputs: list[tuple[date, float]] = []
     tree_counts: list[tuple[date, int]] = []
     epoch_counts: list[tuple[date, float]] = []
-    for start in (first + timedelta(days=n) for n in range(0, (end - first).days, BLOCK_DAYS)):
+    starts = [first + timedelta(days=n) for n in range(0, (end - first).days, BLOCK_DAYS)]
+    began = time.monotonic()
+    for done, start in enumerate(starts, start=1):
         stop = min(start + timedelta(days=BLOCK_DAYS), end)
         w, lowest = start.toordinal(), spec.first_train_day(start).toordinal()
         train = np.flatnonzero(day_complete[position] & (days >= lowest) & (days < w))
@@ -351,6 +374,7 @@ def walk_forward(
         )
         fallback_days.extend(sorted(set(piece.loc[~usable, "day"])))
         pieces.append(piece)
+        _log_progress(name, (done, len(starts)), start, began)
     if fallback_days:
         logger.warning(
             "%s: %d days have a missing feature and use the EPF naive forecast, the first is %s",
