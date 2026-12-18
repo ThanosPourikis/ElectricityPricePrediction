@@ -380,6 +380,9 @@ _WEIGHTS = (
 # Importing transformers on Python 3.15 warns once, from the compiled code of one of its
 # dependencies, and warnings are errors here.
 @pytest.mark.filterwarnings(r"ignore:type builtins\..* has multiple Py_tp_repr:DeprecationWarning")
+# torch looks up the source of its custom operators through every loaded module, and the deprecated
+# module alias of tabpfn warns when it is touched, which happens if the TabPFN-2 test ran first.
+@pytest.mark.filterwarnings(r"ignore:Importing from 'tabpfn.model.loading':DeprecationWarning")
 def test_the_real_weights_forecast_a_daily_pattern_offline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
