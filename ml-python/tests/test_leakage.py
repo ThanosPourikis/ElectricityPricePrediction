@@ -148,10 +148,11 @@ def _store_known_at(
 def test_later_vintages_change_no_feature_forecast_or_band(
     conn: Conn, monkeypatch: pytest.MonkeyPatch, day: date
 ) -> None:
-    # Ridge, one variant of each tree library, Chronos-2 and TabPFN-2 (with a fake pipeline and a
-    # fake regressor that depend on all their inputs). To keep this quick the trees get one block of
-    # the 57 days, and a search of at most 60 trees: the inputs and the fits are real.
-    models = ["ridge", "xgboost", "lightgbm", "chronos", "tabpfn"]
+    # Ridge, one variant of each tree library, Chronos-2, TabPFN-2 (with a fake pipeline and a
+    # fake regressor that depend on all their inputs) and their average. To keep this quick the
+    # trees get one block of the 57 days, and a search of at most 60 trees: the inputs and the
+    # fits are real.
+    models = ["ridge", "xgboost", "lightgbm", "chronos", "tabpfn", "average"]
     monkeypatch.setattr(chronos, "load_pipeline", FakePipeline)
     monkeypatch.setattr(tabpfn, "load_regressor", FakeRegressor)
     monkeypatch.setattr(walk_forward, "BLOCK_DAYS", BAND_DAYS + 14)
