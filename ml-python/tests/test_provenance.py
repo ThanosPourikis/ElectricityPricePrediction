@@ -178,6 +178,12 @@ def test_the_model_config_of_tabpfn_has_the_weights_the_context_and_the_device()
     json.dumps(config)
 
 
+def test_the_model_config_of_an_average_has_its_kind_and_its_members() -> None:
+    config = model_config(SPECS["average_full"])
+    assert config == {"kind": "average", "members": ["chronos", "tabpfn_full"]}
+    json.dumps(config)
+
+
 def test_the_model_config_of_a_tree_model_has_its_kind_library_and_fixed_settings() -> None:
     config = model_config(SPECS["xgboost_henex"])
     assert config["kind"] == "trees"
