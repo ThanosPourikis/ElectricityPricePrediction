@@ -68,7 +68,8 @@ def _build_parser() -> argparse.ArgumentParser:
         nargs="+",
         choices=tuple(SPECS),
         default=[],
-        help="Ridge, LEAR, tree, DDNN and Chronos-2 models to score as well (baselines always run)",
+        help="Ridge, LEAR, tree, DDNN, Chronos-2 and TabPFN-2 models to score as well "
+        "(baselines always run)",
     )
     backtest.add_argument(
         "--data-cutoff",

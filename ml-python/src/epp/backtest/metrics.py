@@ -11,8 +11,8 @@ from epp.backtest.bands import HIGH, LOW
 from epp.timegrid import MARKET_TZ
 
 MTU_START = pd.Timestamp("2025-10-01")
-# The first day after the publication of the weights of Chronos-2 (2025-10-30) and the days after
-# it, which the pretrained model cannot have seen.
+# The first day after the publication of the weights of Chronos-2 (2025-10-30, the later of the
+# two pretrained models) and the days after it, which the pretrained models cannot have seen.
 UNSEEN_START = pd.Timestamp("2025-11-01")
 DM_LAGS = 7
 REFERENCE = "epf_naive"
@@ -58,8 +58,8 @@ def scores(forecasts: pd.DataFrame, actual: pd.Series) -> pd.DataFrame:
     """Return MAE, RMSE, rMAE and the number of days per scope and model.
 
     Scopes: all days, each calendar year, before and from 2025-10-01, and from 2025-11-01 (after
-    the weights of Chronos-2 were published). rMAE is the MAE divided by the MAE of the EPF naive
-    forecast on the same intervals.
+    the weights of the pretrained models were published). rMAE is the MAE divided by the MAE of the
+    EPF naive forecast on the same intervals.
     """
     errors = scored_errors(forecasts, actual)
     models = model_names(forecasts)

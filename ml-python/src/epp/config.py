@@ -26,8 +26,9 @@ class Settings(BaseSettings):
     database_url: SecretStr | None = None
     # The DDNN is faster on the CPU than on the GPU (DEC-029); cuda needs the GPU build of torch.
     ddnn_device: Literal["cpu", "cuda"] = "cpu"
-    # Chronos-2 is much faster on the GPU, but the default keeps a machine without one working.
-    chronos_device: Literal["cpu", "cuda"] = "cpu"
+    # The pretrained models (Chronos-2, TabPFN-2) are much faster on the GPU, but the default keeps
+    # a machine without one working.
+    pretrained_device: Literal["cpu", "cuda"] = "cpu"
 
 
 def get_settings() -> Settings:

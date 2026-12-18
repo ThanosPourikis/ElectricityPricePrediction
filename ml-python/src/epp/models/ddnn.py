@@ -68,7 +68,7 @@ class TorchMissingError(EppError):
 
 
 class DeviceError(EppError):
-    """``EPP_DDNN_DEVICE`` or ``EPP_CHRONOS_DEVICE`` asks for a GPU that torch cannot use."""
+    """``EPP_DDNN_DEVICE`` or ``EPP_PRETRAINED_DEVICE`` asks for a GPU that torch cannot use."""
 
 
 class TrainingDivergedError(EppError):

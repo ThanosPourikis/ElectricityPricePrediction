@@ -257,7 +257,7 @@ def test_the_record_has_the_weights_the_context_and_the_device(
     assert settings["device"] == "cpu"
     assert settings["package_version"]
     json.dumps(settings)
-    monkeypatch.setenv("EPP_CHRONOS_DEVICE", "cuda")
+    monkeypatch.setenv("EPP_PRETRAINED_DEVICE", "cuda")
     assert chronos.settings()["device"] == "cuda"
 
 
@@ -323,10 +323,10 @@ def test_cuda_without_a_gpu_is_an_error_that_names_the_gpu_build(
     import torch  # noqa: PLC0415
 
     _stub_the_package(monkeypatch, object)
-    monkeypatch.setenv("EPP_CHRONOS_DEVICE", "cuda")
+    monkeypatch.setenv("EPP_PRETRAINED_DEVICE", "cuda")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     chronos.load_pipeline.cache_clear()
-    with pytest.raises(DeviceError, match=r"EPP_CHRONOS_DEVICE=cuda.*make setup TORCH=gpu"):
+    with pytest.raises(DeviceError, match=r"EPP_PRETRAINED_DEVICE=cuda.*make setup TORCH=gpu"):
         chronos.load_pipeline()
     chronos.load_pipeline.cache_clear()
 
@@ -380,6 +380,9 @@ _WEIGHTS = (
 # Importing transformers on Python 3.15 warns once, from the compiled code of one of its
 # dependencies, and warnings are errors here.
 @pytest.mark.filterwarnings(r"ignore:type builtins\..* has multiple Py_tp_repr:DeprecationWarning")
+# torch looks up the source of its custom operators through every loaded module, and the deprecated
+# module alias of tabpfn warns when it is touched, which happens if the TabPFN-2 test ran first.
+@pytest.mark.filterwarnings(r"ignore:Importing from 'tabpfn.model.loading':DeprecationWarning")
 def test_the_real_weights_forecast_a_daily_pattern_offline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

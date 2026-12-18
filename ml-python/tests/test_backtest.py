@@ -9,6 +9,7 @@ import pytest
 
 from epp.backtest.run import HoldoutError, _model_tables, _pairs, _pretrained, run_backtest
 from epp.backtest.walk_forward import WalkForwardResult
+from epp.models import tabpfn
 from epp.store.observations import Connection
 
 
@@ -90,7 +91,7 @@ def test_a_model_that_is_not_trained_has_no_training_days_row_and_a_fallback_row
 
 def test_the_report_says_which_weights_chronos_uses_and_which_days_they_cannot_have_seen() -> None:
     text = _pretrained(["chronos"])
-    assert text.startswith("## Pretrained model")
+    assert text.startswith("## Pretrained models")
     assert (
         "amazon/chronos-2 at commit 95a9710e2596287d08352589f42634fa5abdf0a7 (Apache-2.0)" in text
     )
@@ -99,6 +100,21 @@ def test_the_report_says_which_weights_chronos_uses_and_which_days_they_cannot_h
     assert "days from 2025-11-01 on are certain to be unseen" in text
     assert '"from 2025-11-01"' in text
     assert "float32, on cpu" in text
+
+
+def test_the_report_says_which_weights_tabpfn_uses_and_what_the_model_card_does_not_say() -> None:
+    text = _pretrained(["chronos", "tabpfn", "tabpfn_full"])
+    assert "chronos is not trained here" in text
+    assert "tabpfn, tabpfn_full are not trained here" in text
+    assert "Prior-Labs/TabPFN-v2-reg (TabPFN version 2) at commit " + tabpfn.REVISION in text
+    assert "file tabpfn-v2-regressor.ckpt with sha256 " + tabpfn.WEIGHTS_SHA256 in text
+    assert "Prior Labs License 1.1" in text
+    assert "published on 2025-01-05 and the model card does not state the data" in text
+    assert "at most 10000 rows" in text
+    assert "refitted every 7 days" in text
+    assert "amazon/chronos-2 at commit" in text
+    assert "days from 2025-11-01 on are certain to be unseen" in text
+    assert "tabpfn" not in _pretrained(["chronos"])
 
 
 def test_every_learner_is_tested_against_ridge_and_the_other_families_against_lear() -> None:

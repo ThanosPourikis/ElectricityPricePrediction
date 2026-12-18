@@ -14,6 +14,7 @@ import pytest
 import responses
 from conftest import Database
 from fake_chronos import FakePipeline
+from fake_tabpfn import FakeRegressor
 from helpers import (
     ADMIE,
     OPENMETEO,
@@ -37,7 +38,7 @@ from epp.ingest import admie, henex, openmeteo, pipeline
 from epp.ingest.admie import ATHENS
 from epp.ingest.openmeteo import SERIES_IDS, OpenMeteoClient, series_id
 from epp.ingest.web import make_session
-from epp.models import chronos, ddnn, ddnn_net, trees
+from epp.models import chronos, ddnn, ddnn_net, tabpfn, trees
 from epp.store.observations import Snapshot, read_as_of, read_known_at_issue, write_issued
 from epp.timegrid import MARKET_TZ, Point, day_bounds, days_between, issue_time
 
@@ -627,7 +628,7 @@ def test_run_backtest_of_chronos_with_a_fake_pipeline_on_generated_data(
     report = run_backtest(conn, start, end, tmp_path, ["chronos"])
     text = report.read_text(encoding="utf-8")
     assert "14 days, 14 scored and 0 excluded" in text
-    assert "## Pretrained model" in text
+    assert "## Pretrained models" in text
     assert "amazon/chronos-2 at commit 95a9710e2596287d08352589f42634fa5abdf0a7" in text
     assert "chronos has its own band" in text
     assert "| chronos vs epf_naive |" in text
@@ -644,6 +645,35 @@ def test_run_backtest_of_chronos_with_a_fake_pipeline_on_generated_data(
     assert stored[0]["kind"] == "chronos"
     assert stored[0]["settings"]["revision"] == "95a9710e2596287d08352589f42634fa5abdf0a7"
     assert stored[0]["settings"]["context_length"] == 8064
+    assert stored[0]["settings"]["device"] == "cpu"
+
+
+def test_run_backtest_of_tabpfn_with_a_fake_regressor_on_generated_data(
+    conn: Conn, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tabpfn, "load_regressor", FakeRegressor)
+    start, end = date(2025, 11, 10), date(2025, 11, 24)
+    store(conn, history(start - timedelta(days=170), end))
+    report = run_backtest(conn, start, end, tmp_path, ["tabpfn"])
+    text = report.read_text(encoding="utf-8")
+    assert "14 days, 14 scored and 0 excluded" in text
+    assert "## Pretrained models" in text
+    assert "Prior-Labs/TabPFN-v2-reg (TabPFN version 2) at commit " + tabpfn.REVISION in text
+    assert "tabpfn has its own band" in text
+    assert "| tabpfn vs epf_naive |" in text
+    assert "| from 2025-11-01 | tabpfn |" in text
+    assert "| tabpfn | " in text.split("## Training days")[1]
+    frame = pd.read_csv(report.with_name("forecasts.csv"))
+    assert frame[["tabpfn", "tabpfn_p10", "tabpfn_p90"]].notna().all().all()
+    assert (frame["tabpfn_p10"] < frame["tabpfn"]).all()
+    assert (frame["tabpfn"] < frame["tabpfn_p90"]).all()
+    stored = conn.execute(
+        "SELECT config FROM backtest_model WHERE model = 'tabpfn' ORDER BY run_id DESC LIMIT 1"
+    ).fetchone()
+    assert stored is not None
+    assert stored[0]["kind"] == "tabpfn"
+    assert stored[0]["settings"]["revision"] == tabpfn.REVISION
+    assert stored[0]["settings"]["context_days"] == 365
     assert stored[0]["settings"]["device"] == "cpu"
 
 

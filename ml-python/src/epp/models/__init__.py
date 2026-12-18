@@ -2,9 +2,16 @@
 
 from typing import Final
 
-from epp.models import chronos, ddnn, lear, ridge, trees
+from epp.models import chronos, ddnn, lear, ridge, tabpfn, trees
 
-Spec = ridge.RidgeSpec | lear.LearSpec | trees.TreeSpec | ddnn.DdnnSpec | chronos.ChronosSpec
+Spec = (
+    ridge.RidgeSpec
+    | lear.LearSpec
+    | trees.TreeSpec
+    | ddnn.DdnnSpec
+    | chronos.ChronosSpec
+    | tabpfn.TabpfnSpec
+)
 
 SPECS: Final[dict[str, Spec]] = {
     **ridge.SPECS,
@@ -12,4 +19,5 @@ SPECS: Final[dict[str, Spec]] = {
     **trees.SPECS,
     **ddnn.SPECS,
     **chronos.SPECS,
+    **tabpfn.SPECS,
 }
