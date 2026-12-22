@@ -32,7 +32,7 @@ from requests import PreparedRequest
 from test_henex import ARCHIVE_PAGE, _zip
 
 from epp.backtest import walk_forward
-from epp.backtest.run import run_backtest
+from epp.backtest.run import compute_forecasts, run_backtest
 from epp.errors import StoreError
 from epp.ingest import admie, henex, openmeteo, pipeline
 from epp.ingest.admie import ATHENS
@@ -675,6 +675,37 @@ def test_run_backtest_of_tabpfn_with_a_fake_regressor_on_generated_data(
     assert stored[0]["settings"]["revision"] == tabpfn.REVISION
     assert stored[0]["settings"]["context_days"] == 365
     assert stored[0]["settings"]["device"] == "cpu"
+
+
+def test_run_backtest_of_an_average_scores_its_members_too(
+    conn: Conn, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(chronos, "load_pipeline", FakePipeline)
+    monkeypatch.setattr(tabpfn, "load_regressor", FakeRegressor)
+    start, end = date(2025, 11, 10), date(2025, 11, 24)
+    store(conn, history(start - timedelta(days=170), end))
+    result = compute_forecasts(snapshot(conn), start, end, ["average"])
+    assert list(result.runs) == ["chronos", "tabpfn", "average"]
+    table = result.table
+    expected = (table["chronos"] + table["tabpfn"]) / 2
+    pd.testing.assert_series_equal(table["average"], expected, check_names=False)
+    expected_low = (table["chronos_p10"] + table["tabpfn_p10"]) / 2
+    pd.testing.assert_series_equal(table["average_p10"], expected_low, check_names=False)
+    report = run_backtest(conn, start, end, tmp_path, ["average"])
+    text = report.read_text(encoding="utf-8")
+    assert "14 days, 14 scored and 0 excluded" in text
+    assert "## Averages" in text
+    assert "average is the mean of chronos and tabpfn, with equal weights" in text
+    for pair in ("average vs chronos", "average vs tabpfn", "average vs epf_naive"):
+        assert f"| {pair} |" in text
+    assert "chronos, tabpfn, average have its own band" in text
+    frame = pd.read_csv(report.with_name("forecasts.csv"))
+    assert frame[["average", "average_p10", "average_p90"]].notna().all().all()
+    stored = conn.execute(
+        "SELECT config FROM backtest_model WHERE model = 'average' ORDER BY run_id DESC LIMIT 1"
+    ).fetchone()
+    assert stored is not None
+    assert stored[0] == {"kind": "average", "members": ["chronos", "tabpfn"]}
 
 
 def test_run_backtest_of_a_ddnn_on_generated_data(

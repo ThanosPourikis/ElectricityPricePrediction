@@ -2,7 +2,7 @@
 
 from typing import Final
 
-from epp.models import chronos, ddnn, lear, ridge, tabpfn, trees
+from epp.models import average, chronos, ddnn, lear, ridge, tabpfn, trees
 
 Spec = (
     ridge.RidgeSpec
@@ -11,6 +11,7 @@ Spec = (
     | ddnn.DdnnSpec
     | chronos.ChronosSpec
     | tabpfn.TabpfnSpec
+    | average.AverageSpec
 )
 
 SPECS: Final[dict[str, Spec]] = {
@@ -20,4 +21,5 @@ SPECS: Final[dict[str, Spec]] = {
     **ddnn.SPECS,
     **chronos.SPECS,
     **tabpfn.SPECS,
+    **average.SPECS,
 }

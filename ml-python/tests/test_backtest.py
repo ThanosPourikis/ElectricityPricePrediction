@@ -149,6 +149,15 @@ def test_every_learner_is_tested_against_ridge_and_the_other_families_against_le
     ]
 
 
+def test_an_average_is_tested_against_each_of_its_members_after_the_other_pairs() -> None:
+    models = ["epf_naive", "ridge", "chronos", "tabpfn", "average"]
+    learned = ["ridge", "chronos", "tabpfn", "average"]
+    pairs = _pairs(models, learned)
+    assert pairs[-2:] == [("average", "chronos"), ("average", "tabpfn")]
+    assert ("average", "ridge") in pairs
+    assert ("average", "epf_naive") in pairs
+
+
 def test_a_tree_model_is_not_tested_against_lear_when_lear_is_not_in_the_run() -> None:
     assert _pairs(["ridge", "xgboost"], ["ridge", "xgboost"]) == [
         ("ridge", "epf_naive"),
