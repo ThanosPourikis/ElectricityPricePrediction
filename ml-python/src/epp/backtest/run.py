@@ -69,7 +69,7 @@ class NoScoredDaysError(EppError):
     """No day of the window has every forecast and its actual prices."""
 
 
-def _actual_prices(snapshot: Snapshot, start: date, end: date) -> pd.Series:
+def actual_prices(snapshot: Snapshot, start: date, end: date) -> pd.Series:
     """Return the latest vintage of the price of the days ``[start, end)``, every 15 minutes.
 
     The latest vintage is the one known at the cut-off of ``snapshot``, so a rerun with the same
@@ -86,7 +86,7 @@ def _actual_prices(snapshot: Snapshot, start: date, end: date) -> pd.Series:
     return expand_quarter_hours(frame).set_index("ts_utc")["value"].astype(float)
 
 
-def _table(header: list[str], rows: list[list[str]]) -> str:
+def markdown_table(header: list[str], rows: list[list[str]]) -> str:
     """Return a Markdown table."""
     lines = ["| " + " | ".join(header) + " |", "|" + "|".join("---" for _ in header) + "|"]
     lines.extend("| " + " | ".join(row) + " |" for row in rows)
@@ -227,25 +227,25 @@ def _model_tables(start: date, runs: dict[str, WalkForwardResult]) -> list[str]:
     tables = [
         "## Fallback days\n\nDays on which a feature of the model was missing, so its forecast is "
         "the EPF naive forecast.",
-        _table(["model", "days"], fallback_rows),
+        markdown_table(["model", "days"], fallback_rows),
     ]
     if penalty_rows:
         tables += [
             "## Penalties\n\nThe Ridge penalty chosen before each block of 7 days, and how often.",
-            _table(["model", "penalty", "blocks"], penalty_rows),
+            markdown_table(["model", "penalty", "blocks"], penalty_rows),
         ]
     if kept_rows:
         tables += [
             f"## Inputs kept\n\nThe mean number of inputs (of {len(LEAR_COLUMNS)}) with a non-zero "
             "weight in a LEAR slot model, over the blocks of 7 days.",
-            _table(["model", "inputs kept"], kept_rows),
+            markdown_table(["model", "inputs kept"], kept_rows),
         ]
     if tree_rows:
         tables += [
             "## Trees\n\nThe number of trees chosen before each block of 7 days that is scored, "
             f"by early stopping (at most {MAX_TREES}): the minimum, the median and the maximum "
             f"over the blocks. A maximum of {MAX_TREES} means the search hit its upper limit.",
-            _table(["model", "minimum", "median", "maximum"], tree_rows),
+            markdown_table(["model", "minimum", "median", "maximum"], tree_rows),
         ]
     if epoch_rows:
         tables += [
@@ -253,14 +253,14 @@ def _model_tables(start: date, runs: dict[str, WalkForwardResult]) -> list[str]:
             "member, averaged over its members), per block of 7 days that is scored: the minimum, "
             f"the median and the maximum over the blocks. A maximum near {MAX_EPOCHS} means the "
             "training hit its upper limit.",
-            _table(["model", "minimum", "median", "maximum"], epoch_rows),
+            markdown_table(["model", "minimum", "median", "maximum"], epoch_rows),
         ]
     if training_rows:
         tables += [
             "## Training days\n\nThe number of complete training days before each block of 7 days "
             "that is scored: the minimum and the median over the blocks. A comparison between two "
             "variants is only fair when these are close.",
-            _table(["model", "minimum", "median"], training_rows),
+            markdown_table(["model", "minimum", "median"], training_rows),
         ]
     return tables
 
@@ -319,14 +319,14 @@ def _report(
             "EUR/MWh.",
             "## Scores\n\nrMAE is the MAE divided by the MAE of epf_naive on the same intervals, "
             "so below 1 beats the EPF naive.",
-            _table(["scope", "model", "MAE", "RMSE", "rMAE", "days"], score_rows),
+            markdown_table(["scope", "model", "MAE", "RMSE", "rMAE", "days"], score_rows),
             "## MAE per hour\n\nThe hour is the Brussels hour of the delivery day.",
-            _table(["hour", *models], hour_rows),
+            markdown_table(["hour", *models], hour_rows),
             "## Prediction intervals\n\nThe band of a day is the forecast plus the 10% and 90% "
             "quantiles of the model's own errors (actual minus forecast) in the 56 days before it, "
             "per Brussels hour. The pinball loss is the mean of the P10 and P90 losses. Coverage "
             "is the share of prices inside P10 to P90, 80% if the band is right." + own_text,
-            _table(["scope", "model", "pinball loss", "coverage %"], band_rows),
+            markdown_table(["scope", "model", "pinball loss", "coverage %"], band_rows),
             *([_pretrained(pretrained)] if pretrained else []),
             *([_averages(averaged)] if averaged else []),
             *_model_tables(start, runs),
@@ -336,7 +336,7 @@ def _report(
             "nor LEAR against lear, when those are in the run, and each average against its "
             "members. A negative statistic means the first model is better. A p-value below 0.05 "
             "means the difference is unlikely to be chance.",
-            _table(["pair", "statistic", "p-value", "reading"], dm_rows),
+            markdown_table(["pair", "statistic", "p-value", "reading"], dm_rows),
         ]
     )
     return text + "\n", table, intervals
@@ -467,7 +467,7 @@ def run_backtest(  # noqa: PLR0913
     snapshot = Snapshot(conn, cutoff or datetime.now(UTC))
     result = compute_forecasts(snapshot, start, end, models)
     forecasts = result.table
-    actual = _actual_prices(snapshot, start, end)
+    actual = actual_prices(snapshot, start, end)
     text, overall, intervals = _report(start, end, forecasts, actual, result.runs)
     digest = data_sha256(
         {

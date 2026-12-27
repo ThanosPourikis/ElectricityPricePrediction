@@ -8,7 +8,7 @@ Electricity Price Prediction: forecasting the Greek day-ahead electricity price.
 ml-python/   uv project, package epp in src/epp/, tests in tests/, scripts/record_fixtures.py
   src/epp/   config, logging, cli, timegrid, slots, features, errors; ingest/ (henex, admie,
              openmeteo, web, ratelimit, availability, checks, pipeline); store/ (db, observations, runs);
-             models/ (ridge, lear, trees, scaling, ddnn, ddnn_net, chronos, tabpfn); backtest/ (baselines, metrics, bands, walk_forward, provenance, run)
+             models/ (ridge, lear, trees, scaling, ddnn, ddnn_net, chronos, tabpfn); backtest/ (baselines, metrics, bands, walk_forward, provenance, run, leaderboard)
 frontend/    the static website (Vite, TypeScript): src/, tests/, e2e/ (Playwright: the page and the web server),
              scripts/make-fixtures.ts, fixtures/ (invented JSON)
 schemas/     JSON Schemas of the JSON files the website reads
@@ -39,6 +39,7 @@ Develop inside WSL (Ubuntu) with the checkout on the Linux filesystem, not under
 - `make migrate`: start the dev database (`deploy/docker-compose.yml`) and apply `db/migrations`. Needs `deploy/.env` (copy `deploy/.env.example`).
 - `make ingest SOURCE=all|henex|admie|openmeteo START=YYYY-MM-DD END=YYYY-MM-DD`: migrate, then ingest the delivery days `[START, END)`
 - `make backtest START=YYYY-MM-DD END=YYYY-MM-DD MODELS="ridge ridge_full"`: score the baseline forecasts and the Ridge, LEAR, tree, DDNN, Chronos-2, TabPFN-2 and average variants named in `MODELS` (default none, see `SPECS` in `models/__init__.py`) on the delivery days `[START, END)` (defaults 2024-01-01 and 2026-07-01, no `migrate`); writes `report.md` and `forecasts.csv` to a new folder `EPP_DATA_DIR/backtests/<START>_<END>_<UTC time>/`, so a rerun never replaces a result. `END` after 2026-07-01 is refused (DEC-021). Needs `make migrate` first: every run is recorded in `backtest_run`, `backtest_score` and `backtest_model` (git SHA and dirty flag, `uv.lock` hash, data cut-off and data hash, window, duration, peak memory, scores, model configs, DEC-027), and the report starts with the run id. `CUTOFF=2026-12-15T17:00:00+02:00` (`--data-cutoff`, a time zone is required, default now) reads only data retrieved by then, so a rerun with the same cut-off scores the same data.
+- `make report RUNS="FOLDER ..."`: merge the forecasts of recorded backtest runs (same data cut-off) and write `leaderboard.md` under `EPP_DATA_DIR/leaderboards/`; reads the prices from the database. `uv` runs in `ml-python/`, so give absolute folder paths.
 - `uv --directory ml-python run epp info`: run the CLI
 
 Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-python/.env.example`). The `.env` file is read from the working directory, and the commands above run in `ml-python/`.

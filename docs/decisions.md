@@ -400,6 +400,26 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Evidence: WCAG 2.2 (w3.org/TR/WCAG22), criteria 1.4.3, 1.4.10 and 1.4.11. The smoke test finds no axe violation for the WCAG A and AA rules, with every disclosure open, at desktop and phone width, and checks the chart by keyboard and the page at 320 px. No screen reader was used.
 - Revisit when: before the site goes public: check the page with a screen reader.
 
+### DEC-043: The leaderboard merges recorded runs on their common days and one data cut-off
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: ml
+- Context: Phase 4 needs one ranking of all models, but they were scored in separate runs.
+- Decision: `epp report` merges the `forecasts.csv` of recorded runs on the days all of them scored and says how many days the runs have, how many are excluded and why. It refuses different data cut-offs, holdout days, a day without all its quarter-hours, and a model in two runs whose forecasts differ by more than 0.01 EUR/MWh or are there in only one of them; otherwise the first run's copy is kept. Actual prices are read from the database at the cut-off of the runs. No model is run again.
+- Evidence: `docs/backtests/phase-4-leaderboard.md` and `phase-4-leaderboard-2026.md`: the models in more than one run are identical, and the scores equal those of the recorded reports. A run with the 40 worst days of a model blanked would lower its MAE from 15.82 to 12.57, which the list of excluded days shows.
+- Revisit when: runs must be compared across cut-offs, or a GPU or library change moves a model that is in two runs by more than the tolerance.
+
+### DEC-044: The model to promote is selected with a Model Confidence Set, not with more pairwise tests
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: ml
+- Context: the leaderboard runs about 40 Diebold-Mariano tests per scope without adjustment, so some p-values near 0.05 are chance.
+- Decision: the pairwise tests stay in the leaderboard as description, marked as not adjusted. The final selection from the whole set (`epp promote`, or the holdout) uses the Model Confidence Set of Hansen, Lunde and Nason (Econometrica 79(2), 2011) on the daily MAE. A single test of a challenger against the incumbent needs no adjustment. Not built.
+- Evidence: a Holm correction, calculated by hand over the 14 tests against `lear`, removes the wins of `xgboost_henex` (p 0.012) and `lightgbm_henex` (p 0.038) on the days from 2025-11-01, and keeps them on all 912 days. Lago et al. 2021 (Applied Energy 293) recommend testing differences with Diebold-Mariano type tests, and some electricity price studies add the Model Confidence Set. A search found no agreed correction for this field.
+- Revisit when: only a few candidates are left to choose from, or the holdout comparison is designed.
+
 ### DEC-045: The web server: nginx with the built site in the image, the export on a read-only volume
 
 - Status: Accepted

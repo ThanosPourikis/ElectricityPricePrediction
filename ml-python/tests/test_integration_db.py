@@ -33,6 +33,7 @@ from requests import PreparedRequest
 from test_henex import ARCHIVE_PAGE, _zip
 
 from epp.backtest import walk_forward
+from epp.backtest.leaderboard import write_leaderboard
 from epp.backtest.run import compute_forecasts, run_backtest
 from epp.errors import StoreError
 from epp.ingest import admie, henex, openmeteo, pipeline
@@ -737,3 +738,28 @@ def test_run_backtest_of_a_ddnn_on_generated_data(
     assert stored[0]["kind"] == "ddnn"
     assert stored[0]["settings"]["seeds"] == [0, 1]  # the members of this test
     assert stored[0]["settings"]["device"] in ("cpu", "cuda")
+
+
+def test_the_leaderboard_reads_the_stored_prices(conn: Conn, tmp_path: Path) -> None:
+    days = [date(2026, 3, 28), date(2026, 3, 29)]
+    store(conn, history(days[0], days[-1] + timedelta(days=1), only=(PRICE,)))
+    stamps = pd.date_range(
+        day_bounds(days[0], MARKET_TZ)[0],
+        day_bounds(days[-1], MARKET_TZ)[1],
+        freq="15min",
+        inclusive="left",
+    )
+    frame = pd.DataFrame({"ts_utc": stamps})
+    frame["day"] = stamps.tz_convert(MARKET_TZ).date
+    for model in ("lear", "epf_naive"):
+        for suffix in ("", "_p10", "_p90"):
+            frame[f"{model}{suffix}"] = 100.0
+    folder = tmp_path / "run"
+    folder.mkdir()
+    header = "Run 1, git 0123456789ab, data cut-off 2100-01-01T00:00:00+00:00, data 0123456789ab"
+    (folder / "report.md").write_text(header, encoding="utf-8")
+    frame.to_csv(folder / "forecasts.csv", index=False)
+    text = write_leaderboard(conn, [folder], tmp_path / "out").read_text(encoding="utf-8")
+    # The spring day has 92 quarter-hours; both days have their prices.
+    assert len(frame) == 96 + 92
+    assert "on the 2 delivery days from 2026-03-28 to 2026-03-29" in text
