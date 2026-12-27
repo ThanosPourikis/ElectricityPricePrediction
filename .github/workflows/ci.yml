@@ -75,6 +75,7 @@ jobs:
       - run: make site-lint
       - run: make site-test
       - run: make site-build
+      # Builds the web image (not pushed anywhere) and tests it as the compose file runs it.
       - run: npx --no-install playwright install --with-deps chromium
         working-directory: frontend
       - run: make site-smoke

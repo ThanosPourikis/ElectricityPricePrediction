@@ -1,6 +1,7 @@
 import { defineConfig } from "@playwright/test";
 
-const baseURL = "http://127.0.0.1:4173";
+// The tests run against the web image, started by `make site-serve` (`make site-smoke` does both).
+const baseURL = process.env.SITE_URL ?? "http://127.0.0.1:8081";
 
 export default defineConfig({
   testDir: "e2e",
@@ -8,8 +9,11 @@ export default defineConfig({
   use: { baseURL },
   projects: [
     { name: "desktop", use: { viewport: { width: 1280, height: 900 } } },
-    { name: "phone", use: { viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true } },
+    {
+      name: "phone",
+      use: { viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true },
+      // The server does not care about the screen.
+      testIgnore: "server.spec.ts",
+    },
   ],
-  // Serves the built site, so run `npm run build` first.
-  webServer: { command: "npm run serve", url: baseURL, reuseExistingServer: false },
 });

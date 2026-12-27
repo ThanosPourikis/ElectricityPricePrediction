@@ -7,7 +7,6 @@
     "test": "vitest run tests",
     "build": "tsc && vite build",
     "smoke": "playwright test",
-    "serve": "node e2e/server.ts",
     "fixtures": "node scripts/make-fixtures.ts"
   },
   "dependencies": {

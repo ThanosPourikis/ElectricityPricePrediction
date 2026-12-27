@@ -1,4 +1,4 @@
-// The built site, served with the production CSP, at desktop and phone width.
+// The page as the web image serves it, at desktop and phone width.
 import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 
@@ -34,7 +34,7 @@ test("answers first, without console or CSP errors", async ({ page, baseURL }) =
   page.on("request", (request) => requests.push(request.url()));
 
   const response = await page.goto("/");
-  expect(response?.headers()["content-security-policy"]).toBe("default-src 'self'");
+  expect(response?.headers()["content-security-policy"]).toContain("default-src 'self';");
 
   const forecast = page.locator("#forecast");
   await expect(forecast.locator("h2")).toHaveText(

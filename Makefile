@@ -12,13 +12,18 @@ SOURCE ?= all
 # The website. npm comes with Node (version in frontend/.nvmrc).
 NPM ?= npm
 SITE := $(NPM) --prefix frontend
+# The web server alone needs no database password, but Compose reads the whole file.
+COMPOSE_WEB := POSTGRES_PASSWORD=unused docker compose -f deploy/docker-compose.yml
+# The smoke test runs its own copy of the web service, on the fixtures and its own port.
+SMOKE_PORT ?= 8081
+COMPOSE_SMOKE := EPP_WEB_PORT=$(SMOKE_PORT) EPP_WEB_DATA=../frontend/.smoke-data $(COMPOSE_WEB) -p epp-smoke
 
 ifeq ($(filter $(TORCH),cpu gpu),)
 $(error TORCH must be cpu or gpu, not "$(TORCH)")
 endif
 
 .PHONY: help setup lint fmt test test-integration test-live audit lint-workflows verify migrate ingest backtest site-setup site-lint site-test site-build \
-	site-smoke site-audit
+	site-smoke site-audit site-serve site-serve-down web-up web-down
 
 help: ## List the recipes
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -74,8 +79,24 @@ site-test: ## Run the website's unit and schema tests
 site-build: ## Build the website into frontend/dist
 	$(SITE) run build
 
-site-smoke: ## Test the built website in a browser (needs site-build and Playwright's Chromium)
-	$(SITE) run smoke
+site-serve: ## Serve the site with the example data: the web image on 127.0.0.1:SMOKE_PORT (needs Docker)
+	rm -rf frontend/.smoke-data
+	cp -r frontend/fixtures frontend/.smoke-data
+	chmod -R a+rX frontend/.smoke-data
+	$(COMPOSE_SMOKE) up --build --wait web
+
+site-serve-down: ## Stop what site-serve started
+	$(COMPOSE_SMOKE) down --volumes
+
+site-smoke: site-serve ## Test the web image in a browser (needs Docker, site-setup and Playwright's Chromium)
+	SITE_URL=http://127.0.0.1:$(SMOKE_PORT) $(SITE) run smoke; status=$$?; \
+		$(MAKE) --no-print-directory site-serve-down; exit $$status
+
+web-up: ## Build and start the web server on 127.0.0.1:8080 (EPP_WEB_PORT), serving the export volume
+	$(COMPOSE_WEB) up --build --wait web
+
+web-down: ## Stop the web server (the database keeps running)
+	$(COMPOSE_WEB) rm --stop --force web
 
 site-audit: ## Audit the website's dependencies for known vulnerabilities
 	$(SITE) audit
