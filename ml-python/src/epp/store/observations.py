@@ -6,7 +6,7 @@ stored inserts nothing. The tables are created by the migrations in ``db/migrati
 """
 
 import logging
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -100,7 +100,7 @@ class Observation:
 
 
 @contextmanager
-def _store_errors(operation: str, series: str) -> Iterator[None]:
+def _store_errors(operation: str, series: str) -> Generator[None]:
     """Turn a ``psycopg.Error`` into a ``StoreError`` naming the operation and series."""
     try:
         yield

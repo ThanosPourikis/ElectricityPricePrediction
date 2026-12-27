@@ -105,7 +105,7 @@ def fetch_files(
 ) -> Iterator[tuple[ListedFile, bytes]]:
     """Download each listed file."""
     for item in listed:
-        yield item, get(session, item.url).content
+        yield item, bytes(get(session, item.url).content)
 
 
 def _parse(raw: bytes, item: ListedFile) -> Vintage:

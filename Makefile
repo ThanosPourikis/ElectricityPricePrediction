@@ -26,7 +26,7 @@ setup: ## Install locked dependencies (TORCH=cpu or gpu, default cpu) and the gi
 lint: ## Lint, format check and type check
 	$(RUN) ruff check .
 	$(RUN) ruff format --check .
-	$(RUN) mypy
+	$(RUN) ty check
 
 fmt: ## Apply formatting and autofixes
 	$(RUN) ruff format .

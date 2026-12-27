@@ -6,7 +6,7 @@ Each test stores a history, reads it, then rewrites the future and reads again.
 from collections.abc import Callable, Iterable
 from datetime import date, datetime, timedelta
 from functools import partial
-from typing import Any
+from typing import Any, LiteralString
 
 import pandas as pd
 import psycopg
@@ -179,7 +179,7 @@ def test_later_vintages_change_no_feature_forecast_or_band(
 
 
 def _changed(
-    conn: Conn, day: date, where: str, params: tuple[Any, ...]
+    conn: Conn, day: date, where: LiteralString, params: tuple[Any, ...]
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Return the Chronos-2 forecast of ``day`` before and after a change of the rows ``where``.
 

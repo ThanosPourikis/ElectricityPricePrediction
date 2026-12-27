@@ -36,7 +36,7 @@ import os
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any, Final, Protocol
+from typing import Any, Final, Literal, Protocol
 
 import numpy as np
 import numpy.typing as npt
@@ -84,11 +84,13 @@ class TabpfnOutputError(EppError):
 class Regressor(Protocol):
     """What this module needs of a ``tabpfn.TabPFNRegressor`` (a test passes a small fake)."""
 
-    def fit(self, x: Any, y: Any) -> Any:
+    def fit(self, x: Any, y: Any, /) -> Any:
         """Take the context."""
         ...
 
-    def predict(self, x: Any, *, output_type: str, quantiles: list[float]) -> Any:
+    def predict(
+        self, x: Any, /, *, output_type: Literal["quantiles"], quantiles: list[float]
+    ) -> Any:
         """Return one array per quantile, each with a value per row of ``x``."""
         ...
 

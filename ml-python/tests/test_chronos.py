@@ -13,7 +13,7 @@ import sys
 import types
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import numpy as np
 import pandas as pd
@@ -232,6 +232,7 @@ def test_85_days_hold_a_context_whatever_the_clock_changes_and_84_may_not(
 
 def test_a_forecast_that_is_not_a_number_is_an_error() -> None:
     class Broken(FakePipeline):
+        @override
         def predict_quantiles(self, *args: Any, **kwargs: Any) -> tuple[list[Any], None]:
             quantiles, _ = super().predict_quantiles(*args, **kwargs)
             quantiles[0][0, 3, 1] = np.nan

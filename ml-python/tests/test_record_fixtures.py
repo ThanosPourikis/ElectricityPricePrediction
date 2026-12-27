@@ -2,6 +2,7 @@ import argparse
 import importlib.util
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import cast
 
 import pytest
 from helpers import REPO_ROOT
@@ -14,8 +15,7 @@ def _load_run_time() -> Callable[[str], datetime]:
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    run_time: Callable[[str], datetime] = module._run_time
-    return run_time
+    return cast("Callable[[str], datetime]", module._run_time)
 
 
 def test_naive_run_time_means_utc() -> None:

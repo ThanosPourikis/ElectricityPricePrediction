@@ -55,7 +55,8 @@ def test_env_file_is_read(isolated_env: Path) -> None:
 def test_settings_are_frozen() -> None:
     settings = get_settings()
     with pytest.raises(ValidationError):
-        settings.log_level = "DEBUG"  # type: ignore[misc]
+        # Assigning to a frozen setting is the point of the test.
+        settings.log_level = "DEBUG"  # ty: ignore[invalid-assignment]
 
 
 def test_database_url_is_secret(monkeypatch: pytest.MonkeyPatch) -> None:

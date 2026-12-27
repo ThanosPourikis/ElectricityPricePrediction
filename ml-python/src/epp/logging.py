@@ -5,7 +5,7 @@ import logging
 import logging.handlers
 import sys
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Any, Final, override
 
 from pydantic import SecretStr
 
@@ -37,6 +37,7 @@ class ConsoleFormatter(logging.Formatter):
         super().__init__(CONSOLE_FORMAT)
         self._secrets = secrets
 
+    @override
     def format(self, record: logging.LogRecord) -> str:
         return _redact(super().format(record), self._secrets)
 
@@ -51,6 +52,7 @@ class JsonFormatter(logging.Formatter):
         escaped = (json.dumps(s, ensure_ascii=False)[1:-1] for s in secrets)
         self._secrets = tuple(dict.fromkeys((*secrets, *escaped)))
 
+    @override
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
             "ts": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),

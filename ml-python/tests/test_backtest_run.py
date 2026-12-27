@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, LiteralString
 
 import numpy as np
 import pandas as pd
@@ -137,7 +137,9 @@ def test_the_warm_up_is_not_counted_in_the_fallback_penalty_and_training_days_ta
     assert _rows(run.report, "Training days") == [["ridge", "148", "151.5"]]
 
 
-def _fetch(url: str, query: str, parameters: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+def _fetch(
+    url: str, query: LiteralString, parameters: tuple[Any, ...] = ()
+) -> list[tuple[Any, ...]]:
     with psycopg.connect(url) as connection:
         return connection.execute(query, parameters).fetchall()
 

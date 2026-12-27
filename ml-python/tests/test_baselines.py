@@ -3,19 +3,19 @@
 import logging
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
-from typing import cast
 
 import numpy as np
 import pandas as pd
 import pytest
+from helpers import NO_CONNECTION
 
 from epp.backtest import baselines
 from epp.backtest.baselines import forecast_baselines
 from epp.slots import MissingPricesError, day_slots, expand_quarter_hours, to_intervals
-from epp.store.observations import Connection, Snapshot
+from epp.store.observations import Snapshot
 from epp.timegrid import MARKET_TZ, day_bounds
 
-SNAPSHOT = Snapshot(cast("Connection", None), datetime(2100, 1, 1, tzinfo=UTC))
+SNAPSHOT = Snapshot(NO_CONNECTION, datetime(2100, 1, 1, tzinfo=UTC))
 NORMAL, SPRING, AUTUMN = date(2025, 6, 11), date(2025, 3, 30), date(2025, 10, 26)
 
 

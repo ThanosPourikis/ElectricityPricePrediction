@@ -140,7 +140,7 @@ Directories appear in the phase that first needs them, not earlier. The old code
   - `pyproject.toml` with PEP 621 metadata, a committed `uv.lock`, and `[dependency-groups]` (`dev`, and from Phase 4 the `deep-cpu` and `deep-gpu` groups for torch: the CPU build by default and in CI, the CUDA build locally on a GPU machine).
   - No `requirements*.txt`, no Poetry, no pip-tools. CI and images use `uv sync --locked`.
 - **Modern Python:**
-  - `src/` layout, full type hints, mypy strict, ruff (lint and format).
+  - `src/` layout, full type hints, ty with all rules as errors, ruff (lint and format).
   - pydantic-settings for config, `pathlib`, `zoneinfo` (no `pytz`), dataclasses or pydantic models instead of loose dicts.
   - pytest with markers (`integration`, `live`), hypothesis for time and grid code, a coverage report in CI.
   - No `print`: use logging. No bare `except`, no swallowed exceptions.
@@ -177,14 +177,14 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 - **Remove the old code** (`src/`, `static/`, root `*.db`, `requirements_*.txt`, `build_*`, `yaml.yaml`, `.flake8`, the old pre-commit config). It stays in history and at tag `1.0.0`. The README is rewritten for the new project and links the thesis at `1.0.0`.
 - `docs/archive/`: the `READMETODO.md` text, and notes on the ENEX archive scraper and the ADMIE file API endpoints.
 - `ml-python/` package `epp`, following the engineering standards:
-  - Runtime dependency: pydantic-settings only. Dev group: pytest, pytest-cov, ruff, mypy. Dependency audit uses `uv audit`. (hypothesis arrives in Phase 2 with the first time-grid code.)
+  - Runtime dependency: pydantic-settings only. Dev group: pytest, pytest-cov, ruff, ty. Dependency audit uses `uv audit`. (hypothesis arrives in Phase 2 with the first time-grid code.)
   - Python 3.15 (checked 2026-12-14: torch 2.15 ships cp315 wheels for Windows and Linux; xgboost and lightgbm ship py3 wheels).
   - The logging module, and a minimal `epp` CLI that loads settings and logs.
 - `docs/PLAN.md`: this plan.
 - `Makefile` targets: `setup`, `lint`, `fmt`, `test`, `audit`, `lint-workflows`, `verify`. Later phases add theirs.
 - `AGENTS.md`: commands, layout, the "no leakage" and availability rules, where fixtures live, "never commit data or secrets". `CLAUDE.md` points to it.
 - `.gitignore` for `data/`, `logs/`, `mlruns/`, `.env`. Commit only `.env.example`.
-- CI (SHA-pinned, least-privilege, uv cache): `uv sync --locked`, ruff, mypy, pytest with coverage report, gitleaks, dependency audit, and actionlint plus zizmor on the workflows. The uv version is pinned in the workflow.
+- CI (SHA-pinned, least-privilege, uv cache): `uv sync --locked`, ruff, ty, pytest with coverage report, gitleaks, dependency audit, and actionlint plus zizmor on the workflows. The uv version is pinned in the workflow.
 - Dependabot for `uv` and `github-actions`. pre-commit: ruff, gitleaks, a 500 KB file limit, and an em dash check.
 - `make verify` runs everything CI runs. `docs/decisions.md` records the decisions made so far.
 - **After merge (maintainer, GitHub UI, still open):** a ruleset on `main` requiring a PR, the CI checks (python, audit, workflows, gitleaks, and integration from Phase 2) and linear history.

@@ -7,15 +7,17 @@ from collections.abc import Sequence
 from datetime import date, datetime, timedelta, tzinfo
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Self, cast, override
 
 import pandas as pd
 import pytest
 import responses
+from requests import PreparedRequest
 from responses import matchers
 
 from epp.backtest import run as backtest_run
 from epp.ingest import admie
+from epp.store.observations import Connection
 
 TESTS_DIR = Path(__file__).resolve().parent
 FIXTURES = TESTS_DIR / "fixtures"
@@ -24,6 +26,8 @@ ADMIE = FIXTURES / "admie"
 OPENMETEO = FIXTURES / "openmeteo"
 REPO_ROOT = TESTS_DIR.parent.parent
 FORECAST_CATEGORIES = ("ISP1DayAheadLoadForecast", "ISP1DayAheadRESForecast")
+# For code that is handed a connection and never queries it.
+NO_CONNECTION = cast("Connection", None)  # ty: ignore[disjoint-cast]
 
 
 _HOURS_AHEAD = itertools.count(1)
@@ -39,11 +43,18 @@ def advancing_clock(monkeypatch: pytest.MonkeyPatch) -> None:
 
     class Later(datetime):
         @classmethod
+        @override
         def now(cls, tz: tzinfo | None = None) -> Self:
             later = real.now(tz) + timedelta(hours=next(_HOURS_AHEAD))
             return cls.fromtimestamp(later.timestamp(), tz)
 
     monkeypatch.setattr(backtest_run, "datetime", Later)
+
+
+def query_params(request: PreparedRequest) -> dict[str, str]:
+    """Return the query parameters of a request that ``responses`` recorded."""
+    # responses adds the attribute to the request it records.
+    return cast("dict[str, str]", request.params)  # ty: ignore[missing-attribute]
 
 
 def henex_file(day: str) -> bytes:
@@ -53,10 +64,8 @@ def henex_file(day: str) -> bytes:
 
 def admie_listing(category: str, day: str) -> list[dict[str, str]]:
     """Return the recorded ADMIE listing of ``category`` for ``day`` (``YYYYMMDD``)."""
-    listing: list[dict[str, str]] = json.loads(
-        (ADMIE / f"listing_{category}_{day}.json").read_text(encoding="utf-8")
-    )
-    return listing
+    text = (ADMIE / f"listing_{category}_{day}.json").read_text(encoding="utf-8")
+    return cast("list[dict[str, str]]", json.loads(text))
 
 
 def mock_admie_day(mock: responses.RequestsMock, day: str) -> None:

@@ -2,20 +2,19 @@
 
 from datetime import date
 from pathlib import Path
-from typing import cast
 
 import pandas as pd
 import pytest
+from helpers import NO_CONNECTION
 
 from epp.backtest.run import HoldoutError, _model_tables, _pairs, _pretrained, run_backtest
 from epp.backtest.walk_forward import WalkForwardResult
 from epp.models import tabpfn
-from epp.store.observations import Connection
 
 
 def test_a_window_that_reaches_into_the_holdout_is_refused(tmp_path: Path) -> None:
     with pytest.raises(HoldoutError, match="holdout stays unseen until Phase 4"):
-        run_backtest(cast("Connection", None), date(2026, 6, 1), date(2026, 7, 2), tmp_path)
+        run_backtest(NO_CONNECTION, date(2026, 6, 1), date(2026, 7, 2), tmp_path)
     assert not list(tmp_path.iterdir())
 
 

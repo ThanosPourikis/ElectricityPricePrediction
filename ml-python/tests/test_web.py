@@ -27,7 +27,9 @@ def test_session_retries_transient_failures_and_names_the_project() -> None:
 def test_get_sends_the_timeout() -> None:
     responses.get("https://example.invalid/a", body="ok")
     assert get(make_session(), "https://example.invalid/a").text == "ok"
-    assert responses.calls[0].request.req_kwargs["timeout"] == TIMEOUT  # type: ignore[attr-defined]
+    request = responses.calls[0].request
+    # responses adds the attribute to the request it records.
+    assert request.req_kwargs["timeout"] == TIMEOUT  # ty: ignore[missing-attribute]
 
 
 @responses.activate

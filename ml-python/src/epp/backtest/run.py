@@ -285,8 +285,8 @@ def _report(
         for r in table.itertuples()
     ]
     hour_rows = [
-        [f"{hour:02d}", *(f"{row[model]:.2f}" for model in models)]
-        for hour, row in hourly_mae(forecasts, actual).iterrows()
+        [f"{hour:02d}", *(f"{mae:.2f}" for mae in maes)]
+        for hour, *maes in hourly_mae(forecasts, actual)[models].itertuples(name=None)
     ]
     intervals = interval_scores(forecasts, actual)
     own = [model for model, run in runs.items() if f"{model}_p10" in run.forecasts.columns]

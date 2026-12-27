@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import responses
@@ -69,8 +69,8 @@ def _nothing_stored(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pipeline, "stored_runs", lambda _conn, _series: set())
 
 
-def _conn() -> Connection:
-    return FakeConn()  # type: ignore[return-value]
+def _conn(fake: FakeConn | None = None) -> Connection:
+    return cast("Connection", fake or FakeConn())
 
 
 class Writes:
@@ -567,7 +567,7 @@ def test_all_series_of_a_file_are_written_in_one_transaction(
     )
     conn = FakeConn()
     pipeline.ingest_admie(
-        conn,  # type: ignore[arg-type]
+        _conn(conn),
         make_session(),
         REQUIREMENTS_DAY,
         date(2025, 10, 2),
@@ -631,7 +631,7 @@ def test_all_series_of_a_henex_file_are_written_in_one_transaction(
     monkeypatch.setattr(pipeline, "write_issued", Writes())
     conn = FakeConn()
     args = _henex_with_one_day(tmp_path)
-    pipeline.ingest_henex(conn, *args[1:], now=_fixed_clock())  # type: ignore[arg-type]
+    pipeline.ingest_henex(_conn(conn), *args[1:], now=_fixed_clock())
     assert conn.transactions == 1
 
 
