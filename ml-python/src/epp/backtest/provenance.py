@@ -18,6 +18,7 @@ import pandas as pd
 
 from epp.errors import EppError
 from epp.models import Spec, chronos, ddnn, tabpfn, trees
+from epp.models.average import AverageSpec
 from epp.models.chronos import ChronosSpec
 from epp.models.ddnn import DdnnSpec
 from epp.models.lear import LearSpec
@@ -102,14 +103,17 @@ def peak_memory_mb() -> float:
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / KILOBYTES_PER_MEGABYTE
 
 
-def model_config(spec: Spec) -> dict[str, Any]:
+def model_config(spec: Spec) -> dict[str, Any]:  # noqa: PLR0911
     """Return the spec of a learned model as a dict: its kind and every setting.
 
     A tree model has the fixed settings of its library too, and the seed is one of them. A DDNN has
     its fixed settings, its seeds and the device it trains on. Chronos-2 has its weights (name and
     commit), its context length and the device it runs on. TabPFN-2 has its weights (name, commit
-    and checksum), its context and the device.
+    and checksum), its context and the device. An average has the names of its members, whose own
+    configs are recorded with them.
     """
+    if isinstance(spec, AverageSpec):
+        return {"kind": "average", "members": list(spec.members)}
     if isinstance(spec, RidgeSpec):
         return {"kind": "ridge", **asdict(spec)}
     if isinstance(spec, LearSpec):

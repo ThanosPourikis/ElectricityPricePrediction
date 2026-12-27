@@ -33,13 +33,14 @@ from epp.backtest.provenance import (
     model_config,
     peak_memory_mb,
 )
-from epp.backtest.walk_forward import BLOCK_DAYS, WalkForwardResult, walk_forward
+from epp.backtest.walk_forward import BLOCK_DAYS, WalkForwardResult, average, walk_forward
 from epp.errors import EppError
 from epp.features import GROUPS, build_features, training_targets
 from epp.features_lear import COLUMNS as LEAR_COLUMNS
 from epp.features_lear import build_lear_inputs
 from epp.ingest import henex
-from epp.models import SPECS, chronos, ddnn, tabpfn
+from epp.models import SPECS, Spec, chronos, ddnn, tabpfn
+from epp.models.average import AverageSpec
 from epp.models.chronos import ChronosSpec
 from epp.models.ddnn import MAX_EPOCHS, DdnnSpec
 from epp.models.lear import LearSpec
@@ -102,7 +103,7 @@ def _reading(first: str, second: str, p_value: float, statistic: float) -> str:
 
 def _pairs(models: list[str], learned: list[str]) -> list[tuple[str, str]]:
     """Return the pairs to test: each model against epf_naive, each other learner against ridge, and
-    each model that is neither Ridge nor LEAR against lear."""
+    each model that is neither Ridge nor LEAR against lear, and each average against its members."""
     pairs = [(model, REFERENCE) for model in models if model != REFERENCE]
     if "ridge" in learned:
         pairs += [(model, "ridge") for model in learned if model != "ridge"]
@@ -112,6 +113,10 @@ def _pairs(models: list[str], learned: list[str]) -> list[tuple[str, str]]:
             for model in learned
             if not isinstance(SPECS[model], RidgeSpec | LearSpec)
         ]
+    for model in learned:
+        spec = SPECS[model]
+        if isinstance(spec, AverageSpec):
+            pairs += [(model, member) for member in spec.members]
     return pairs
 
 
@@ -149,6 +154,19 @@ def _pretrained(models: list[str]) -> str:
         f"## Pretrained models\n\n{' '.join(parts)} The weights may have seen the prices before "
         f"they were published, so only the days from {unseen} on are certain to be unseen by "
         f'them: read the scope "from {unseen}" of the scores.'
+    )
+
+
+def _averages(averages: dict[str, AverageSpec]) -> str:
+    """Return the report section on the ``averages``: what they average, their band and fallback."""
+    parts = [
+        f"{model} is the mean of {' and '.join(spec.members)}" for model, spec in averages.items()
+    ]
+    return (
+        f"## Averages\n\n{'; '.join(parts)}, with equal weights, nothing fitted. The band of an "
+        "average is the mean of the 10% and 90% quantiles of its members. On a day when a member "
+        "fell back to the EPF naive forecast, the members that did not are used, and the EPF naive "
+        "forecast when none is left."
     )
 
 
@@ -284,6 +302,7 @@ def _report(
         for r in intervals.itertuples()
     ]
     pretrained = [model for model in runs if isinstance(SPECS[model], ChronosSpec | TabpfnSpec)]
+    averaged = {model: spec for model in runs if isinstance(spec := SPECS[model], AverageSpec)}
     dm_rows: list[list[str]] = []
     for first, second in _pairs(models, list(runs)):
         statistic, p_value = diebold_mariano(daily[first], daily[second])
@@ -309,13 +328,14 @@ def _report(
             "is the share of prices inside P10 to P90, 80% if the band is right." + own_text,
             _table(["scope", "model", "pinball loss", "coverage %"], band_rows),
             *([_pretrained(pretrained)] if pretrained else []),
+            *([_averages(averaged)] if averaged else []),
             *_model_tables(start, runs),
             "## Diebold-Mariano tests\n\nOn the daily mean absolute errors, two-sided, "
             "Newey-West variance with 7 lags, normal distribution. Each model is tested against "
             "epf_naive, each other learned model against ridge, and each one that is neither Ridge "
-            "nor LEAR against lear, when those are in the run. A negative statistic "
-            "means the first model is better. A p-value below 0.05 means the difference is "
-            "unlikely to be chance.",
+            "nor LEAR against lear, when those are in the run, and each average against its "
+            "members. A negative statistic means the first model is better. A p-value below 0.05 "
+            "means the difference is unlikely to be chance.",
             _table(["pair", "statistic", "p-value", "reading"], dm_rows),
         ]
     )
@@ -337,18 +357,34 @@ class Forecasts:
     baselines: pd.DataFrame
 
 
+def _with_members(models: Sequence[str]) -> dict[str, Spec]:
+    """Return the specs of ``models`` and of the members of their averages, the averages last.
+
+    A member that was not asked for is added once, before the averages, so that every average is
+    computed from the runs of its members.
+    """
+    asked = {name: SPECS[name] for name in dict.fromkeys(models)}
+    averages = {name: spec for name, spec in asked.items() if isinstance(spec, AverageSpec)}
+    specs = {name: spec for name, spec in asked.items() if name not in averages}
+    for average_spec in averages.values():
+        for member in average_spec.members:
+            specs.setdefault(member, SPECS[member])
+    return {**specs, **averages}
+
+
 def compute_forecasts(
     snapshot: Snapshot, start: date, end: date, models: Sequence[str] = ()
 ) -> Forecasts:
     """Forecast the days ``[start, end)`` with the baselines and the learned ``models``.
 
-    The forecasts start ``BAND_DAYS`` before ``start``, so each day of the window has a band. The
+    An average in ``models`` adds its members to the run, and is the mean of their forecasts. The
+    forecasts start ``BAND_DAYS`` before ``start``, so each day of the window has a band. The
     table has only the days of the window: ``day``, ``ts_utc``, one column per model and the
     ``<model>_p10`` and ``<model>_p90`` columns. ``actual`` is the training target of each
     quarter-hour (the price as known at the issue time of the next day).
     """
     first = start - timedelta(days=BAND_DAYS)
-    specs = {name: SPECS[name] for name in dict.fromkeys(models)}
+    specs = _with_members(models)
     if any(isinstance(spec, DdnnSpec) for spec in specs.values()):
         ddnn.require_torch()
     if any(isinstance(spec, ChronosSpec) for spec in specs.values()):
@@ -381,7 +417,10 @@ def compute_forecasts(
         frame["target"] = frame["ts_utc"].map(target)
         frame["fallback"] = frame["ts_utc"].map(forecasts.set_index("ts_utc")[REFERENCE])
         for name, spec in specs.items():
-            runs[name] = walk_forward(name, spec, frame, first, end)
+            if isinstance(spec, AverageSpec):
+                runs[name] = average(name, spec, runs)
+            else:
+                runs[name] = walk_forward(name, spec, frame, first, end)
             forecasts = forecasts.merge(runs[name].forecasts, on=["day", "ts_utc"], how="left")
     table = add_bands(forecasts, target, [*MODELS, *specs], start)
     return Forecasts(table, target, runs, frame, baselines)

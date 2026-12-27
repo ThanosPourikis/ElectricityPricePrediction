@@ -68,7 +68,7 @@ def _build_parser() -> argparse.ArgumentParser:
         nargs="+",
         choices=tuple(SPECS),
         default=[],
-        help="Ridge, LEAR, tree, DDNN, Chronos-2 and TabPFN-2 models to score as well "
+        help="Ridge, LEAR, tree, DDNN, Chronos-2, TabPFN-2 and average models to score as well "
         "(baselines always run)",
     )
     backtest.add_argument(

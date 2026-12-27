@@ -9,12 +9,13 @@ the penalty either. The blocks, the training window, the completeness and the fa
 same for the families. Only the fit and the predict of a family differ (``_plan``). Chronos-2 is
 not fitted: it forecasts each day from the 84 days before it, and the fallback is the same. TabPFN-2
 is not fitted either: it forecasts each day from a context of the 365 days before it, but the
-complete days of that window count as training days, as for Ridge.
+complete days of that window count as training days, as for Ridge. An average of pretrained models
+is not walked forward: ``average`` computes it from the runs of its members.
 """
 
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Final
@@ -27,6 +28,7 @@ from epp.errors import EppError
 from epp.features import PRICE_COLUMNS, feature_columns
 from epp.features_lear import COLUMNS as LEAR_COLUMNS
 from epp.models import Spec, chronos, ddnn, lear, tabpfn, trees
+from epp.models.average import AverageSpec
 from epp.models.ridge import PENALTIES, fit_hours, predict_hours
 
 logger = logging.getLogger(__name__)
@@ -42,6 +44,10 @@ Ints = npt.NDArray[np.int_]
 
 class TooFewTrainingDaysError(EppError):
     """A model has too few complete days to be trained before a block."""
+
+
+class AverageRowsError(EppError):
+    """The members of an average do not forecast the same rows."""
 
 
 @dataclass(frozen=True)
@@ -236,7 +242,10 @@ def _trees_fitter(library: trees.Library) -> _Fitter:
 
 
 def _plan(spec: Spec) -> _Plan:
-    """Return what the family of ``spec`` needs."""
+    """Return what the family of ``spec`` needs (an average is not walked forward: ``average``)."""
+    if isinstance(spec, AverageSpec):
+        msg = "an average is computed from the runs of its members, it is not walked forward"
+        raise TypeError(msg)
     if isinstance(spec, lear.LearSpec):
         return _Plan(list(LEAR_COLUMNS), lear.MIN_TRAIN_DAYS, 0, _fit_lear)
     if isinstance(spec, ddnn.DdnnSpec):
@@ -392,3 +401,44 @@ def walk_forward(
         tree_counts,
         epoch_counts,
     )
+
+
+def average(
+    name: str, spec: AverageSpec, runs: Mapping[str, WalkForwardResult]
+) -> WalkForwardResult:
+    """Return the equal-weight average of the members of ``spec``, from their runs.
+
+    Every member has a band: ``<member>_p10`` and ``<member>_p90``, NaN on its fallback days. The
+    members must cover the same ``day`` and ``ts_utc`` rows, or ``AverageRowsError`` is raised. For
+    each day the forecast and the band are the means over the members that did not fall back on it
+    (a mean of sorted quantiles stays sorted). A day on which every member fell back gets the
+    forecast of the first member (the EPF naive forecast) and no band, and is a fallback day of the
+    average: ``add_bands`` gives it the band of the EPF naive forecast.
+    """
+    keys = ["day", "ts_utc"]
+    frames = [runs[member].forecasts.set_index(keys).sort_index() for member in spec.members]
+    for member, frame in zip(spec.members, frames, strict=True):
+        if not frame.index.equals(frames[0].index):
+            msg = f"{name}: {member} and {spec.members[0]} do not forecast the same rows"
+            raise AverageRowsError(msg)
+    days = frames[0].index.get_level_values("day")
+    fell_back = np.array([days.isin(runs[member].fallback_days) for member in spec.members])
+    kept = ~fell_back
+    count = kept.sum(axis=0)
+    result = pd.DataFrame(index=frames[0].index)
+    for suffix in ("", "_p10", "_p90"):
+        values = np.array(
+            [frame[member + suffix] for member, frame in zip(spec.members, frames, strict=True)]
+        )
+        mean = np.divide(
+            np.where(kept, values, 0.0).sum(axis=0),
+            count,
+            out=np.full(len(days), np.nan),
+            where=count > 0,
+        )
+        result[name + suffix] = mean
+    first = frames[0][spec.members[0]].to_numpy()
+    result[name] = np.where(count > 0, result[name], first)
+    result = result.reset_index()
+    fallback_days = sorted(set(result.loc[count == 0, "day"]))
+    return WalkForwardResult(result, fallback_days, [], [], [], [], [])
