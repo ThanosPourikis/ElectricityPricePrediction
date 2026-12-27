@@ -13,7 +13,7 @@ dependencies = [
     "pydantic-settings>=2.16.4",
     "pyrate-limiter>=4.6.0",
     "requests>=2.34.2",
-    "scikit-learn>=1.10.0,<1.11",
+    "scikit-learn>=1.10.0",
     "threadpoolctl>=3.8.0",
     "xgboost-cpu>=3.4.1",
 ]

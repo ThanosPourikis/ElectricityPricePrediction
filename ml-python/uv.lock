@@ -418,7 +418,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.16.4" },
     { name = "pyrate-limiter", specifier = ">=4.6.0" },
     { name = "requests", specifier = ">=2.34.2" },
-    { name = "scikit-learn", specifier = ">=1.10.0,<1.11" },
+    { name = "scikit-learn", specifier = ">=1.10.0" },
     { name = "threadpoolctl", specifier = ">=3.8.0" },
     { name = "xgboost-cpu", specifier = ">=3.4.1" },
 ]
