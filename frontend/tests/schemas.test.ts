@@ -45,12 +45,28 @@ describe("the fixtures", () => {
     }
   });
 
+  const clockChanges = fixture("forecasts-clock-changes") as Forecasts;
+
+  it("have a clock-change fixture that matches the schema", () => {
+    expect(check("forecasts", clockChanges).ok).toBe(true);
+  });
+
   it("cover short, long, fallback and unpublished days and negative prices", () => {
-    const { days } = forecasts;
+    const days = [...forecasts.days, ...clockChanges.days];
     expect(new Set(days.map((d) => d.points.length))).toEqual(new Set([92, 96, 100]));
     expect(days.some((d) => d.fallback)).toBe(true);
     expect(days.some((d) => d.points.every((p) => p.actual === undefined))).toBe(true);
     expect(days.some((d) => d.points.some((p) => p.p50 < 0))).toBe(true);
+  });
+
+  it.each(["issued_at", "made_at", "live"])("are rejected without %s on a day", (key) => {
+    const days = forecasts.days.map((d) => ({ ...d, [key]: undefined }));
+    const document = JSON.parse(JSON.stringify({ ...forecasts, days })) as object;
+    expect(check("forecasts", document).ok).toBe(false);
+  });
+
+  it("include a day that was not forecast in advance", () => {
+    expect(forecasts.days.some((d) => !d.live)).toBe(true);
   });
 
   it("are rejected with 95 points in a day", () => {

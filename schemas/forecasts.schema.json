@@ -28,6 +28,8 @@
         "required": [
           "day",
           "issued_at",
+          "made_at",
+          "live",
           "fallback",
           "points"
         ],
@@ -37,7 +39,16 @@
             "format": "date"
           },
           "issued_at": {
+            "description": "The information cut-off: only data known at this time was used",
             "$ref": "#/$defs/utc"
+          },
+          "made_at": {
+            "description": "When the forecast was stored",
+            "$ref": "#/$defs/utc"
+          },
+          "live": {
+            "description": "True when it was stored before the prices of the day were published",
+            "type": "boolean"
           },
           "fallback": {
             "type": "boolean"

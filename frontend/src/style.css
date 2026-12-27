@@ -1,101 +1,329 @@
+/* One identity: a deep green field for the answer, warm paper for the record. Dark mode is its own
+   set of colours, not an inversion. */
 :root {
   color-scheme: light dark;
-  --bg: #f7f8fa;
-  --surface: #ffffff;
-  --text: #1a2330;
-  --muted: #4d5a6b;
-  --line: #d5dbe3;
-  --link: #14569e;
-  --forecast: #14569e;
-  --band: #14569e33;
-  --actual: #b5470f;
-  --notice-bg: #fff3d6;
-  --notice-line: #8a6100;
+  --paper: #f6f1e5;
+  --ink: #11281f;
+  --soft: #46594f;
+  --rule: #d9d0bc;
+  --accent: #0f4d3a;
+  --mark: #a83d23;
+  --field: #0f4d3a;
+  --on-field: #f8f2e2;
+  --on-field-soft: #c2e2d0;
+  --field-line: #2d6a54;
+  --field-edge: #7fb59d;
+  --band: #8fd9b847;
+  --actual: #ffbca6;
+  --window: #f8f2e21c;
+  --quiet: #6f8377;
+  --flag: #ffe0d4;
+  --flag-ink: #5c1d0c;
+  --foot: #0a3628;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #10151c;
-    --surface: #18202a;
-    --text: #e6ebf2;
-    --muted: #a9b5c4;
-    --line: #34404f;
-    --link: #8cc2ff;
-    --forecast: #7ab8ff;
-    --band: #7ab8ff3d;
-    --actual: #ffa45c;
-    --notice-bg: #33290f;
-    --notice-line: #e0b24a;
+    --paper: #101a15;
+    --ink: #ece6d6;
+    --soft: #a9bbb0;
+    --rule: #2b3b32;
+    --accent: #8fd9b8;
+    --mark: #ff9d80;
+    --field: #0c3327;
+    --on-field: #efe9d9;
+    --on-field-soft: #a9d0bc;
+    --field-line: #23503f;
+    --field-edge: #5d9a81;
+    --band: #6fc29f4d;
+    --actual: #ff9d80;
+    --window: #efe9d917;
+    --quiet: #5f7468;
+    --flag: #5c2a1c;
+    --flag-ink: #ffe0d4;
+    --foot: #0a130f;
   }
 }
 
 * {
   box-sizing: border-box;
+  margin: 0;
+  padding: 0;
 }
 
 body {
-  max-width: 60rem;
-  margin: 0 auto;
-  padding: 1rem;
-  background: var(--bg);
-  color: var(--text);
-  font: 1rem/1.5 system-ui, sans-serif;
+  background: var(--paper);
+  color: var(--ink);
+  font: 1rem/1.5 "Bricolage Grotesque Variable", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
   overflow-wrap: break-word;
 }
 
-h1 {
-  font-size: 1.6rem;
-  line-height: 1.25;
-}
-
-h2 {
-  font-size: 1.2rem;
-  margin-top: 0;
+.wrap {
+  max-width: 68rem;
+  margin: 0 auto;
+  padding-inline: clamp(1rem, 4vw, 2rem);
 }
 
 a {
-  color: var(--link);
+  color: inherit;
 }
 
-section {
-  margin-bottom: 1rem;
-  padding: 1rem;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 0.5rem;
+:focus-visible {
+  outline: 3px solid currentcolor;
+  outline-offset: 3px;
 }
 
-.help,
-footer {
-  color: var(--muted);
-  font-size: 0.925rem;
-}
-
-.notice {
-  padding: 0.6rem 0.8rem;
-  background: var(--notice-bg);
-  border-left: 0.3rem solid var(--notice-line);
-}
-
-select {
-  max-width: 100%;
+button,
+summary {
   font: inherit;
-  padding: 0.3rem;
+  color: inherit;
+  cursor: pointer;
+}
+
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The field: header and the answer. */
+
+header,
+.answer {
+  background: var(--field);
+  color: var(--on-field);
+}
+
+header .wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 1rem;
+  padding-block: 1rem 0.75rem;
+}
+
+h1 {
+  font-size: 1.15rem;
+  font-weight: 750;
+}
+
+header p,
+.when,
+.small,
+.answer dt,
+.note,
+.legend {
+  color: var(--on-field-soft);
+}
+
+header p {
+  font-size: 0.875rem;
+}
+
+header #stale:not(:empty) {
+  flex-basis: 100%;
+  padding: 0.35rem 0.75rem;
+  border-radius: 0.5rem;
+  background: var(--flag);
+  color: var(--flag-ink);
+  font-size: 0.85rem;
+}
+
+.answer {
+  padding-bottom: 2rem;
+}
+
+.days {
+  display: flex;
+  gap: 0.3rem;
+  overflow-x: auto;
+  padding: 0.25rem;
+  margin: 0 -0.25rem 1rem;
+}
+
+.days button {
+  flex: 1 0 auto;
+  max-width: 7.5rem;
+  min-width: 3.25rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0.35rem 0.25rem;
+  background: none;
+  border: 1.5px solid var(--field-edge);
+  border-radius: 0.75rem;
+  line-height: 1.25;
+}
+
+.days span,
+.days em {
+  font-size: 0.75rem;
+  font-style: normal;
+}
+
+.days strong {
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+
+.days button[aria-pressed="true"] {
+  background: var(--on-field);
+  border-color: var(--on-field);
+  color: var(--field);
+}
+
+.when {
+  font-weight: 500;
+}
+
+.answer h2 {
+  font-size: clamp(1.75rem, 1rem + 3.4vw, 3.1rem);
+  font-weight: 750;
+  line-height: 1.08;
+  letter-spacing: -0.015em;
+  margin: 0.25rem 0 1.25rem;
+}
+
+.answer h2 span {
+  display: block;
+}
+
+h2 b {
+  white-space: nowrap;
+  font-weight: inherit;
+}
+
+.flag {
+  display: inline-block;
+  margin-bottom: 1.25rem;
+  padding: 0.5rem 0.85rem;
+  border-radius: 0.5rem;
+  background: var(--flag);
+  color: var(--flag-ink);
+  font-weight: 500;
+}
+
+/* Not made in advance: a dashed outline, unlike the filled box of a fallback day. */
+.afterwards {
+  display: inline-block;
+  margin-bottom: 1.25rem;
+  padding: 0.5rem 0.85rem;
+  border: 1.5px dashed var(--on-field-soft);
+  border-radius: 0.5rem;
+  font-weight: 500;
+}
+
+.days button.later {
+  border-style: dashed;
+}
+
+.figures {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(0.5rem, 3vw, 2rem);
+  margin-bottom: 1rem;
+}
+
+.figures > div {
+  border-top: 1.5px solid var(--field-line);
+  padding-top: 0.4rem;
+}
+
+.figures dt {
+  font-size: clamp(0.75rem, 0.55rem + 0.9vw, 0.95rem);
+  font-weight: 600;
+}
+
+.figures strong {
+  font-size: clamp(1.7rem, 0.5rem + 6vw, 3rem);
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+}
+
+.figures dd span {
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.note {
+  font-size: 0.8rem;
+}
+
+/* Wide screens: the three figures stand beside the headline, so the chart starts high. */
+@media (min-width: 64rem) {
+  .top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 2rem;
+  }
+
+  .figures {
+    grid-template-columns: 1fr;
+    gap: 0.5rem;
+    flex: 0 0 19rem;
+    margin-bottom: 0.5rem;
+  }
+
+  .figures > div {
+    display: grid;
+    grid-template-columns: 9rem 1fr;
+    grid-template-rows: auto auto;
+    column-gap: 0.75rem;
+    padding-top: 0.25rem;
+  }
+
+  .figures dt {
+    grid-area: 1 / 2;
+    align-self: end;
+  }
+
+  .figures dd {
+    grid-area: 1 / 1 / span 2 / 2;
+    align-self: center;
+  }
+
+  .figures strong {
+    font-size: 2.5rem;
+  }
+
+  .figures .note {
+    grid-area: 2 / 2;
+    align-self: start;
+  }
+}
+
+.chart {
+  position: relative;
+  touch-action: pan-y;
+  cursor: crosshair;
+  user-select: none;
+  min-height: 270px;
 }
 
 .chart svg {
   display: block;
-  touch-action: pan-y;
-  fill: var(--muted);
+  overflow: visible;
+  fill: var(--on-field-soft);
   font-size: 0.75rem;
 }
 
+.window {
+  fill: var(--window);
+}
+
 .grid {
-  stroke: var(--line);
+  stroke: var(--field-line);
 }
 
 .zero {
-  stroke: var(--muted);
+  stroke: var(--on-field-soft);
+  stroke-width: 1.5;
 }
 
 .band {
@@ -105,46 +333,98 @@ select {
 .forecast,
 .actual {
   fill: none;
-  stroke-width: 2;
+  stroke-linejoin: round;
 }
 
 .forecast {
-  stroke: var(--forecast);
+  stroke: var(--on-field);
+  stroke-width: 2.25;
 }
 
 /* Dashed, so the two lines differ by more than colour. */
 .actual {
   stroke: var(--actual);
-  stroke-dasharray: 5 3;
+  stroke-width: 1.5;
+  stroke-dasharray: 4 2;
+}
+
+.dot,
+.cursor-dot {
+  fill: var(--on-field);
+  stroke: var(--field);
+  stroke-width: 2;
+}
+
+.chart .extreme {
+  fill: var(--on-field);
+  font-size: 0.95rem;
+  font-weight: 750;
+  stroke: var(--field);
+  stroke-width: 5;
+  stroke-linejoin: round;
+  paint-order: stroke;
 }
 
 .cursor {
-  stroke: var(--muted);
-  stroke-dasharray: 2 3;
+  stroke: var(--on-field);
+  stroke-width: 1;
+}
+
+.cursor,
+.cursor-dot,
+.tip {
+  visibility: hidden;
+}
+
+.chart.active .cursor,
+.chart.active .cursor-dot,
+.chart.active .tip {
+  visibility: visible;
+}
+
+.tip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.6rem;
+  background: var(--on-field);
+  color: var(--field);
+  font-size: 0.8rem;
+  line-height: 1.35;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.tip strong {
+  font-size: 1.35rem;
 }
 
 .legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.25rem 1.25rem;
-  padding: 0;
+  gap: 0.15rem 1.25rem;
   list-style: none;
+  font-size: 0.85rem;
+  margin-top: 0.5rem;
 }
 
 .legend li::before {
   content: "";
   display: inline-block;
-  width: 1.5rem;
+  width: 1.25rem;
   margin-right: 0.4rem;
   vertical-align: middle;
 }
 
 .key-forecast::before {
-  border-top: 2px solid var(--forecast);
+  border-top: 3px solid var(--on-field);
 }
 
 .key-band::before {
-  height: 0.8rem;
+  height: 0.75rem;
   background: var(--band);
 }
 
@@ -152,37 +432,40 @@ select {
   border-top: 2px dashed var(--actual);
 }
 
-.slider input {
-  display: block;
-  width: 100%;
-  min-height: 1.5rem;
-  accent-color: var(--forecast);
+.key-window::before {
+  height: 0.75rem;
+  background: var(--window);
+  border-inline: 1px solid var(--field-edge);
 }
 
-output {
-  display: block;
-  font-variant-numeric: tabular-nums;
+.small {
+  font-size: 0.85rem;
+  max-width: 46rem;
+  margin-block: 0.75rem;
 }
 
 summary {
-  cursor: pointer;
+  padding-block: 0.35rem;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 
 .scroll {
-  max-height: 24rem;
+  max-height: 22rem;
   overflow: auto;
+  margin-top: 0.5rem;
 }
 
 table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.9rem;
-  font-variant-numeric: tabular-nums;
+  font-size: 0.8rem;
 }
 
 caption {
   text-align: left;
-  color: var(--muted);
+  padding-bottom: 0.25rem;
 }
 
 /* The caption stays readable while a wide table scrolls sideways on a phone. */
@@ -190,13 +473,13 @@ caption span {
   display: inline-block;
   position: sticky;
   left: 0;
-  max-width: calc(100vw - 4.5rem);
+  max-width: calc(100vw - 4rem);
 }
 
 th,
 td {
-  padding: 0.3rem 0.5rem;
-  border-bottom: 1px solid var(--line);
+  padding: 0.3rem 0.4rem 0.3rem 0;
+  border-bottom: 1px solid var(--rule);
   text-align: right;
   white-space: nowrap;
 }
@@ -208,13 +491,254 @@ tr > :first-child {
 thead th {
   position: sticky;
   top: 0;
-  background: var(--surface);
+  background: var(--paper);
 }
 
-dt {
+.answer th,
+.answer td {
+  border-color: var(--field-line);
+}
+
+.answer thead th {
+  background: var(--field);
+}
+
+/* The record: paper. */
+
+.record {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+  align-items: start;
+  gap: 3rem 4rem;
+  padding-block: 3.5rem;
+}
+
+.record section {
+  min-width: 0;
+}
+
+.record h2 {
+  font-size: clamp(1.6rem, 1.2rem + 1.6vw, 2.25rem);
+  line-height: 1.15;
+  margin-bottom: 0.75rem;
+}
+
+h3 {
+  font-size: 1rem;
+  margin: 1.75rem 0 0.5rem;
+}
+
+.lead {
+  font-size: 1.35rem;
+  line-height: 1.35;
+}
+
+.lead b {
+  color: var(--mark);
+}
+
+.record p {
+  margin-bottom: 0.5rem;
+}
+
+.record .range,
+.record details p {
+  color: var(--soft);
+  font-size: 0.85rem;
+  margin-top: 0.4rem;
+}
+
+.record .flag,
+.record details {
+  margin-top: 1rem;
+}
+
+.columns {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.2rem;
+  list-style: none;
+  margin-top: 0.75rem;
+}
+
+.columns li {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-size: 0.75rem;
+}
+
+.columns .track {
+  display: flex;
+  align-items: flex-end;
+  width: 100%;
+  border-bottom: 1.5px solid var(--ink);
+}
+
+.columns i {
+  display: block;
+  width: 100%;
+  border-radius: 0.2rem 0.2rem 0 0;
+  background: var(--accent);
+}
+
+.bars {
+  list-style: none;
+  margin-top: 0.75rem;
+}
+
+.bars li {
+  display: grid;
+  grid-template-columns: minmax(0, 12rem) minmax(2rem, 1fr) 5rem;
+  align-items: center;
+  gap: 0.75rem;
+  padding-block: 0.2rem;
+  font-size: 0.9rem;
+  line-height: 1.25;
+}
+
+.bars em {
+  display: block;
+  font-size: 0.75rem;
+  font-style: normal;
+  font-weight: 700;
+  color: var(--mark);
+}
+
+.bars i {
+  display: block;
+  height: 0.9rem;
+  border-radius: 0 0.25rem 0.25rem 0;
+  background: var(--quiet);
+}
+
+/* Stripes mean a fallback day and nothing else; the day is also named in words. */
+.columns .marked i {
+  background: repeating-linear-gradient(-45deg, var(--mark) 0 4px, transparent 4px 7px);
+  border: 1.5px solid var(--mark);
+}
+
+/* The model in use: the strong colour, and named in words. */
+.bars .marked i {
+  background: var(--accent);
+}
+
+.bars strong {
+  text-align: right;
+}
+
+/* Data status and attributions, across the width. */
+
+.status {
+  border-top: 1.5px solid var(--rule);
+  padding-block: 1.5rem 2rem;
+  font-size: 0.875rem;
+  color: var(--soft);
+}
+
+.status h2 {
+  font-size: 1rem;
+  color: var(--ink);
+  margin-bottom: 0.5rem;
+}
+
+.status dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: 0.5rem 1.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.status dd {
+  color: var(--ink);
   font-weight: 600;
 }
 
-dd {
-  margin: 0 0 0.5rem;
+footer {
+  background: var(--foot);
+  color: #e8e2d0;
+  font-size: 0.875rem;
+  padding-block: 2rem;
+}
+
+footer h2 {
+  font-size: 1rem;
+  margin-bottom: 0.5rem;
+}
+
+footer ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 0.4rem 2rem;
+  list-style: none;
+}
+
+/* Phones: the answer and the whole chart fit the first screen. */
+@media (max-width: 35rem) {
+  header .wrap {
+    padding-block: 0.5rem;
+  }
+
+  header p:not(#stale) {
+    display: none;
+  }
+
+  .days {
+    margin-bottom: 0.5rem;
+  }
+
+  .when {
+    font-size: 0.85rem;
+  }
+
+  /* Two rows: the cheapest hours, then the most expensive. */
+  .answer h2 {
+    font-size: clamp(1.1rem, 6vw, 1.75rem);
+    line-height: 1.25;
+    margin: 0.15rem 0 0.6rem;
+  }
+
+  .flag,
+  .afterwards {
+    margin-bottom: 0.6rem;
+    padding: 0.35rem 0.6rem;
+    font-size: 0.8rem;
+    line-height: 1.35;
+  }
+
+  .figures {
+    margin-bottom: 0.5rem;
+  }
+
+  .figures strong {
+    font-size: 1.6rem;
+  }
+
+  .figures dt {
+    line-height: 1.2;
+    min-height: 2.4em;
+  }
+
+  .figures .note {
+    font-size: 0.75rem;
+    line-height: 1.2;
+  }
+
+  .legend {
+    font-size: 0.75rem;
+    column-gap: 0.75rem;
+  }
+
+  .bars li {
+    grid-template-columns: minmax(0, 8.5rem) minmax(1.5rem, 1fr) 4.75rem;
+    gap: 0.5rem;
+    font-size: 0.8rem;
+  }
+}
+
+noscript p {
+  padding: 1rem;
 }

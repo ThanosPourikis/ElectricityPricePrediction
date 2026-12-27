@@ -21,7 +21,12 @@ export interface Point {
 
 export interface Day {
   day: string;
+  /** The information cut-off. */
   issued_at: string;
+  /** When the forecast was stored. */
+  made_at: string;
+  /** Stored before the prices of the day were published. */
+  live: boolean;
   fallback: boolean;
   points: Point[];
 }

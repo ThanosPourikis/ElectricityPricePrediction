@@ -80,7 +80,7 @@ Only the weights of TabPFN version 2 are used: `Prior-Labs/TabPFN-v2-reg` at one
 
 ## Website
 
-`frontend/` is a static page (Vite and TypeScript) that shows the latest forecast with its P10-P90 band, the recent daily scores, the backtest leaderboard and the status of the data. It reads only four JSON files from `data/` next to the page (`forecasts.json`, `scores.json`, `leaderboard.json`, `status.json`), described by the JSON Schemas in `schemas/`. `epp export`, which will write them, is not built yet, so the repository has invented example files in `frontend/fixtures/`.
+`frontend/` is a static page (Vite and TypeScript, with the chart drawn by the D3 modules `d3-scale`, `d3-shape` and `d3-array`). It answers first: the cheapest and the most expensive hours of the chosen delivery day, in cents per kWh, with the forecast and its P10-P90 band. Below that are the recent accuracy, the backtest leaderboard and the status of the data. It reads only four JSON files from `data/` next to the page (`forecasts.json`, `scores.json`, `leaderboard.json`, `status.json`), described by the JSON Schemas in `schemas/`. `epp export`, which will write them, is not built yet, so the repository has invented example files in `frontend/fixtures/`.
 
 It needs Node (version in `frontend/.nvmrc`) and npm:
 
@@ -91,6 +91,8 @@ npm --prefix frontend run serve    # the built site with the example data, on ht
 (cd frontend && npx playwright install --with-deps chromium)
 make site-smoke
 ```
+
+The typeface is Bricolage Grotesque, self-hosted from `@fontsource-variable/bricolage-grotesque` under the SIL Open Font License 1.1; its licence is served as `font-licence.txt` (a copy of the package's `LICENSE`, in `frontend/public/`).
 
 The build output is `frontend/dist/`. The host has to serve it with `Content-Security-Policy: default-src 'self'` and put the four JSON files under `data/`.
 

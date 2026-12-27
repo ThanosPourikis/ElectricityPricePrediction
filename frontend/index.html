@@ -4,65 +4,62 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
-    <title>Greek day-ahead electricity price forecast</title>
+    <title>Greek power prices: day-ahead forecast</title>
+    <meta name="description" content="When is electricity cheapest in Greece? A day-ahead forecast of the wholesale price." />
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
   </head>
   <body>
     <header>
-      <h1>Greek day-ahead electricity price forecast</h1>
-      <p>A forecast of the next day's wholesale electricity price, made the day before.</p>
+      <div class="wrap">
+        <h1>Greek power prices</h1>
+        <p>Day-ahead forecast, made the day before</p>
+        <p id="stale" role="status"></p>
+      </div>
     </header>
     <main>
-      <noscript><p class="notice">This page needs JavaScript to show the data.</p></noscript>
-      <div id="notices" role="status"></div>
-
-      <section aria-labelledby="forecast-title">
-        <h2 id="forecast-title">Price forecast</h2>
-        <p class="help">
-          The P10-P90 band is the range the model expects the price to fall in about 8 times in 10;
-          the line in it (P50) is its middle estimate.
-        </p>
-        <div id="forecast"><p>Loading</p></div>
+      <noscript><p class="flag">This page needs JavaScript to show the data.</p></noscript>
+      <section class="answer" aria-label="Price forecast">
+        <div class="wrap" id="forecast"><p>Loading</p></div>
       </section>
 
-      <section aria-labelledby="scores-title">
-        <h2 id="scores-title">Recent daily scores</h2>
-        <p class="help">
-          MAE (mean absolute error) is how far the forecast was from the actual price on average:
-          lower is better. rMAE is the MAE divided by that of a simple rule that repeats an earlier
-          day's price: below 1 beats the rule. Pinball loss scores the two edges of the band (lower
-          is better), and coverage is the share of prices that fell inside it (80% is the aim).
-        </p>
-        <div id="scores"><p>Loading</p></div>
-      </section>
+      <div class="wrap record">
+        <section aria-labelledby="scores-title">
+          <h2 id="scores-title">How good is it?</h2>
+          <div id="scores"><p>Loading</p></div>
+        </section>
+        <section aria-labelledby="leaderboard-title">
+          <h2 id="leaderboard-title">Which model does best?</h2>
+          <div id="leaderboard"><p>Loading</p></div>
+        </section>
+      </div>
 
-      <section aria-labelledby="leaderboard-title">
-        <h2 id="leaderboard-title">Model leaderboard</h2>
-        <p class="help">The models compared on past days, with the same measures as above.</p>
-        <div id="leaderboard"><p>Loading</p></div>
-      </section>
-
-      <section aria-labelledby="status-title">
-        <h2 id="status-title">Data status</h2>
+      <section class="wrap status" aria-labelledby="status-title">
+        <h2 id="status-title">Data last updated</h2>
         <div id="status"><p>Loading</p></div>
       </section>
     </main>
     <footer>
-      <h2>Data and models</h2>
-      <ul>
-        <li>
-          Market data: <a href="https://www.enexgroup.gr/">HEnEx</a> (Hellenic Energy Exchange),
-          <a href="https://www.enexgroup.gr/en/terms-of-use">terms of use</a>.
-        </li>
-        <li>System forecasts: <a href="https://www.admie.gr/">ADMIE / IPTO</a>.</li>
-        <li>
-          <a href="https://open-meteo.com/">Weather data by Open-Meteo.com</a>, licensed
-          <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.
-        </li>
-        <li>
-          <a href="https://huggingface.co/Prior-Labs/TabPFN-v2-reg">Built with PriorLabs-TabPFN</a>
-        </li>
-      </ul>
+      <div class="wrap">
+        <h2>Data and models</h2>
+        <ul>
+          <li>
+            Market data: <a href="https://www.enexgroup.gr/">HEnEx</a> (Hellenic Energy Exchange),
+            <a href="https://www.enexgroup.gr/en/terms-of-use">terms of use</a>.
+          </li>
+          <li>System forecasts: <a href="https://www.admie.gr/">ADMIE / IPTO</a>.</li>
+          <li>
+            <a href="https://open-meteo.com/">Weather data by Open-Meteo.com</a>, licensed
+            <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.
+          </li>
+          <li>
+            <a href="https://huggingface.co/Prior-Labs/TabPFN-v2-reg">Built with PriorLabs-TabPFN</a>
+          </li>
+          <li>
+            Typeface: Bricolage Grotesque,
+            <a href="./font-licence.txt">SIL Open Font License 1.1</a>.
+          </li>
+        </ul>
+      </div>
     </footer>
     <script type="module" src="./src/main.ts"></script>
   </body>
