@@ -196,7 +196,7 @@ def fetch_results(
             day = date.fromisoformat(name[:8])
             if day in recent:
                 seen.add(day)
-                yield f"{name}.xlsx", get(session, url).content
+                yield f"{name}.xlsx", bytes(get(session, url).content)
 
 
 def _read(raw: bytes) -> pd.DataFrame:

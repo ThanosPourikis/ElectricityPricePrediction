@@ -14,7 +14,7 @@ import sys
 import types
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import numpy as np
 import pandas as pd
@@ -28,7 +28,7 @@ from epp.backtest.walk_forward import (
     walk_forward,
 )
 from epp.features import feature_columns
-from epp.models import SPECS, tabpfn
+from epp.models import SPECS, ridge, tabpfn
 from epp.models.ddnn import DeviceError
 from epp.models.tabpfn import (
     TabpfnMissingError,
@@ -90,7 +90,7 @@ def _start(frame: pd.DataFrame, day: date) -> int:
 def test_the_variants_are_the_base_group_and_the_groups_of_ridge_full() -> None:
     assert tabpfn.SPECS["tabpfn"] == TabpfnSpec(("base",))
     assert SPECS["tabpfn_full"] == tabpfn.SPECS["tabpfn_full"]
-    assert tabpfn.SPECS["tabpfn_full"].groups == SPECS["ridge_full"].groups  # type: ignore[union-attr]
+    assert tabpfn.SPECS["tabpfn_full"].groups == ridge.SPECS["ridge_full"].groups
     assert {"tabpfn", "tabpfn_full"} <= set(SPECS)
     assert SPEC.first_train_day(date(2025, 6, 11)) == date(2024, 6, 11)
     assert (tabpfn.CONTEXT_DAYS, tabpfn.MAX_ROWS) == (365, 10_000)
@@ -283,6 +283,7 @@ def test_fewer_than_90_complete_days_in_the_context_raise_the_error_of_ridge(
 
 def test_a_forecast_that_is_not_a_number_is_an_error() -> None:
     class Broken(FakeRegressor):
+        @override
         def predict(self, x: Any, *, output_type: str, quantiles: list[float]) -> list[Any]:
             found = super().predict(x, output_type=output_type, quantiles=quantiles)
             found[1][3] = np.nan

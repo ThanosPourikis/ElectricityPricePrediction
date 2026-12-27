@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 import requests
 import responses
-from helpers import ADMIE, REPO_ROOT, admie_listing, admie_workbook, mock_admie_day
+from helpers import ADMIE, REPO_ROOT, admie_listing, admie_workbook, mock_admie_day, query_params
 
 from epp.ingest import admie, henex
 from epp.ingest.checks import DataCheckError, run_checks
@@ -97,7 +97,7 @@ def test_listing_converts_athens_publication_time_to_utc() -> None:
 def test_listing_sends_the_inclusive_last_day() -> None:
     mock_admie_day(responses.mock, "20251026")
     admie.list_files(make_session(), CATEGORY, date(2025, 10, 26), date(2025, 10, 27))
-    query = responses.calls[0].request.params  # type: ignore[attr-defined]
+    query = query_params(responses.calls[0].request)
     assert (query["dateStart"], query["dateEnd"]) == ("2025-10-26", "2025-10-26")
 
 
@@ -125,7 +125,7 @@ def test_html_answer_every_time_fails_clearly() -> None:
 def test_long_ranges_are_split_into_chunks() -> None:
     responses.get(admie.LIST_URL, json=[])
     admie.list_files(make_session(), CATEGORY, date(2023, 1, 1), date(2024, 12, 31))
-    starts = [call.request.params["dateStart"] for call in responses.calls]  # type: ignore[attr-defined]
+    starts = [query_params(call.request)["dateStart"] for call in responses.calls]
     assert starts == ["2023-01-01", "2024-01-01"]
 
 

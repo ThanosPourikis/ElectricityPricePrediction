@@ -17,7 +17,8 @@ from typing import Any, Final, Literal
 import lightgbm
 import numpy as np
 import numpy.typing as npt
-import xgboost
+from lightgbm.sklearn import LGBMRegressor
+from xgboost.sklearn import XGBRegressor
 
 from epp.models import ridge
 from epp.models.ridge import window_start
@@ -37,7 +38,7 @@ TRAIN_DAYS: Final = 730
 
 Library = Literal["xgboost", "lightgbm"]
 Floats = npt.NDArray[np.float64]
-Model = xgboost.XGBRegressor | lightgbm.LGBMRegressor
+Model = XGBRegressor | LGBMRegressor
 
 XGBOOST: Final[dict[str, Any]] = {
     "objective": "reg:absoluteerror",
@@ -120,8 +121,8 @@ def _make(library: Library, trees: int, *, early_stopping: bool) -> Model:
     """Return an unfitted model of ``trees`` trees (XGBoost needs to know about the search here)."""
     if library == "xgboost":
         patience = PATIENCE if early_stopping else None
-        return xgboost.XGBRegressor(**XGBOOST, n_estimators=trees, early_stopping_rounds=patience)
-    return lightgbm.LGBMRegressor(**LIGHTGBM, n_estimators=trees)
+        return XGBRegressor(**XGBOOST, n_estimators=trees, early_stopping_rounds=patience)
+    return LGBMRegressor(**LIGHTGBM, n_estimators=trees)
 
 
 def choose_trees(library: Library, fit: tuple[Floats, Floats], check: tuple[Floats, Floats]) -> int:
@@ -131,7 +132,7 @@ def choose_trees(library: Library, fit: tuple[Floats, Floats], check: tuple[Floa
     ``MAX_TREES``.
     """
     model = _make(library, MAX_TREES, early_stopping=True)
-    if isinstance(model, xgboost.XGBRegressor):
+    if isinstance(model, XGBRegressor):
         model.fit(*fit, eval_set=[check], verbose=False)
         return int(model.best_iteration) + 1
     model.fit(

@@ -22,7 +22,7 @@ The target layout (frontend, schemas, the scheduler in deploy) and the architect
 Develop inside WSL (Ubuntu) with the checkout on the Linux filesystem, not under `/mnt/c`. Run from the repo root. Needs `make` and `uv`; Docker (Desktop with WSL integration) for the database and the integration tests. LightGBM needs the OpenMP runtime on Linux (`sudo apt install libgomp1`; the WSL Ubuntu here did not have it).
 
 - `make setup`: install locked dependencies and the pre-commit hooks. `TORCH=cpu` (default) installs the CPU build of torch (group `deep-cpu`, about 210 MB, what CI uses), `make setup TORCH=gpu` the CUDA build (group `deep-gpu`, about 3 GB). Every recipe syncs to the same groups, so set `TORCH=gpu` in your shell for all of them: a recipe without it syncs back to the CPU build. A plain `uv run` outside make does the same, so add `--no-default-groups --group dev --group deep-gpu`.
-- `make lint`: ruff check, ruff format --check, mypy
+- `make lint`: ruff check, ruff format --check, ty check
 - `make fmt`: apply formatting and autofixes
 - `make test`: unit tests with coverage (no Docker)
 - `make test-integration`: tests against a disposable Postgres (Testcontainers) migrated by the pinned dbmate image
@@ -89,7 +89,7 @@ Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-p
 - Update together: a change of direction updates `docs/PLAN.md` (and `docs/decisions.md` if it changes a decision) in the same PR. A new setting updates `ml-python/.env.example`. A new command updates the `Makefile`, this file and the README.
 - Pre-production: nothing is deployed yet. Do not add compatibility shims, aliases, fallbacks or migrations kept only to preserve old behaviour or the 2021 code. Change to one intended design and update code, tests and docs together. Real resilience (retries, fallback forecasts on missing inputs) is not a shim.
 - uv only: no pip, no `requirements*.txt`. Commit `uv.lock`.
-- Python: mypy strict, ruff clean, pydantic-settings for config, `pathlib`, `zoneinfo`, timezone-aware datetimes only.
+- Python: type checked by ty with all rules as errors plus ruff `ANN` (the two ignores are in `pyproject.toml`), ruff clean, pydantic-settings for config, `pathlib`, `zoneinfo`, timezone-aware datetimes only.
 - No `print`. Log through `epp.logging` (configured once at the entry point). No bare `except` and no swallowed exceptions.
 - No data leakage: features use only data available at issue time, and every row carries `available_at`. Fit scalers and transforms inside the training fold only.
 - Never commit data, models, logs or secrets. `.env` is gitignored; only `.env.example` is committed. Secret settings are `SecretStr`.

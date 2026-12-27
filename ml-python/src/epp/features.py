@@ -217,10 +217,11 @@ def choose_forecast_rows(known: pd.DataFrame) -> pd.DataFrame:
     ``known`` holds the rows of every series of ``FORECAST_PAIRS``, and ``day`` is the day that
     uses them.
     """
-    kept = known
+    unused = pd.Series(False, index=known.index)
     for series, isp in FORECAST_PAIRS.items():
         file_days = known.loc[known["series_id"] == series, "day"].unique()
-        kept = kept[~((kept["series_id"] == isp) & kept["day"].isin(file_days))]
+        unused |= (known["series_id"] == isp) & known["day"].isin(file_days)
+    kept = known.loc[~unused]
     return kept.assign(
         series_id=kept["series_id"].replace(
             dict(zip(FORECAST_PAIRS.values(), FORECAST_PAIRS, strict=True))

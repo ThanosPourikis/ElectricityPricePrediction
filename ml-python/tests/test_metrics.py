@@ -61,7 +61,7 @@ def test_scores_by_hand_and_the_nan_day_is_excluded_for_every_model() -> None:
     assert yesterday["rmae"] == pytest.approx(2.75)
     assert last_week["rmae"] == pytest.approx(3.75)
     assert naive["rmae"] == pytest.approx(1.0)
-    assert {row["days"] for _, row in table[table["scope"] == "all"].iterrows()} == {2}
+    assert set(table.loc[table["scope"] == "all", "days"]) == {2}
 
 
 def test_scopes_split_by_year_and_by_the_change_to_15_minutes() -> None:

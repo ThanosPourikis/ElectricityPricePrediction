@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 import responses
-from helpers import OPENMETEO, REPO_ROOT
+from helpers import OPENMETEO, REPO_ROOT, query_params
 
 from epp.ingest import openmeteo
 from epp.ingest.openmeteo import (
@@ -110,7 +110,7 @@ def test_clamp_is_logged(caplog: pytest.LogCaptureFixture) -> None:
 def test_request_parameters() -> None:
     responses.get(openmeteo.BASE_URL, body=FIXTURE.read_bytes())
     OpenMeteoClient().fetch_raw(RUN)
-    params = responses.calls[0].request.params  # type: ignore[attr-defined]
+    params = query_params(responses.calls[0].request)
     assert params["models"] == "ecmwf_ifs"
     assert params["run"] == "2025-10-25T00:00"
     assert params["forecast_hours"] == "72"

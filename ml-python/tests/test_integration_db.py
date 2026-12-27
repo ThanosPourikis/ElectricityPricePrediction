@@ -26,6 +26,7 @@ from helpers import (
     henex_workbook,
     mock_admie_day,
     mock_admie_files,
+    query_params,
 )
 from history import history, snapshot, store
 from requests import PreparedRequest
@@ -86,7 +87,7 @@ def _count(conn: Conn, series: str | None = None) -> int:
 
 def _mock_weather() -> None:
     def respond(request: PreparedRequest) -> tuple[int, dict[str, str], bytes]:
-        run = request.params["run"]  # type: ignore[attr-defined]
+        run = query_params(request)["run"]
         path = OPENMETEO / f"ecmwf_ifs_run_{run.replace(':', '')}Z.json"
         return 200, {}, path.read_bytes()
 

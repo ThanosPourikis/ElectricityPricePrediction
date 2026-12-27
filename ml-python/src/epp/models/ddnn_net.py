@@ -7,7 +7,7 @@ import functools
 import logging
 import math
 import os
-from typing import Final
+from typing import Final, override
 
 import numpy as np
 import numpy.typing as npt
@@ -81,6 +81,7 @@ class _Net(nn.Module):
         with torch.no_grad():
             self.output.bias.view(SLOTS_PER_DAY, PARAMETERS)[:, 1::2] = start
 
+    @override
     def forward(self, x: Tensor) -> Tensor:
         """Return (rows, slots, 4): location, scale, skewness and tail weight."""
         raw = self.output(self.hidden(x)).view(-1, SLOTS_PER_DAY, PARAMETERS)

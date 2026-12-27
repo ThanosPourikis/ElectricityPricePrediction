@@ -97,4 +97,4 @@ class HostLimits:
     def close(self) -> None:
         """Close the SQLite connections."""
         for bucket in self._buckets.values():
-            bucket.close()  # type: ignore[no-untyped-call]
+            bucket.close()

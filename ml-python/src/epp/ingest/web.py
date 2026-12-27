@@ -2,6 +2,7 @@
 
 import logging
 from time import sleep
+from typing import override
 from urllib.parse import urlsplit
 
 import requests
@@ -42,6 +43,7 @@ class LimitedSession(requests.Session):
         super().__init__()
         self.limits = limits
 
+    @override
     def close(self) -> None:
         super().close()
         if self.limits is not None:

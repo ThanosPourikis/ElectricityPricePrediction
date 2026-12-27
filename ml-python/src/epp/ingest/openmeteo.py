@@ -180,7 +180,8 @@ class OpenMeteoClient:
             "forecast_hours": FORECAST_HOURS,
         }
         try:
-            return get(self._session, BASE_URL, params, weight=CALLS_PER_REQUEST).content
+            response = get(self._session, BASE_URL, params, weight=CALLS_PER_REQUEST)
+            return bytes(response.content)
         except FetchError as err:
             response = err.response
             if response is None or response.status_code != requests.codes.bad_request:

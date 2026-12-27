@@ -198,7 +198,7 @@ def _tabpfn_fitter(features: Floats, target: Floats, slots: Ints, days: Ints) ->
     the day of each row. The context of a day is ``tabpfn.context_rows`` and its inputs are the
     feature columns and the slot.
     """
-    inputs = np.column_stack([features, slots])
+    inputs = np.asarray(np.column_stack([features, slots]), dtype=np.float64)
 
     def fit(_x: Floats, _y: Floats, _slots: Ints, _days: Ints, _start: int) -> _Fit:
         regressor = tabpfn.load_regressor()

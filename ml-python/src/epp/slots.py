@@ -61,7 +61,7 @@ def day_slots(prices: pd.Series, day: date) -> npt.NDArray[np.float64]:
         .reindex(range(SLOTS_PER_DAY))
         .interpolate()
     )
-    return slots.to_numpy(dtype=np.float64)
+    return np.asarray(slots, dtype=np.float64)
 
 
 def to_intervals(slots: npt.NDArray[np.float64], day: date) -> pd.Series:

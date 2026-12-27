@@ -46,7 +46,7 @@ def _compose_image(prefix: str) -> str:
         rf"^\s+image:\s+({re.escape(prefix)}\S+)$", _COMPOSE.read_text(), re.MULTILINE
     )
     assert match is not None, f"no image starting with {prefix} in {_COMPOSE}"
-    return match.group(1)
+    return str(match.group(1))
 
 
 @dataclass(frozen=True)
