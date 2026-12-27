@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Data status",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "generated_at",
+    "sources",
+    "last_forecast_at",
+    "fallback_days"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "generated_at": {
+      "$ref": "#/$defs/utc"
+    },
+    "sources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "henex",
+        "admie",
+        "openmeteo"
+      ],
+      "properties": {
+        "henex": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "last_ingest_at"
+          ],
+          "properties": {
+            "last_ingest_at": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/utc"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "admie": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "last_ingest_at"
+          ],
+          "properties": {
+            "last_ingest_at": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/utc"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "openmeteo": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "last_ingest_at"
+          ],
+          "properties": {
+            "last_ingest_at": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/utc"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "last_forecast_at": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/utc"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "fallback_days": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "date"
+      }
+    }
+  },
+  "$defs": {
+    "utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+    }
+  }
+}

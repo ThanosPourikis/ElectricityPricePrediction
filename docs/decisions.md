@@ -379,3 +379,23 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Decision: `pyproject.toml` asks for `scikit-learn>=1.10.0` with no upper bound, and `uv.lock` holds the version. The pin of DEC-031 is lifted; the rest of DEC-031 stands.
 - Evidence: two reruns on the GPU with the data cut-off of the recorded runs, 42 days each (2024-01-01 to 2024-02-11 and 2026-01-01 to 2026-02-11), compared interval by interval. The baselines, `ridge` (2026 only), `lear`, `lightgbm`, `xgboost` (2024), `lightgbm_full` (2026) and `chronos`, bands included, are identical. `ddnn` differs by at most 0.00005 EUR/MWh. `tabpfn`, `tabpfn_full` and both averages changed: at most 0.23 EUR/MWh for `tabpfn` (MAE 11.6800 to 11.6773, Diebold-Mariano p 0.01), 0.29 for `tabpfn_full` (13.3243 to 13.3234, p 0.46), 0.11 for `average` (10.3358 to 10.3343) and 0.15 for `average_full` (13.2302 to 13.2298); the bands of `tabpfn_full` moved by at most 0.55. So a rerun of a model with TabPFN-2 in it after the upgrade no longer reproduces the recorded runs (5 to 8) to the last digit, and no model is worse. The change of TabPFN-2 comes from torch and its CUDA libraries: on the inputs of `tabpfn_full` for the 7 days from 2026-02-05, torch 2.16 alone (with `tabpfn` 10.4.0 and scikit-learn 1.9.1) gives exactly the new forecasts, and `tabpfn` 10.5.0 alone (with torch 2.15 and scikit-learn 1.9.1) exactly the old ones. CPU forecasts were not compared.
 - Revisit when: `tabpfn` stops working with a newer scikit-learn (the lock then holds the last version that works, and the real-weight test shows it), or an upgrade moves a forecast by more than rounding.
+
+### DEC-035: The website: Vite and strict TypeScript without a framework, a hand-written SVG chart, schemas checked in the browser
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: frontend
+- Context: DEC-014 makes the site static, reading only exported JSON, and Phase 7 serves it with the header `Content-Security-Policy: default-src 'self'`. It is one page with one chart and four JSON files.
+- Decision: Vite builds it, with relative paths and no inlined assets. TypeScript is strict and typescript-eslint uses its strict type-checked rules. There is no UI framework and no chart library: the chart is SVG built from attributes and classes, with a slider and a table for the same values. The JSON Schemas in `schemas/` are the contract with the future `epp export`; the page checks each file against its schema with `@cfworker/json-schema` and shows a message in the section of a file that is missing or wrong. The actual price is optional in the schema, because whether it may be published is open. Vitest covers the logic and the invented fixtures, and Playwright loads the built site under the production header at desktop and phone width and fails on a console error, a policy violation or a request to another host. TypeScript stays on 6.0 until typescript-eslint supports a later one.
+- Evidence: the policy blocks `eval` and inline styles. Ajv needs `eval` in the browser unless its validators are compiled ahead of time (ajv.js.org/security.html), and `@cfworker/json-schema` does not. Vite's guide names `build.assetsInlineLimit: 0` as the way to avoid `data:` in the policy (vite.dev/guide/features.html). typescript-eslint 8.77.0 requires `typescript <6.1.0`. No chart library was tried under the policy. The built script is 36.8 kB.
+- Revisit when: the page gets several views with shared state, the chart needs zoom or more types, or the production static server exists (then run the smoke test against it, so the header is defined once).
+
+### DEC-036: WCAG 2.2 level AA is the accessibility target of the website
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: frontend
+- Context: the site is a public page with a chart and tables.
+- Decision: aim for WCAG 2.2 level AA: text contrast of 4.5:1, graphics of 3:1, no sideways page scroll at 320 px, keyboard access, a table as the alternative to the chart, and lines that differ by dash as well as by colour. It is a target, not a claim of conformance.
+- Evidence: WCAG 2.2 (w3.org/TR/WCAG22), criteria 1.4.3, 1.4.10 and 1.4.11. The contrast and the 320 px width were checked once by hand. No automated scan and no screen reader was used.
+- Revisit when: before the site goes public: add an automated scan to the smoke test and check the page with a screen reader.

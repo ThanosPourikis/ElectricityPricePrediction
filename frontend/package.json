@@ -1,0 +1,28 @@
+{
+  "name": "epp-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint": "eslint . && tsc",
+    "test": "vitest run tests",
+    "build": "tsc && vite build",
+    "smoke": "playwright test",
+    "serve": "node e2e/server.ts",
+    "fixtures": "node scripts/make-fixtures.ts"
+  },
+  "dependencies": {
+    "@cfworker/json-schema": "^4.2.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "1.66.1",
+    "@types/node": "^26.6.12",
+    "ajv": "^8.21.0",
+    "ajv-formats": "^3.0.1",
+    "eslint": "^10.17.0",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.77.0",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}

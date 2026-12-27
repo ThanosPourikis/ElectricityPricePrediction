@@ -78,6 +78,22 @@ Only the weights of TabPFN version 2 are used: `Prior-Labs/TabPFN-v2-reg` at one
 
 `average` is the mean of `chronos` and `tabpfn`, and `average_full` the mean of `chronos` and `tabpfn_full`. The weights are equal and nothing is fitted or tuned. Its band is the mean of the 10% and 90% quantiles of its members (a mean of sorted quantiles stays sorted). On a day when a member fell back to the EPF naive forecast, the members that did not are used; when none is left, the forecast is the EPF naive forecast, the day counts as a fallback day of the average, and it gets the band of the EPF naive forecast. Asking for an average also runs and scores its members, and the Diebold-Mariano tests compare it with each of them.
 
+## Website
+
+`frontend/` is a static page (Vite and TypeScript) that shows the latest forecast with its P10-P90 band, the recent daily scores, the backtest leaderboard and the status of the data. It reads only four JSON files from `data/` next to the page (`forecasts.json`, `scores.json`, `leaderboard.json`, `status.json`), described by the JSON Schemas in `schemas/`. `epp export`, which will write them, is not built yet, so the repository has invented example files in `frontend/fixtures/`.
+
+It needs Node (version in `frontend/.nvmrc`) and npm:
+
+```sh
+make site-setup
+make site-lint site-test site-build
+npm --prefix frontend run serve    # the built site with the example data, on http://127.0.0.1:4173
+(cd frontend && npx playwright install --with-deps chromium)
+make site-smoke
+```
+
+The build output is `frontend/dist/`. The host has to serve it with `Content-Security-Policy: default-src 'self'` and put the four JSON files under `data/`.
+
 ## Data sources
 
 - [HEnEx](https://www.enexgroup.gr/) (Hellenic Energy Exchange): the Greek day-ahead market results, used for the day-ahead price, the traded volumes by fuel and the border flows. Data belongs to EnEx Group; see its [terms of use](https://www.enexgroup.gr/en/terms-of-use).
@@ -87,6 +103,7 @@ Only the weights of TabPFN version 2 are used: `Prior-Labs/TabPFN-v2-reg` at one
 ## Third-party models
 
 - [Chronos-2](https://huggingface.co/amazon/chronos-2) by Amazon (Ansari et al., 2025), the pretrained forecasting model that `chronos` uses as it is, with the [chronos-forecasting](https://github.com/amazon-science/chronos-forecasting) package. Both the code and the weights are licensed [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0). The weights are not in this repository: each user downloads them from the Hugging Face hub (no account and no token).
+- Built with PriorLabs-TabPFN: [TabPFN version 2](https://huggingface.co/Prior-Labs/TabPFN-v2-reg) by Prior Labs, the pretrained model of `tabpfn` and `tabpfn_full`, under the Prior Labs License (Apache-2.0 with an attribution clause). The weights are not in this repository either.
 
 
 

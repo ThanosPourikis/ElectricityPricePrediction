@@ -1,0 +1,220 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f7f8fa;
+  --surface: #ffffff;
+  --text: #1a2330;
+  --muted: #4d5a6b;
+  --line: #d5dbe3;
+  --link: #14569e;
+  --forecast: #14569e;
+  --band: #14569e33;
+  --actual: #b5470f;
+  --notice-bg: #fff3d6;
+  --notice-line: #8a6100;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #10151c;
+    --surface: #18202a;
+    --text: #e6ebf2;
+    --muted: #a9b5c4;
+    --line: #34404f;
+    --link: #8cc2ff;
+    --forecast: #7ab8ff;
+    --band: #7ab8ff3d;
+    --actual: #ffa45c;
+    --notice-bg: #33290f;
+    --notice-line: #e0b24a;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: 1rem;
+  background: var(--bg);
+  color: var(--text);
+  font: 1rem/1.5 system-ui, sans-serif;
+  overflow-wrap: break-word;
+}
+
+h1 {
+  font-size: 1.6rem;
+  line-height: 1.25;
+}
+
+h2 {
+  font-size: 1.2rem;
+  margin-top: 0;
+}
+
+a {
+  color: var(--link);
+}
+
+section {
+  margin-bottom: 1rem;
+  padding: 1rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+}
+
+.help,
+footer {
+  color: var(--muted);
+  font-size: 0.925rem;
+}
+
+.notice {
+  padding: 0.6rem 0.8rem;
+  background: var(--notice-bg);
+  border-left: 0.3rem solid var(--notice-line);
+}
+
+select {
+  max-width: 100%;
+  font: inherit;
+  padding: 0.3rem;
+}
+
+.chart svg {
+  display: block;
+  touch-action: pan-y;
+  fill: var(--muted);
+  font-size: 0.75rem;
+}
+
+.grid {
+  stroke: var(--line);
+}
+
+.zero {
+  stroke: var(--muted);
+}
+
+.band {
+  fill: var(--band);
+}
+
+.forecast,
+.actual {
+  fill: none;
+  stroke-width: 2;
+}
+
+.forecast {
+  stroke: var(--forecast);
+}
+
+/* Dashed, so the two lines differ by more than colour. */
+.actual {
+  stroke: var(--actual);
+  stroke-dasharray: 5 3;
+}
+
+.cursor {
+  stroke: var(--muted);
+  stroke-dasharray: 2 3;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  padding: 0;
+  list-style: none;
+}
+
+.legend li::before {
+  content: "";
+  display: inline-block;
+  width: 1.5rem;
+  margin-right: 0.4rem;
+  vertical-align: middle;
+}
+
+.key-forecast::before {
+  border-top: 2px solid var(--forecast);
+}
+
+.key-band::before {
+  height: 0.8rem;
+  background: var(--band);
+}
+
+.key-actual::before {
+  border-top: 2px dashed var(--actual);
+}
+
+.slider input {
+  display: block;
+  width: 100%;
+  min-height: 1.5rem;
+  accent-color: var(--forecast);
+}
+
+output {
+  display: block;
+  font-variant-numeric: tabular-nums;
+}
+
+summary {
+  cursor: pointer;
+}
+
+.scroll {
+  max-height: 24rem;
+  overflow: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+caption {
+  text-align: left;
+  color: var(--muted);
+}
+
+/* The caption stays readable while a wide table scrolls sideways on a phone. */
+caption span {
+  display: inline-block;
+  position: sticky;
+  left: 0;
+  max-width: calc(100vw - 4.5rem);
+}
+
+th,
+td {
+  padding: 0.3rem 0.5rem;
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+  white-space: nowrap;
+}
+
+tr > :first-child {
+  text-align: left;
+}
+
+thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+}
+
+dt {
+  font-weight: 600;
+}
+
+dd {
+  margin: 0 0 0.5rem;
+}
