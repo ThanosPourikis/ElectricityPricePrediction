@@ -27,7 +27,7 @@ Develop inside WSL (Ubuntu) with the checkout on the Linux filesystem, not under
 - `make test`: unit tests with coverage (no Docker)
 - `make test-integration`: tests against a disposable Postgres (Testcontainers) migrated by the pinned dbmate image
 - `make test-live`: real ingest of the last 3 delivery days from HEnEx, ADMIE and Open-Meteo; needs Docker and the network
-- `make audit`: `uv audit` on the locked dependencies (fails on any known vulnerability)
+- `make audit`: `uv audit` on the locked dependencies (fails on any known vulnerability, except those in `AUDIT_IGNORE` in the `Makefile` while they have no fixed release)
 - `make lint-workflows`: actionlint and zizmor on `.github/workflows`
 - `make verify`: everything CI runs (lint, test, test-integration, audit, lint-workflows). Run it before every push.
 - `make migrate`: start the dev database (`deploy/docker-compose.yml`) and apply `db/migrations`. Needs `deploy/.env` (copy `deploy/.env.example`).

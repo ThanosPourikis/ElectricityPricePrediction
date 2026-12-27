@@ -41,8 +41,15 @@ test-integration: ## Run the integration tests (needs Docker: Postgres and dbmat
 test-live: ## Run the live tests against the real APIs (needs Docker and the network)
 	$(RUN) pytest -m live
 
+# Advisories without a fixed release, in parts of the packages that this repo does not use. Each one
+# fails the audit again as soon as a fix is released: upgrade then, and remove its line.
+# GHSA-fhjh-xqqj-cjf5: lightgbm, SHAP prediction with a crafted text model file
+# GHSA-rr9w-vmjp-9cg9: pillow (through tabpfn and matplotlib), ImageMath division
+AUDIT_IGNORE := --ignore-until-fixed GHSA-fhjh-xqqj-cjf5 \
+	--ignore-until-fixed GHSA-rr9w-vmjp-9cg9
+
 audit: ## Audit the locked dependencies for known vulnerabilities (uv audit is a preview feature)
-	$(UV) audit --locked --preview-features audit-command
+	$(UV) audit --locked --preview-features audit-command $(AUDIT_IGNORE)
 
 lint-workflows: ## Lint the GitHub Actions workflows (actionlint) and audit them (zizmor)
 	uvx --from actionlint-py@1.7.12.25 actionlint
