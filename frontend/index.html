@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Greek power prices: day-ahead forecast</title>
+    <meta name="description" content="When is electricity cheapest in Greece? A day-ahead forecast of the wholesale price." />
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <header>
+      <div class="wrap">
+        <h1>Greek power prices</h1>
+        <p>Day-ahead forecast, made the day before</p>
+        <p id="stale" role="status"></p>
+      </div>
+    </header>
+    <main>
+      <noscript><p class="flag">This page needs JavaScript to show the data.</p></noscript>
+      <section class="answer" aria-label="Price forecast">
+        <div class="wrap" id="forecast"><p>Loading</p></div>
+      </section>
+
+      <div class="wrap record">
+        <section aria-labelledby="scores-title">
+          <h2 id="scores-title">How good is it?</h2>
+          <div id="scores"><p>Loading</p></div>
+        </section>
+        <section aria-labelledby="leaderboard-title">
+          <h2 id="leaderboard-title">Which model does best?</h2>
+          <div id="leaderboard"><p>Loading</p></div>
+        </section>
+      </div>
+
+      <section class="wrap status" aria-labelledby="status-title">
+        <h2 id="status-title">Data last updated</h2>
+        <div id="status"><p>Loading</p></div>
+      </section>
+    </main>
+    <footer>
+      <div class="wrap">
+        <h2>Data and models</h2>
+        <ul>
+          <li>
+            Market data: <a href="https://www.enexgroup.gr/">HEnEx</a> (Hellenic Energy Exchange),
+            <a href="https://www.enexgroup.gr/en/terms-of-use">terms of use</a>.
+          </li>
+          <li>System forecasts: <a href="https://www.admie.gr/">ADMIE / IPTO</a>.</li>
+          <li>
+            <a href="https://open-meteo.com/">Weather data by Open-Meteo.com</a>, licensed
+            <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.
+          </li>
+          <li>
+            <a href="https://huggingface.co/Prior-Labs/TabPFN-v2-reg">Built with PriorLabs-TabPFN</a>
+          </li>
+          <li>
+            Typeface: Bricolage Grotesque,
+            <a href="./font-licence.txt">SIL Open Font License 1.1</a>.
+          </li>
+        </ul>
+      </div>
+    </footer>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

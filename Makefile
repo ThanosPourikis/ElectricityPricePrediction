@@ -9,12 +9,16 @@ GROUPS := --no-default-groups --group dev --group deep-$(TORCH)
 RUN := $(UV) run $(GROUPS)
 COMPOSE := docker compose -f deploy/docker-compose.yml --env-file deploy/.env
 SOURCE ?= all
+# The website. npm comes with Node (version in frontend/.nvmrc).
+NPM ?= npm
+SITE := $(NPM) --prefix frontend
 
 ifeq ($(filter $(TORCH),cpu gpu),)
 $(error TORCH must be cpu or gpu, not "$(TORCH)")
 endif
 
-.PHONY: help setup lint fmt test test-integration test-live audit lint-workflows verify migrate ingest backtest
+.PHONY: help setup lint fmt test test-integration test-live audit lint-workflows verify migrate ingest backtest site-setup site-lint site-test site-build \
+	site-smoke site-audit
 
 help: ## List the recipes
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -55,7 +59,26 @@ lint-workflows: ## Lint the GitHub Actions workflows (actionlint) and audit them
 	uvx --from actionlint-py@1.7.12.25 actionlint
 	uvx zizmor@1.33.1 --no-progress .github/workflows
 
-verify: lint test test-integration audit lint-workflows ## Everything CI runs. Run before every push
+# The site targets are not part of verify, so it runs without Node. CI runs them in the site job.
+verify: lint test test-integration audit lint-workflows ## Everything CI runs but the site. Run before every push
+
+site-setup: ## Install the locked dependencies of the website (needs Node and npm)
+	$(SITE) ci
+
+site-lint: ## Lint and type check the website
+	$(SITE) run lint
+
+site-test: ## Run the website's unit and schema tests
+	$(SITE) test
+
+site-build: ## Build the website into frontend/dist
+	$(SITE) run build
+
+site-smoke: ## Test the built website in a browser (needs site-build and Playwright's Chromium)
+	$(SITE) run smoke
+
+site-audit: ## Audit the website's dependencies for known vulnerabilities
+	$(SITE) audit
 
 migrate: ## Start the dev database and apply the migrations (needs deploy/.env)
 	$(COMPOSE) run --rm migrate

@@ -9,13 +9,16 @@ ml-python/   uv project, package epp in src/epp/, tests in tests/, scripts/recor
   src/epp/   config, logging, cli, timegrid, slots, features, errors; ingest/ (henex, admie,
              openmeteo, web, ratelimit, availability, checks, pipeline); store/ (db, observations, runs);
              models/ (ridge, lear, trees, scaling, ddnn, ddnn_net, chronos, tabpfn); backtest/ (baselines, metrics, bands, walk_forward, provenance, run)
+frontend/    the static website (Vite, TypeScript): src/, tests/, e2e/ (Playwright and its server),
+             scripts/make-fixtures.ts, fixtures/ (invented JSON)
+schemas/     JSON Schemas of the JSON files the website reads
 db/          migrations/ (dbmate, plain SQL; the only place tables are created)
 deploy/      docker-compose.yml (dev Postgres and the migrate job), .env.example
 docs/        PLAN.md (plan), decisions.md (decision log), archive/ (notes from the thesis)
 Makefile     task runner (`make` lists the recipes)
 ```
 
-The target layout (frontend, schemas, the scheduler in deploy) and the architecture (scheduled batch jobs, Postgres, a static site) are in docs/PLAN.md. Directories are added in the phase that first needs them.
+The target layout (the scheduler in deploy) and the architecture (scheduled batch jobs, Postgres, a static site) are in docs/PLAN.md. Directories are added in the phase that first needs them.
 
 ## Commands
 
@@ -29,7 +32,8 @@ Develop inside WSL (Ubuntu) with the checkout on the Linux filesystem, not under
 - `make test-live`: real ingest of the last 3 delivery days from HEnEx, ADMIE and Open-Meteo; needs Docker and the network
 - `make audit`: `uv audit` on the locked dependencies (fails on any known vulnerability, except those in `AUDIT_IGNORE` in the `Makefile` while they have no fixed release)
 - `make lint-workflows`: actionlint and zizmor on `.github/workflows`
-- `make verify`: everything CI runs (lint, test, test-integration, audit, lint-workflows). Run it before every push.
+- `make verify`: everything CI runs except the website job (lint, test, test-integration, audit, lint-workflows). Run it before every push.
+- `make site-setup`, `make site-lint`, `make site-test`, `make site-build`, `make site-smoke`, `make site-audit`: the website in `frontend/` (the CI job `site`). They need Node (`frontend/.nvmrc`) and npm, which the other targets do not; without them run the npm scripts in the `node` container image of that version. `site-smoke` needs `site-build` first and Chromium (`npx playwright install --with-deps chromium`, or the Playwright container image of the locked version). Run them before a push that touches `frontend/` or `schemas/`.
 - `make migrate`: start the dev database (`deploy/docker-compose.yml`) and apply `db/migrations`. Needs `deploy/.env` (copy `deploy/.env.example`).
 - `make ingest SOURCE=all|henex|admie|openmeteo START=YYYY-MM-DD END=YYYY-MM-DD`: migrate, then ingest the delivery days `[START, END)`
 - `make backtest START=YYYY-MM-DD END=YYYY-MM-DD MODELS="ridge ridge_full"`: score the baseline forecasts and the Ridge, LEAR, tree, DDNN, Chronos-2, TabPFN-2 and average variants named in `MODELS` (default none, see `SPECS` in `models/__init__.py`) on the delivery days `[START, END)` (defaults 2024-01-01 and 2026-07-01, no `migrate`); writes `report.md` and `forecasts.csv` to a new folder `EPP_DATA_DIR/backtests/<START>_<END>_<UTC time>/`, so a rerun never replaces a result. `END` after 2026-07-01 is refused (DEC-021). Needs `make migrate` first: every run is recorded in `backtest_run`, `backtest_score` and `backtest_model` (git SHA and dirty flag, `uv.lock` hash, data cut-off and data hash, window, duration, peak memory, scores, model configs, DEC-027), and the report starts with the run id. `CUTOFF=2026-12-15T17:00:00+02:00` (`--data-cutoff`, a time zone is required, default now) reads only data retrieved by then, so a rerun with the same cut-off scores the same data.
@@ -43,6 +47,7 @@ Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-p
 - **Add a data source:** a fetcher and a parser in `ingest/<source>.py` (parser separate from the fetcher, input is the raw file or response; HTTP goes through `ingest/web.py`), the host's request budget in `HOST_RATES` in `ingest/ratelimit.py`, an availability rule in `ingest/availability.py`, checks in `ingest/checks.py`, a flow in `ingest/pipeline.py`, a `--source` choice in `cli.py`, recorded fixtures with attribution in `tests/fixtures/README.md`.
 - **Change an availability rule:** only `ingest/availability.py`. Rows already stored keep their old `available_at`, and re-ingesting identical data inserts nothing, so record in `docs/decisions.md` how stored rows are handled.
 - **Add a migration:** a new file in `db/migrations/` with `-- migrate:up` and `-- migrate:down` (dbmate), named `YYYYMMDDHHMMSS_name.sql`. Python never creates or alters tables. Test it with `make test-integration` (it runs the real migrations, and down then up).
+- **Change what the website reads:** the schema in `schemas/` (raise `schema_version` once a version has been published), the types in `frontend/src/data.ts` and the invented fixtures in `frontend/scripts/make-fixtures.ts` (`npm run fixtures` rewrites `frontend/fixtures/`).
 - **Bump the Postgres or dbmate image:** only `deploy/docker-compose.yml`; the integration tests read the image references from it.
 - **Read model inputs or prices:** through a `Snapshot(conn, cutoff)` (`store/observations.py`), never a bare connection, so a run reads one state of the data. Writers and `stored_versions` keep the connection.
 - **Add a feature:** a column in the `Group` of `GROUPS` in `features.py` and its computation in that group's builder. Read inputs only through `read_known_at_issue`; a missing input is NaN. **Add a feature group:** a `Group`, a builder in `_BUILDERS`, and the group in the `SPECS` that use it. **Add a Ridge variant:** one line in `SPECS` in `models/ridge.py`. **Add a LEAR variant:** one line in `SPECS` in `models/lear.py`; **add a tree variant** (`xgboost`, `lightgbm`; the settings are constants in `models/trees.py`, fixed and not tuned on a result): one line in `SPECS` in `models/trees.py`; **add a DDNN variant:** one line in `SPECS` in `models/ddnn.py` (the settings are constants there, fixed and not tuned on a result); its inputs are in `features_lear.py` (one wide row per day, 247 columns), not in `GROUPS`. **Chronos-2** is one `ChronosSpec` in `SPECS` in `models/chronos.py` (its feature groups; the price columns are never covariates). **TabPFN-2** is a `TabpfnSpec` in `SPECS` in `models/tabpfn.py` (`tabpfn` on the `base` group, `tabpfn_full` on the groups of `ridge_full`; the prices are inputs, and so is the slot as a number). **An average** (`average`, `average_full`) is an `AverageSpec` row in `SPECS` in `models/average.py`: its members must be models with their own band (Chronos-2, TabPFN-2); asking for it adds its members to the run, and `walk_forward.average` computes it from their runs. A new pretrained model needs its own pinned revision, licence check and entry in the README. Extend the leakage tests (`tests/test_leakage.py`, `tests/history.py`) for each new input series.
@@ -81,6 +86,9 @@ Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-p
 - Only the TabPFN version 2 weights may be used (`MODEL`, `REVISION`, `WEIGHTS_FILE`, `WEIGHTS_SHA256`): the later versions are non-commercial and open a browser to accept a licence, and the package alone would download an unpinned file. `load_regressor` downloads the pinned file to `EPP_DATA_DIR/huggingface` (no token), checks its checksum, hands its path to the package, and fails with `TabpfnWeightsError` if the package would load another one. It sets `TABPFN_NO_BROWSER`, `TABPFN_DISABLE_TELEMETRY` and `HF_HUB_DISABLE_TELEMETRY`, and `TABPFN_ALLOW_CPU_LARGE_DATASET` (the package refuses more than 1000 rows on a CPU otherwise). torch and `tabpfn` are imported only inside `load_regressor`. The device is `EPP_PRETRAINED_DEVICE`, shared with Chronos-2. The weights are under the Prior Labs License 1.1 (Apache-2.0 plus an attribution clause): the README and the site must say "Built with PriorLabs-TabPFN". The weights were published on 2025-01-05 and the model card does not state their training data.
 - The bands need the model's forecasts of the 56 days before the window, so `compute_forecasts` forecasts from 56 days before `START`. Those days are not scored or written.
 - The target of day T is read at the issue time of T+1 (`training_targets`), never as the latest vintage.
+- The website runs under `Content-Security-Policy: default-src 'self'` (setting `element.style` from a script is allowed): no inline script, style element or `style` attribute, no `eval` (so no compiling schema validator in the browser), no `data:` URI and no request to another host. `make site-smoke` serves the built site with that header.
+- The website's chart uses `d3-scale`, `d3-shape` and `d3-array` for scales, ticks, paths and statistics; do not write those by hand. A chart library that writes `style` attributes (ECharts does) fails under the policy.
+- Fixtures of the website are invented. Never put real prices in `frontend/fixtures/`.
 - Secrets never reach logs or exceptions: only `SecretStr` settings are masked, so never put a credential in a URL that is logged.
 
 ## Rules
@@ -93,7 +101,7 @@ Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-p
 - No `print`. Log through `epp.logging` (configured once at the entry point). No bare `except` and no swallowed exceptions.
 - No data leakage: features use only data available at issue time, and every row carries `available_at`. Fit scalers and transforms inside the training fold only.
 - Never commit data, models, logs or secrets. `.env` is gitignored; only `.env.example` is committed. Secret settings are `SecretStr`.
-- Test fixtures live under `ml-python/tests/fixtures/` and stay small.
+- Test fixtures live under `ml-python/tests/fixtures/` (the website's under `frontend/fixtures/`) and stay small.
 - Add only the dependencies, directories and `make` targets the current phase uses (YAGNI).
 - Conventional Commits. One PR per phase, squash merge. No AI attribution in commits or PRs.
 - No em dashes in any written text (a pre-commit hook rejects them).

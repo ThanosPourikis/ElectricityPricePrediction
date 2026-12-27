@@ -9,6 +9,11 @@ htmlcov/
 dist/
 build/
 
+# Site (dist/ is ignored above)
+node_modules/
+test-results/
+playwright-report/
+
 # Project output
 logs/
 data/

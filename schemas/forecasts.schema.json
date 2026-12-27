@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Recent day-ahead forecasts, prices in EUR/MWh",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "generated_at",
+    "model",
+    "days"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "generated_at": {
+      "$ref": "#/$defs/utc"
+    },
+    "model": {
+      "type": "string",
+      "minLength": 1
+    },
+    "days": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "day",
+          "issued_at",
+          "made_at",
+          "live",
+          "fallback",
+          "points"
+        ],
+        "properties": {
+          "day": {
+            "type": "string",
+            "format": "date"
+          },
+          "issued_at": {
+            "description": "The information cut-off: only data known at this time was used",
+            "$ref": "#/$defs/utc"
+          },
+          "made_at": {
+            "description": "When the forecast was stored",
+            "$ref": "#/$defs/utc"
+          },
+          "live": {
+            "description": "True when it was stored before the prices of the day were published",
+            "type": "boolean"
+          },
+          "fallback": {
+            "type": "boolean"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "ts",
+                "p10",
+                "p50",
+                "p90"
+              ],
+              "properties": {
+                "ts": {
+                  "$ref": "#/$defs/utc"
+                },
+                "p10": {
+                  "type": "number"
+                },
+                "p50": {
+                  "type": "number"
+                },
+                "p90": {
+                  "type": "number"
+                },
+                "actual": {
+                  "type": "number"
+                }
+              }
+            },
+            "anyOf": [
+              {
+                "type": "array",
+                "minItems": 92,
+                "maxItems": 92
+              },
+              {
+                "type": "array",
+                "minItems": 96,
+                "maxItems": 96
+              },
+              {
+                "type": "array",
+                "minItems": 100,
+                "maxItems": 100
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+    }
+  }
+}
