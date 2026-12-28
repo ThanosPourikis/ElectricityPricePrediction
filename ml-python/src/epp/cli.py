@@ -5,8 +5,10 @@ import logging
 import platform
 from collections.abc import Callable, Sequence
 from datetime import date, datetime
+from pathlib import Path
 
 from epp import __version__
+from epp.backtest.leaderboard import write_leaderboard
 from epp.backtest.run import run_backtest
 from epp.config import Settings, get_settings
 from epp.errors import EppError
@@ -77,6 +79,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help="read only data retrieved by this time, with a time zone, e.g. "
         "2026-12-15T17:00:00+02:00 (default: now). The same cut-off reruns a run on the same data",
     )
+    report = subparsers.add_parser("report", help="rank the models of recorded backtest runs")
+    report.add_argument("runs", type=Path, nargs="+", help="folders of backtest runs")
     return parser
 
 
@@ -120,7 +124,19 @@ def _run_backtest(
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _run_report(settings: Settings, runs: Sequence[Path]) -> int:
+    """Write the leaderboard of the runs, log where it is. Returns the exit code."""
+    try:
+        with connect(settings) as conn:
+            path = write_leaderboard(conn, runs, settings.data_dir / "leaderboards")
+    except EppError:
+        logger.exception("report failed")
+        return 1
+    logger.info("leaderboard written to %s", path)
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911
     """Run the CLI and return the process exit code."""
     settings = get_settings()
     configure_logging(settings)
@@ -152,6 +168,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.end <= args.start:
             parser.error("--end must be after --start")
         return _run_backtest(settings, args.start, args.end, args.models, args.data_cutoff)
+
+    if args.command == "report":
+        return _run_report(settings, args.runs)
 
     parser.print_help()
     return 0

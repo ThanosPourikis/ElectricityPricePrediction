@@ -294,3 +294,37 @@ def test_backtest_into_the_holdout_fails(
     assert main(["backtest", "--start", "2026-06-01", "--end", "2026-07-02"]) == 1
     text = (isolated_env / "logs" / "epp.log").read_text(encoding="utf-8")
     assert "holdout stays unseen until Phase 4" in text
+
+
+def test_report_passes_the_folders_and_logs_the_leaderboard(
+    monkeypatch: pytest.MonkeyPatch, isolated_env: Path
+) -> None:
+    from contextlib import nullcontext  # noqa: PLC0415
+
+    from epp import cli  # noqa: PLC0415
+
+    calls: list[tuple[list[Path], Path]] = []
+
+    def fake_write(_conn: object, runs: list[Path], out_dir: Path) -> Path:
+        calls.append((runs, out_dir))
+        return out_dir / "leaderboard.md"
+
+    monkeypatch.setattr(cli, "connect", lambda _settings: nullcontext())
+    monkeypatch.setattr(cli, "write_leaderboard", fake_write)
+    assert main(["report", "one", "two"]) == 0
+    assert calls == [([Path("one"), Path("two")], Path("data") / "leaderboards")]
+    text = (isolated_env / "logs" / "epp.log").read_text(encoding="utf-8")
+    assert "leaderboard written to" in text
+
+
+def test_report_of_a_folder_that_is_not_a_run_fails(
+    monkeypatch: pytest.MonkeyPatch, isolated_env: Path
+) -> None:
+    from contextlib import nullcontext  # noqa: PLC0415
+
+    from epp import cli  # noqa: PLC0415
+
+    monkeypatch.setattr(cli, "connect", lambda _settings: nullcontext())
+    assert main(["report", "nothing"]) == 1
+    text = (isolated_env / "logs" / "epp.log").read_text(encoding="utf-8")
+    assert "cannot read the run" in text

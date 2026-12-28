@@ -22,7 +22,7 @@ ifeq ($(filter $(TORCH),cpu gpu),)
 $(error TORCH must be cpu or gpu, not "$(TORCH)")
 endif
 
-.PHONY: help setup lint fmt test test-integration test-live audit lint-workflows verify migrate ingest backtest site-setup site-lint site-test site-build \
+.PHONY: help setup lint fmt test test-integration test-live audit lint-workflows verify migrate ingest backtest report site-setup site-lint site-test site-build \
 	site-smoke site-audit site-serve site-serve-down web-up web-down
 
 help: ## List the recipes
@@ -114,3 +114,7 @@ backtest: START ?= 2024-01-01
 backtest: END ?= 2026-07-01
 backtest: ## Score the baselines and MODELS (Ridge, LEAR, tree, DDNN, Chronos-2, TabPFN-2 and average names) on [START, END): make backtest START=YYYY-MM-DD END=YYYY-MM-DD MODELS="ridge ridge_full" CUTOFF=2026-12-15T17:00:00+02:00
 	$(RUN) epp backtest --start $(START) --end $(END) $(if $(MODELS),--models $(MODELS)) $(if $(CUTOFF),--data-cutoff $(CUTOFF))
+
+report: ## Rank the models of recorded backtest runs: make report RUNS="/path/to/run /path/to/other"
+	@test -n "$(RUNS)" || { echo "RUNS is required: the folders of backtest runs, as absolute paths"; exit 1; }
+	$(RUN) epp report $(RUNS)

@@ -62,6 +62,16 @@ The report (MAE, RMSE and rMAE per scope, MAE per hour, pinball loss and P10-P90
 
 The band of every model is its forecast plus the 10% and 90% quantiles of its own errors in the 56 days before, except the DDNN, Chronos-2 and TabPFN-2: they forecast a distribution, so their band is their own 10% and 90% quantiles (the median is the forecast), and on a day that fell back to the EPF naive forecast it gets the band of the EPF naive forecast. The report says which models have their own band.
 
+### Leaderboard
+
+`make report` (`epp report`) ranks the models of recorded runs: it merges their forecasts on the days all of them scored (it says which days are excluded and why) and writes `leaderboard.md` to `EPP_DATA_DIR/leaderboards/<UTC time>/`, with MAE, rMAE, pinball loss, P10-P90 coverage and Diebold-Mariano tests against `lear`, `epf_naive` and the best model, for all common days, from 2025-10-01 and from 2025-11-01. The actual prices are read from the database at the data cut-off of the runs, so the runs must share it (`CUTOFF`). A model that is in two runs must have the same forecasts in both (within 0.01 EUR/MWh), and a run with days of the holdout is refused.
+
+```sh
+make report RUNS="/absolute/path/to/run /absolute/path/to/another/run"
+```
+
+The leaderboards of Phase 4 are [docs/backtests/phase-4-leaderboard.md](docs/backtests/phase-4-leaderboard.md) (912 days) and [docs/backtests/phase-4-leaderboard-2026.md](docs/backtests/phase-4-leaderboard-2026.md) (2026).
+
 ### Chronos-2 (a pretrained model)
 
 `chronos` is not trained here. For each delivery day D it gets the prices of the 8064 quarter-hours (84 days) that end at the last quarter-hour before D, the `base` features without the price columns (it sees the prices itself) as past values for the same quarter-hours and as known values for D, and returns the 10%, 50% and 90% quantiles of every quarter-hour of D (sorted). The median is the forecast and the other two are its band. A day whose own covariates are missing falls back to the EPF naive forecast like every model. A missing price or covariate in the context is passed as NaN, which the model ignores (it builds its attention mask from the NaN values), and nothing is filled in.
