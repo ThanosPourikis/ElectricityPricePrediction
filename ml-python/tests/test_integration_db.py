@@ -335,7 +335,8 @@ def test_migration_of_the_backtest_runs_down_then_up(database: Database) -> None
         connection.execute(
             "INSERT INTO backtest_model (run_id, model, config) VALUES (%s, 'm', '{}')", (run[0],)
         )
-    # The forecasts, then these tables.
+    # The jobs role, the forecasts, then these tables.
+    assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
     with psycopg.connect(database.url) as connection:
@@ -364,7 +365,8 @@ def test_migration_of_the_new_series_down_then_up(database: Database) -> None:
                 "INSERT INTO observation VALUES (%s, %s, %s, 1, %s, %s, %s)",
                 (series, daily, V1, resolution, V1, RETRIEVED),
             )
-    # The forecasts, the backtest runs, the ISP forecasts, then these series.
+    # The jobs role, the forecasts, the backtest runs, the ISP forecasts, then these series.
+    assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
@@ -400,7 +402,8 @@ def test_migration_of_the_isp_forecasts_down_then_up(database: Database) -> None
                 "INSERT INTO observation VALUES (%s, %s, %s, 1, 15, %s, %s)",
                 (series, V1, V1, V1, RETRIEVED),
             )
-    # The forecasts, the backtest runs, then the ISP forecasts.
+    # The jobs role, the forecasts, the backtest runs, then the ISP forecasts.
+    assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
@@ -416,7 +419,7 @@ def test_migration_of_the_isp_forecasts_down_then_up(database: Database) -> None
 
 
 def test_all_migrations_down_then_up(database: Database) -> None:
-    for _ in range(5):
+    for _ in range(6):
         assert database.dbmate("down") == 0
     with psycopg.connect(database.url) as connection:
         row = connection.execute("SELECT to_regclass('observation')").fetchone()

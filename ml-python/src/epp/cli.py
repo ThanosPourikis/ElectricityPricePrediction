@@ -16,6 +16,8 @@ from epp.ingest.openmeteo import OpenMeteoClient
 from epp.ingest.pipeline import ingest_admie, ingest_henex, ingest_openmeteo
 from epp.ingest.ratelimit import HostLimits, RateBudgetExhaustedError
 from epp.ingest.web import make_session
+from epp.jobs.daily import JOBS as DAILY_JOBS
+from epp.jobs.daily import run_daily
 from epp.jobs.export import run_export
 from epp.jobs.forecast import MODELS as FORECAST_MODELS
 from epp.jobs.forecast import run_forecast
@@ -104,6 +106,9 @@ def _build_parser() -> argparse.ArgumentParser:
         default=[],
         help="folder of an epp backtest run for leaderboard.json (repeatable)",
     )
+
+    daily = subparsers.add_parser("daily", help="run a job of the daily schedule for today")
+    daily.add_argument("job", choices=DAILY_JOBS)
     return parser
 
 
@@ -180,6 +185,19 @@ def _run_job(settings: Settings, args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_daily(settings: Settings, job: str) -> int:
+    """Run a job of the daily schedule. Returns the exit code."""
+    try:
+        failed = run_daily(settings, job)
+    except EppError:
+        logger.exception("daily %s failed", job)
+        return 1
+    if failed:
+        logger.error("daily %s: failed steps: %s", job, ", ".join(failed))
+        return 1
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911 (one return per command)
     """Run the CLI and return the process exit code."""
     settings = get_settings()
@@ -218,6 +236,9 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911 (one return
 
     if args.command in ("forecast", "score", "export"):
         return _run_job(settings, args)
+
+    if args.command == "daily":
+        return _run_daily(settings, args.job)
 
     parser.print_help()
     return 0

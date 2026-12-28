@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from epp.backtest.provenance import (
+    GitState,
     ProvenanceError,
     data_sha256,
     git_state,
@@ -130,6 +131,28 @@ def test_the_lock_hash_is_the_sha256_of_the_file(tmp_path: Path) -> None:
     assert lock_sha256(lock) == hashlib.sha256(b"locked").hexdigest()
     with pytest.raises(ProvenanceError, match="lock file"):
         lock_sha256(tmp_path / "missing.lock")
+
+
+def test_an_install_without_a_repository_names_its_commit_and_lock_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock = tmp_path / "uv.lock"
+    lock.write_bytes(b"locked")
+    monkeypatch.setenv("EPP_LOCK_FILE", str(lock))
+    assert lock_sha256() == hashlib.sha256(b"locked").hexdigest()
+    monkeypatch.setenv("EPP_GIT_SHA", "a" * 40)
+    monkeypatch.setenv("EPP_GIT_DIRTY", "false")
+    # Outside a repository, so git is not asked.
+    assert git_state(tmp_path) == GitState("a" * 40, dirty=False)
+
+
+@pytest.mark.parametrize("name", ["EPP_GIT_SHA", "EPP_GIT_DIRTY"])
+def test_half_of_a_recorded_git_state_is_an_error(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(name, "a" * 40 if name == "EPP_GIT_SHA" else "true")
+    with pytest.raises(ProvenanceError, match="both"):
+        git_state()
 
 
 def test_the_real_lock_file_and_this_repository_are_found() -> None:

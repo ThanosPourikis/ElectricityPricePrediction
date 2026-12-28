@@ -99,6 +99,30 @@ make score DAY=2025-10-27
 
 The forecast reads only what was known at 10:00 Athens time on the day before, so a day whose issue time has not come is refused. It is the value the backtest gives for the same data: P10, P50 and P90 for every quarter-hour, stored in `forecast_run` and `forecast`. A rerun replaces the rows of that model and day, except that a live forecast, one made before the gate closure of its day (13:00 Athens on the day before, before which no price can exist), is never replaced by one that is not live. When an input is missing the backtest's rule applies, and when the model fails (for example its weights cannot be loaded) the EPF naive forecast is stored instead, marked `fallback`. `make score` writes the MAE, the EPF naive MAE, rMAE, pinball loss and P10-P90 coverage (percent) of every live forecast of the day to `forecast_score`: one stored before the gate closure. A later one, such as a forecast of a past day, is skipped, and if none is left the command fails.
 
+## Scheduled jobs (Docker)
+
+The daily run is a container of its own (`ml-python/Dockerfile`) that runs `deploy/crontab` with supercronic. It needs Docker and `deploy/.env`:
+
+```sh
+make up                            # builds, migrates, creates the jobs' database login, starts db, jobs and web
+make jobs-run JOB=forecast         # run a job now: ingest, forecast, score or catch-up
+docker compose -f deploy/docker-compose.yml logs jobs
+make down                          # the volumes stay
+```
+
+| Athens time | Command | What it does |
+| --- | --- | --- |
+| 09:45 | `epp daily ingest` | ingest all sources (the ADMIE files of tomorrow are out by about 09:40) |
+| 10:00 | `epp daily forecast` | ingest again, forecast tomorrow with `average_full`, export |
+| every 30 min, 10:15 to 23:45 | `epp daily catch-up` | the same as 10:00, only if tomorrow has no forecast yet |
+| 14:30, 16:30, 20:00 | `epp daily score` | ingest, score the live forecasts whose prices are out, export |
+
+Every step is a process of its own with a time limit: a failed ingest does not stop the forecast, and a failed forecast does not stop the export. A job with a failed step exits non-zero and logs which. A forecast made after 13:00 (the machine was off or asleep) is stored as made afterwards: the site says so and it is never scored (DEC-040).
+
+The jobs connect as the database role `epp_jobs`, which adds observations and writes forecasts and can do nothing else; `make jobs-role` (part of `make up`) writes its password to `deploy/secrets/` (gitignored). The weights, the HEnEx archives, the request counts and the logs are on the `jobs-data` volume, and the export goes to the `export-data` volume that the web server reads. The first forecast downloads the weights (about 500 MB). The image records the git commit it was built from.
+
+The jobs run on the CPU. On a machine with an NVIDIA GPU and the NVIDIA container toolkit, `make up TORCH=gpu` uses the GPU instead (and `TORCH=gpu` for `jobs-run`). Measured on 2026-12-28 for one `average_full` forecast, limited to 4 CPUs on a desktop that was busy with other work: CPU 19 minutes and 1.7 GB of memory, GPU (RTX 4070 Ti) 49 seconds and 2.3 GB. Image sizes: CPU 2.6 GB, GPU 10.3 GB. A slower CPU takes longer: from 10:00 the forecast step has two hours.
+
 ## Website
 
 `frontend/` is a static page (Vite and TypeScript, with the chart drawn by the D3 modules `d3-scale`, `d3-shape` and `d3-array`). It answers first: the cheapest and the most expensive hours of the chosen delivery day, in cents per kWh, with the forecast and its P10-P90 band. Below that are the recent accuracy, the backtest leaderboard and the status of the data. It reads only four JSON files from `data/` next to the page (`forecasts.json`, `scores.json`, `leaderboard.json`, `status.json`), described by the JSON Schemas in `schemas/`. `epp export`, which will write them, is not built yet, so the repository has invented example files in `frontend/fixtures/`.

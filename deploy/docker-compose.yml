@@ -1,5 +1,5 @@
-# Dev database and migrations (`make migrate` brings both up), and the web server of the site
-# (`make web-up`). The integration tests read the Postgres and dbmate image references below, so
+# Dev database and migrations (`make migrate` brings both up), the scheduled jobs (`make up`) and
+# the web server of the site (`make web-up`). The integration tests read the Postgres and dbmate image references below, so
 # there is one place to bump them.
 services:
   db:
@@ -31,6 +31,48 @@ services:
     environment:
       DATABASE_URL: postgres://epp:${POSTGRES_PASSWORD}@db:5432/epp?sslmode=disable
     command: --migrations-dir /db/migrations --no-dump-schema up
+
+  # The scheduled jobs (deploy/crontab): ingest, forecast, score and export (DEC-050). No port.
+  # The default network reaches the database, and the internet for the sources and the weights.
+  jobs:
+    build:
+      context: ..
+      dockerfile: ml-python/Dockerfile
+      args:
+        TORCH: cpu
+        # Set by the make targets. The build fails without them.
+        GIT_SHA: ${EPP_GIT_SHA:-}
+        GIT_DIRTY: ${EPP_GIT_DIRTY:-}
+    image: epp-jobs:local
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      # The role that owns nothing (DEC-052). Its password is a file, not a variable.
+      EPP_DATABASE_URL: postgresql://epp_jobs@db:5432/epp
+      EPP_DATABASE_PASSWORD_FILE: /run/secrets/jobs_db_password
+      # torch and the tree libraries count the CPUs of the machine, not of the container.
+      OMP_NUM_THREADS: "4"
+    secrets: [jobs_db_password]
+    volumes:
+      # The weights, the HEnEx archives, the request counts, the lock and the logs.
+      - jobs-data:/var/lib/epp
+      - ${EPP_WEB_DATA:-export-data}:/srv/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    # The home server is shared (docs/PLAN.md): 4 CPUs at most, and others go first.
+    cpus: 4
+    cpu_shares: 512
+    mem_limit: 3g
+    pids_limit: 512
+    restart: unless-stopped
+    logging:
+      driver: local
 
   # Serves the built site and the exported JSON (DEC-045). It is on its own network, so it cannot
   # reach Postgres.
@@ -70,3 +112,9 @@ networks:
 volumes:
   db-data:
   export-data:
+  jobs-data:
+
+secrets:
+  # Written by `make jobs-role`.
+  jobs_db_password:
+    file: ./secrets/jobs_db_password

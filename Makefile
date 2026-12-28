@@ -9,6 +9,12 @@ GROUPS := --no-default-groups --group dev --group deep-$(TORCH)
 RUN := $(UV) run $(GROUPS)
 COMPOSE := docker compose -f deploy/docker-compose.yml --env-file deploy/.env
 SOURCE ?= all
+# The scheduled jobs. TORCH=gpu runs them on an NVIDIA GPU (the override file).
+STACK := $(COMPOSE) $(if $(filter gpu,$(TORCH)),-f deploy/docker-compose.gpu.yml)
+# The image records the commit it was built from.
+GIT_ENV = EPP_GIT_SHA=$$(git rev-parse HEAD) \
+	EPP_GIT_DIRTY=$$(test -n "$$(git status --porcelain)" && echo true || echo false)
+JOBS_PASSWORD := deploy/secrets/jobs_db_password
 # The website. npm comes with Node (version in frontend/.nvmrc).
 NPM ?= npm
 SITE := $(NPM) --prefix frontend
@@ -24,7 +30,8 @@ endif
 
 .PHONY: help setup lint fmt test test-integration test-live audit lint-workflows verify migrate ingest backtest report forecast score export site-setup site-lint site-test site-build \
 	site-smoke site-audit site-serve site-serve-down web-up web-down \
-	backup restore-check
+	backup restore-check \
+	jobs-build jobs-role jobs-run up down lint-image
 
 help: ## List the recipes
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -66,8 +73,12 @@ lint-workflows: ## Lint the GitHub Actions workflows (actionlint) and audit them
 	uvx --from actionlint-py@1.7.12.25 actionlint
 	uvx zizmor@1.33.1 --no-progress .github/workflows
 
+lint-image: ## Check the jobs Dockerfile and the crontab without building the image (needs Docker)
+	docker build --check -f ml-python/Dockerfile .
+	docker build --target schedule --output type=cacheonly -f ml-python/Dockerfile .
+
 # The site targets are not part of verify, so it runs without Node. CI runs them in the site job.
-verify: lint test test-integration audit lint-workflows ## Everything CI runs but the site. Run before every push
+verify: lint test test-integration audit lint-workflows lint-image ## Everything CI runs but the site. Run before every push
 
 site-setup: ## Install the locked dependencies of the website (needs Node and npm)
 	$(SITE) ci
@@ -108,6 +119,30 @@ backup: ## Dump the dev database to EPP_DATA_DIR/backups (or EPP_BACKUP_DIR), ke
 
 restore-check: ## Restore the newest backup (or FILE=) into a throwaway container and compare it
 	FILE='$(FILE)' deploy/backup/restore-check.sh
+
+jobs-build: ## Build the image of the scheduled jobs (TORCH=cpu or gpu)
+	$(GIT_ENV) $(STACK) build jobs
+
+jobs-role: ## Migrate, then give the jobs' database role its login and the password in deploy/secrets
+	@$(MAKE) --no-print-directory migrate
+	@# The directory keeps other users out. The file is readable, for the user of the container.
+	@install -d -m 700 deploy/secrets
+	@test -s $(JOBS_PASSWORD) || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > $(JOBS_PASSWORD)
+	@chmod 644 $(JOBS_PASSWORD)
+	@# The password goes through stdin: it is on no command line.
+	@printf "ALTER ROLE epp_jobs LOGIN PASSWORD '%s';\n" "$$(cat $(JOBS_PASSWORD))" \
+		| $(COMPOSE) exec -T db psql -X -q -v ON_ERROR_STOP=1 -U epp -d epp
+
+up: jobs-build ## Start the database, the scheduled jobs and the web server (needs deploy/.env)
+	@$(MAKE) --no-print-directory jobs-role
+	$(GIT_ENV) $(STACK) up --build --wait db jobs web
+
+down: ## Stop everything `make up` started (the volumes stay)
+	$(STACK) down
+
+jobs-run: ## Run a daily job now: make jobs-run JOB=ingest|forecast|score|catch-up (after `make up`)
+	@test -n "$(JOB)" || { echo "JOB is required: ingest, forecast, score or catch-up"; exit 1; }
+	$(STACK) run --rm jobs epp daily $(JOB)
 
 migrate: ## Start the dev database and apply the migrations (needs deploy/.env)
 	$(COMPOSE) run --rm migrate

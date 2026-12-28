@@ -1,0 +1,18 @@
+# The jobs on an NVIDIA GPU (needs the NVIDIA container toolkit): `make up TORCH=gpu`.
+services:
+  jobs:
+    build:
+      args:
+        TORCH: gpu
+    image: epp-jobs-gpu:local
+    environment:
+      EPP_PRETRAINED_DEVICE: cuda
+    # 2.3 GB were used by one forecast, more than the CPU run.
+    mem_limit: 4g
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

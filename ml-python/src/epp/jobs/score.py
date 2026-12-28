@@ -70,6 +70,11 @@ def _score(run: pd.DataFrame, day: date, naive: pd.Series, actual: pd.Series) ->
     )
 
 
+def missing_prices(actual: pd.Series, day: date) -> int:
+    """Return how many quarter-hours of ``day`` have no price in ``actual``."""
+    return len(intervals(day).difference(pd.DatetimeIndex(actual.index)))
+
+
 def run_score(conn: Connection, day: date) -> None:
     """Score the live forecasts of the delivery day ``day`` and store the scores.
 
@@ -84,9 +89,9 @@ def run_score(conn: Connection, day: date) -> None:
         raise NothingToScoreError(msg)
     snapshot = Snapshot(conn, datetime.now(UTC))
     actual = actual_prices(snapshot, day, day + timedelta(days=1))
-    missing = intervals(day).difference(pd.DatetimeIndex(actual.index))
-    if len(missing):
-        msg = f"the prices of {day} are not published yet: {len(missing)} quarter-hours are missing"
+    missing = missing_prices(actual, day)
+    if missing:
+        msg = f"the prices of {day} are not published yet: {missing} quarter-hours are missing"
         raise PricesNotPublishedError(msg)
     closure = admie.gate_closure(day)
     late = forecasts[forecasts["created_at"] >= closure]

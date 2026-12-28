@@ -16,6 +16,7 @@ from typing import Final
 
 import pandas as pd
 
+from epp.config import get_settings
 from epp.errors import EppError
 from epp.models import Spec, chronos, ddnn, tabpfn, trees
 from epp.models.average import AverageSpec
@@ -65,14 +66,25 @@ def _git(arguments: list[str], cwd: Path) -> str:
 
 
 def git_state(cwd: Path = PACKAGE_DIR) -> GitState:
-    """Return the commit and the dirty flag of the repository that contains ``cwd``."""
+    """Return the commit and the dirty flag of the repository that contains ``cwd``.
+
+    An install without a repository sets both ``EPP_GIT_SHA`` and ``EPP_GIT_DIRTY``, which are then
+    returned. One without the other is an error.
+    """
+    settings = get_settings()
+    if settings.git_sha is not None and settings.git_dirty is not None:
+        return GitState(settings.git_sha, settings.git_dirty)
+    if settings.git_sha is not None or settings.git_dirty is not None:
+        msg = "set both EPP_GIT_SHA and EPP_GIT_DIRTY, or neither"
+        raise ProvenanceError(msg)
     sha = _git(["rev-parse", "HEAD"], cwd)
     dirty = bool(_git(["status", "--porcelain"], cwd))
     return GitState(sha, dirty)
 
 
-def lock_sha256(lock: Path = LOCK_FILE) -> str:
-    """Return the SHA-256 of the lock file."""
+def lock_sha256(lock: Path | None = None) -> str:
+    """Return the SHA-256 of ``lock``, by default ``EPP_LOCK_FILE`` or the source tree's."""
+    lock = lock or get_settings().lock_file or LOCK_FILE
     try:
         return hashlib.sha256(lock.read_bytes()).hexdigest()
     except OSError as exc:

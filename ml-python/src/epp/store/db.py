@@ -18,8 +18,17 @@ def connect(settings: Settings) -> psycopg.Connection[TupleRow]:
     """
     if settings.database_url is None:
         raise MissingSettingError("EPP_DATABASE_URL")
+    password = None
+    if settings.database_password_file is not None:
+        try:
+            password = settings.database_password_file.read_text().strip()
+        except OSError as exc:
+            msg = f"cannot read EPP_DATABASE_PASSWORD_FILE: {exc}"
+            raise DatabaseConnectionError(msg) from exc
     try:
-        return psycopg.connect(settings.database_url.get_secret_value(), autocommit=True)
+        return psycopg.connect(
+            settings.database_url.get_secret_value(), autocommit=True, password=password
+        )
     except psycopg.Error:
         # Not chained: psycopg and libpq messages can repeat parts of the URL, password included.
         msg = (

@@ -531,6 +531,36 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Evidence: the regime is known only from the outcome, and conditioning a score on the outcome favours forecasts that expect the extreme more often than it happens (the forecaster's dilemma, Lerch, Thorarinsdottir, Ravazzolo and Gneiting, Statistical Science 32(1), 2017). The results are in `docs/backtests/phase-4-leaderboard.md`.
 - Revisit when: spikes or negative prices matter enough to select on, which then needs a weighted proper score (for example the threshold weighted CRPS of the same literature).
 
+### DEC-050: The daily run is `epp daily` with one process per step, and a catch-up every 30 minutes
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: deploy
+- Context: the forecast is issued at 10:00 Athens on D-1 and is live only if stored before 13:00 (DEC-040). The prices come in the afternoon. The machine may be off or asleep, and supercronic does not run a missed line.
+- Decision: the schedule is `deploy/crontab` (Athens time): ingest 09:45; ingest, forecast with `average_full` and export 10:00; score and export 14:30, 16:30 and 20:00; and every 30 minutes from 10:15 a catch-up that forecasts tomorrow only if none is stored. The chain is in Python (`jobs/daily.py`), not in a shell script, because it computes dates in Athens time, asks the database which days are due, and is tested with the rest. Ingest, forecast, score and export each run as an `epp` process with a time limit, so a failure, a hang or running out of memory in one does not stop the next; the job exits non-zero if any failed. A file lock lets one job run at a time. Ingest covers tomorrow and the 7 days before it, and scoring the same days. The catch-up never changes what a forecast may read (only data available at 10:00) and never replaces a live one: after 13:00 it only fills a missing day, which is stored as not live, labelled so on the site and never scored.
+- Evidence: in the dev database the ADMIE requirements and availability files, which `average_full` uses and the backtest read, have `available_at` 09:40 Athens on every day from 2026-12-18 to 2026-12-27 (median 09:35 over the history, `docs/data-availability.md`). An ingest at 09:35 would miss them and the forecast would fall back or see a weaker input. The price files have been stamped 15:15 to 15:27, hence more than one score time.
+- Revisit when: the training job exists, or a run is missed in a way the catch-up does not cover (it has no alert).
+
+### DEC-051: The jobs image: a non-editable uv install, supercronic, and the commit recorded at build time
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: deploy
+- Context: every stored forecast records the git commit and the hash of `uv.lock`. The image has neither a repository nor the source tree.
+- Decision: a multi-stage build from digest-pinned images: `uv sync --locked` without the dev group, non-editable, with compiled bytecode; the final stage has no uv and no compiler and runs as uid 10001 on a read-only root. The build argument `TORCH` picks the group `deep-cpu` or `deep-gpu`. The commit and the dirty flag are build arguments (the make targets read them from git; the build fails without them) and reach the code as `EPP_GIT_SHA` and `EPP_GIT_DIRTY`; one without the other is an error, and without both git is asked, which the image does not have, so nothing is recorded that is not known. `uv.lock` is copied into the image (`EPP_LOCK_FILE`). Weights, archives, request counts and logs are on a volume. supercronic 0.2.52 is downloaded with a SHA-256 that we recorded, because the project publishes only SHA-1 (ours matched theirs). The image is pushed nowhere. CI checks the Dockerfile and the crontab (`make lint-image`) but does not build the image, which takes about 4 minutes on a desktop with torch.
+- Evidence: image sizes CPU 2.6 GB, GPU 10.3 GB.
+- Revisit when: the image is published, or CI time allows building it.
+
+### DEC-052: The jobs connect as a role that owns nothing
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: deploy
+- Context: docs/PLAN.md asks for the jobs to connect as a role that can read and insert but owns nothing, with migrations run by the owner and passwords as Docker secrets.
+- Decision: a migration creates `epp_jobs` without login or password: `SELECT` on the tables, `INSERT` on `observation`, `INSERT`, `UPDATE` and `DELETE` on the three forecast tables, no temporary tables. `make jobs-role` sets its login and a random password, which is in `deploy/secrets/` (the directory is 0700; the file is readable so the container's user can read it) and reaches the container as a Compose file secret, named by `EPP_DATABASE_PASSWORD_FILE`, never in a variable or on a command line. A new table needs its grant in its own migration. A dump has grants but no roles, so `restore-check` restores with `--no-privileges`, and a real restore creates the role first. The dev commands and `make` recipes outside the container still use the owner.
+- Evidence: the integration tests run the writes of the jobs as `epp_jobs` and check that updating or deleting observations, truncating, creating, altering and dropping are refused.
+- Revisit when: a job needs to write another table, or the web or a tunnel needs its own role.
+
 ### DEC-055: The website export: four checked JSON files, one model, replaced file by file
 
 - Status: Accepted
