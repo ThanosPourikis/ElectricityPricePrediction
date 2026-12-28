@@ -471,7 +471,8 @@ def test_an_unsorted_band_of_a_model_is_not_stored(
 
 def test_migration_of_the_forecasts_down_then_up(database: Database) -> None:
     tables = ("forecast_run", "forecast", "forecast_score")
-    # The jobs role, then these tables.
+    # The unit series, the jobs role, then these tables.
+    assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
     with psycopg.connect(database.url) as connection:

@@ -207,9 +207,8 @@ def ingest_admie(
         # A day whose versions all came after the gate is published, only not usable.
         got = {item.day for item in listed}
         # Versions already stored are not downloaded again, so a rerun after a stop only
-        # fetches what is new. One series of the category tells, as its series are written
-        # together.
-        stored = stored_versions(conn, category.series_ids[0])
+        # fetches what is new. The series of a file are written together, so some of them tell.
+        stored = stored_versions(conn, category.stored_by or category.series_ids[:1])
         new = [item for item in usable if (item.day, item.published) not in stored]
         for item, raw in admie.fetch_files(session, new):
             retrieved_at = now()

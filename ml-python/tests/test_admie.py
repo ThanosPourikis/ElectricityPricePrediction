@@ -161,7 +161,7 @@ def test_connection_error_is_a_fetch_error() -> None:
 def test_series_ids_match_the_migrations() -> None:
     files = sorted((REPO_ROOT / "db" / "migrations").glob("*.sql"))
     up = "".join(p.read_text(encoding="utf-8").split("-- migrate:down")[0] for p in files)
-    in_sql = set(re.findall(r"\('((?:admie|henex)\.[a-z_.]+)'", up))
+    in_sql = set(re.findall(r"\('((?:admie|henex)\.[a-z0-9_.]+)'", up))
     in_code = {s for category in admie.CATEGORIES.values() for s in category.series_ids}
     assert in_sql == {*in_code, *henex.SERIES_IDS}
 

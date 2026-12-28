@@ -13,6 +13,7 @@ from epp.ingest.checks import run_checks
 from epp.timegrid import MARKET_TZ, Vintage, day_bounds
 
 ISSUED = datetime(2026, 1, 1, tzinfo=UTC)
+ONE_DAY = timedelta(days=1)
 REQUIREMENT_SERIES = {
     "admie.res_forecast_isp",
     "admie.load_forecast_isp",
@@ -248,7 +249,7 @@ def test_availability_sums_the_estimate_per_fuel_by_hand(
 ) -> None:
     # 2020-11-01 lignite: 274 + 274 + 283 + 283 + 342 + 280 + 280 + 255 + 256 + 273 + 273 + 289.
     vintages = _availability(name)
-    assert set(vintages) == AVAILABILITY_SERIES
+    assert {s for s in vintages if s not in admie.UNIT_SERIES} == AVAILABILITY_SERIES
     for series_id, total in series.items():
         vintage = vintages[series_id]
         assert len(vintage.points) == 1
@@ -257,6 +258,39 @@ def test_availability_sums_the_estimate_per_fuel_by_hand(
         assert (point.ts_utc, point.resolution_minutes) == (expected, 1440)
         assert (vintage.day, vintage.issued_at) == (_day(name), ISSUED)
         run_checks(series_id, vintage.points, vintage.day, vintage.day + timedelta(days=1))
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["20201101_ISP1UnitAvailabilities_01.xlsx", "20261209_ISP1UnitAvailabilities_01.xlsx"],
+)
+def test_the_units_of_each_fuel_sum_to_the_fuel(name: str) -> None:
+    vintages = _availability(name)
+    units = {s: v for s, v in vintages.items() if s in admie.UNIT_SERIES}
+    sums = dict.fromkeys(AVAILABILITY_SERIES, 0.0)
+    for unit, fuel in admie.FUEL_BY_UNIT.items():
+        if vintage := units.get(admie.unit_series_id(unit)):
+            sums[fuel] += vintage.points[0].value
+            run_checks(admie.unit_series_id(unit), vintage.points, _day(name), _day(name) + ONE_DAY)
+    for fuel, total in sums.items():
+        assert vintages[fuel].points[0].value == pytest.approx(total)
+    # Every unit row of the file has a series, and no other unit does.
+    sheet = _sheet(name)
+    listed = sheet[pd.to_numeric(sheet[0], errors="coerce").notna()][1].dropna()
+    assert set(units) == {admie.unit_series_id(str(unit).strip()) for unit in listed}
+
+
+def test_the_value_of_a_unit_is_the_estimate_of_its_row() -> None:
+    vintages = _availability("20201101_ISP1UnitAvailabilities_01.xlsx")
+    assert _values(vintages["admie.available_unit.ag_dimitrios1"]) == [274.0]
+
+
+def test_a_unit_listed_twice_is_summed() -> None:
+    name = "20201101_ISP1UnitAvailabilities_01.xlsx"
+    vintages = _availability(name, {(5, 1): "AG_DIMITRIOS1"})
+    assert _values(vintages["admie.available_unit.ag_dimitrios1"]) == [548.0]
+    assert "admie.available_unit.ag_dimitrios2" not in vintages
+    assert _values(vintages["admie.available_lignite"]) == [pytest.approx(3362.0)]
 
 
 @pytest.mark.parametrize(
@@ -279,6 +313,7 @@ def test_the_daily_value_of_a_clock_change_day_has_the_length_of_the_day(
 def test_the_unit_map_has_no_unit_twice() -> None:
     units = [unit for text in admie._FUEL_UNITS.values() for unit in text.split()]
     assert len(units) == len(set(units)) == len(admie.FUEL_BY_UNIT)
+    assert len(set(admie.UNIT_SERIES)) == len(units)
 
 
 @pytest.mark.parametrize(
@@ -371,8 +406,11 @@ def test_every_category_names_its_series() -> None:
             "admie.available_lignite",
             "admie.available_gas",
             "admie.available_hydro",
+            *admie.UNIT_SERIES,
         ),
     }
+    stored_by = {name: c.stored_by for name, c in admie.CATEGORIES.items() if c.stored_by}
+    assert stored_by == {"ISP1UnitAvailabilities": admie.UNIT_SERIES}
     gated = [name for name, category in admie.CATEGORIES.items() if category.before_gate]
     assert gated == ["ISP1Requirements", "ISP1UnitAvailabilities"]
 

@@ -482,3 +482,14 @@ def _walk_frame() -> pd.DataFrame:
     frame["target"] = rng.normal(0.0, 1.0, len(frame))
     frame["fallback"] = 42.0
     return frame
+
+
+def test_no_feature_group_reads_the_per_unit_availability() -> None:
+    read = {series for group in GROUPS.values() for series in group.series}
+    assert not read & set(admie.UNIT_SERIES)
+    assert feature_columns(["availability"]) == [
+        "admie.available_lignite",
+        "admie.available_gas",
+        "admie.available_hydro",
+    ]
+    assert not [c for c in feature_columns(list(GROUPS)) if c.startswith("admie.available_unit.")]
