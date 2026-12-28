@@ -224,14 +224,31 @@ def _p_text(p_value: float) -> str:
     return "<0.001" if p_value < P_VALUE_FLOOR else f"{p_value:.3f}"
 
 
-def _scope_section(forecasts: pd.DataFrame, actual: pd.Series, scope: str) -> list[str]:
-    """Return the scores, the tests and the statements of the days of ``forecasts``."""
-    daily = daily_abs_errors(forecasts, actual)
+def score_table(forecasts: pd.DataFrame, actual: pd.Series) -> pd.DataFrame:
+    """Return the scores of every model on all days of ``forecasts``, the lowest MAE first.
+
+    Indexed by model, with the columns of ``scores`` and ``pinball`` and ``coverage`` of the band.
+    """
     overall = scores(forecasts, actual)
     overall = overall[overall["scope"] == "all"].set_index("model")
     bands = interval_scores(forecasts, actual)
     bands = bands[bands["scope"] == "all"].set_index("model")
-    table = overall.join(bands[["pinball", "coverage"]]).sort_values("mae", kind="stable")
+    return overall.join(bands[["pinball", "coverage"]]).sort_values("mae", kind="stable")
+
+
+def recorded_actuals(
+    conn: Connection, runs: Sequence[RecordedRun], forecasts: pd.DataFrame
+) -> pd.Series:
+    """Return the actual prices of the days of ``forecasts`` at the cut-off of ``runs``."""
+    days = [date.fromisoformat(day) for day in forecasts["day"].unique()]
+    snapshot = Snapshot(conn, runs[0].cutoff)
+    return actual_prices(snapshot, min(days), max(days) + timedelta(days=1))
+
+
+def _scope_section(forecasts: pd.DataFrame, actual: pd.Series, scope: str) -> list[str]:
+    """Return the scores, the tests and the statements of the days of ``forecasts``."""
+    daily = daily_abs_errors(forecasts, actual)
+    table = score_table(forecasts, actual)
     ranked = [str(model) for model in table.index]
     best = ranked[0]
     score_rows = [
@@ -348,8 +365,7 @@ def write_leaderboard(conn: Connection, folders: Sequence[Path], out_dir: Path) 
     """
     runs = [load_run(folder) for folder in folders]
     forecasts = merge_runs(runs)
-    days = [date.fromisoformat(day) for day in forecasts["day"].unique()]
-    actual = actual_prices(Snapshot(conn, runs[0].cutoff), min(days), max(days) + timedelta(days=1))
+    actual = recorded_actuals(conn, runs, forecasts)
     text = build_leaderboard(runs, forecasts, actual)
     folder = out_dir / f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
     folder.mkdir(parents=True)

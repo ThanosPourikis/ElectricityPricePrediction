@@ -30,6 +30,13 @@ VALUES (%s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT DO NOTHING
 """
 
+_SELECT_LAST_RETRIEVED = """
+SELECT s.source, max(o.retrieved_at)
+FROM observation o
+JOIN series s ON s.id = o.series_id
+GROUP BY s.source
+"""
+
 _SELECT_AS_OF = """
 SELECT DISTINCT ON (series_id, ts_utc)
        series_id, ts_utc, available_at, value, resolution_minutes, issued_at, retrieved_at
@@ -163,6 +170,17 @@ def read_as_of(
             },
         )
         return [Observation(*row) for row in cursor.fetchall()]
+
+
+def last_retrieved(conn: Connection) -> dict[str, datetime]:
+    """Return, per source, when the newest stored row was retrieved.
+
+    A rerun that reads unchanged files stores nothing, so this is when new data last arrived.
+    A source without rows is absent.
+    """
+    with _store_errors("last_retrieved", "all series"), conn.cursor() as cursor:
+        cursor.execute(_SELECT_LAST_RETRIEVED)
+        return {str(source): retrieved for source, retrieved in cursor.fetchall()}
 
 
 def read_known_at_issue(

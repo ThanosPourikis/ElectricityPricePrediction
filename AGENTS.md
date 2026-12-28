@@ -8,7 +8,7 @@ Electricity Price Prediction: forecasting the Greek day-ahead electricity price.
 ml-python/   uv project, package epp in src/epp/, tests in tests/, scripts/record_fixtures.py
   src/epp/   config, logging, cli, timegrid, slots, features, errors; ingest/ (henex, admie,
              openmeteo, web, ratelimit, availability, checks, pipeline); store/ (db, observations, runs, forecasts);
-             models/ (ridge, lear, trees, scaling, ddnn, ddnn_net, chronos, tabpfn); backtest/ (baselines, metrics, bands, walk_forward, provenance, run, leaderboard); jobs/ (forecast, score)
+             models/ (ridge, lear, trees, scaling, ddnn, ddnn_net, chronos, tabpfn); backtest/ (baselines, metrics, bands, walk_forward, provenance, run, leaderboard); jobs/ (forecast, score, export)
 frontend/    the static website (Vite, TypeScript): src/, tests/, e2e/ (Playwright: the page and the web server),
              scripts/make-fixtures.ts, fixtures/ (invented JSON)
 schemas/     JSON Schemas of the JSON files the website reads
@@ -43,6 +43,7 @@ Develop inside WSL (Ubuntu) with the checkout on the Linux filesystem, not under
 - `make report RUNS="FOLDER ..."`: merge the forecasts of recorded backtest runs (same data cut-off) and write `leaderboard.md` under `EPP_DATA_DIR/leaderboards/`; reads the prices from the database. `uv` runs in `ml-python/`, so give absolute folder paths.
 - `make forecast DAY=YYYY-MM-DD MODEL=NAME`: migrate, then forecast the delivery day with `chronos`, `tabpfn`, `tabpfn_full`, `average` or `average_full` and replace its stored rows
 - `make score DAY=YYYY-MM-DD`: migrate, then score the stored forecasts of the day against its published prices (live forecasts only)
+- `make export OUTPUT=DIR`: migrate, then write `forecasts.json`, `scores.json` and `status.json` of the website to `DIR` (relative to the repo root), each checked against `schemas/`. `WITH_ACTUALS=1` adds the actual prices (HEnEx terms). `LEADERBOARD_RUNS="DIR ..."` (folders of `epp backtest` runs) also writes `leaderboard.json`
 - `uv --directory ml-python run epp info`: run the CLI
 
 Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-python/.env.example`). The `.env` file is read from the working directory, and the commands above run in `ml-python/`.
@@ -98,7 +99,9 @@ Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-p
 - Fixtures of the website are invented. Never put real prices in `frontend/fixtures/`.
 - A daily forecast is the backtest's code path (`compute_forecasts(..., live=True)`): change it there, never in `jobs/`. `live` neither reads the target of the forecast days nor walks the models over the warm-up of the bands, so it only fits models that bring their own band and need no fit.
 - `forecast` rows require `p10 <= p50 <= p90`. Only the EPF naive fallback band is widened to hold its forecast; a model's own unsorted band fails the insert.
-- A run is live if it was stored before the gate closure of its day (`admie.gate_closure`, 13:00 Athens on D-1). Only a live run is scored (holdout, DEC-021), and `replace_forecast` never replaces one with a run that is not. Keep both when changing `forecast_run`, and keep its advisory lock first in the transaction.
+- A run is live if it was stored before the gate closure of its day (`admie.gate_closure`, 13:00 Athens on D-1). Only a live run is scored (holdout, DEC-021), and `replace_forecast` never replaces one with a run that is not. Keep both when changing `forecast_run`, and keep its advisory lock first in the transaction. Use `admie.gate_closure` for every "live" flag, never a second rule.
+- `epp export` without `--with-actuals` must not contain any actual price. A fallback forecast repeats actual prices (its P50 is the EPF naive), so its day is left out of `forecasts.json`. Check every new field against this. With the flag, actual prices and fallback days are written for live days only (holdout, DEC-021, DEC-056).
+- A change to the exported JSON changes `schemas/`, `jobs/export.py` and the site together. All documents of a run are read in one `consistent_read` transaction and checked before any file is replaced.
 - Secrets never reach logs or exceptions: only `SecretStr` settings are masked, so never put a credential in a URL that is logged.
 
 ## Rules

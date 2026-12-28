@@ -134,6 +134,22 @@ make restore-check FILE=path/to/epp-20261228T000000Z.dump
 
 A backup on the same disk does not survive a dead disk. An off-site copy is not built: it needs a destination (another machine or a storage service, with its account), encryption before the data leaves, a key kept somewhere other than this machine, and a restore check of a copy fetched from there. A dump has no roles or passwords; to restore for real, start an empty `db` service and run `pg_restore` into it.
 
+## Website export
+
+The website is static and reads JSON files. Write them from the database, after migrating the dev database:
+
+```sh
+make export OUTPUT=data/site
+make export OUTPUT=data/site WITH_ACTUALS=1
+make export OUTPUT=data/site LEADERBOARD_RUNS="ml-python/data/backtests/RUN_A ml-python/data/backtests/RUN_B"
+```
+
+`forecasts.json` has the last 14 delivery days that the `average_full` model has a forecast for, with the time each was made (`made_at`), the information cut-off (`issued_at`) and whether it was made before the gate closure of its day (`live`). `scores.json` has the live scores of that model, and `status.json` the last time new data arrived per source, the last forecast and the recent fallback days. Each file is checked against its schema in `schemas/` before any file is replaced, and a failing check leaves the old files. Each file is replaced atomically, the set of files is not. An empty database gives valid files with no days.
+
+The actual prices are left out unless `WITH_ACTUALS=1` (`epp export --with-actuals`), because the HEnEx terms prohibit republishing them. A fallback forecast is a copy of earlier prices, so without the flag its day is not in `forecasts.json`. With the flag, the actual prices and fallback days are written only for live days: next to a forecast made afterwards they would be an unofficial look at the holdout, which `make score` refuses too.
+
+`leaderboard.json` is written only with `LEADERBOARD_RUNS` (`epp export --leaderboard-run DIR`, repeatable), the folders of recorded `epp backtest` runs, merged as `make report` does: the common days from 2025-11-01, which the pretrained weights cannot have seen. Without it the file is left as it is, because it changes only when a backtest does.
+
 ## Data sources
 
 - [HEnEx](https://www.enexgroup.gr/) (Hellenic Energy Exchange): the Greek day-ahead market results, used for the day-ahead price, the traded volumes by fuel and the border flows. Data belongs to EnEx Group; see its [terms of use](https://www.enexgroup.gr/en/terms-of-use).

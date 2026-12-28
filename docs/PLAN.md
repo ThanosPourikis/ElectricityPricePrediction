@@ -258,6 +258,7 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 - **Done when:** in compose, the scheduled forecast writes the next day's rows, a rerun leaves the same row count, and integration tests cover forecast, the fallback path, score and the training lock.
 
 ### Phase 6: Export and static site
+- **Built (first part): `epp export --output DIR [--with-actuals]`** (`epp/jobs/export.py`, `make export`) writes `forecasts.json`, `scores.json` and `status.json` for one model (`average_full`, provisional), and `leaderboard.json` from the backtest runs named with `--leaderboard-run`. Without `--with-actuals` no actual price is written, fallback days included.
 - `epp export`: versioned JSON (a schema version in every file) for recent prices with forecasts and the P10-P90 band (each day with `issued_at`, the information cut-off, `made_at`, when the forecast was stored, and `live`, whether that was before the day's prices were published), daily scores, the leaderboard, and data status (last ingest, fallback days). Written atomically to an output directory, and validated against the JSON Schemas in `schemas/`.
 - **One web app, no separate admin dashboard.** The actual-price line is a switch in `epp export`. Whether the public site shows it is decided at the start of this phase.
 - `frontend/` (Vite, TypeScript strict, eslint, committed lockfile, audit in CI): actual vs forecast with the band, the leaderboard, recent live scores, the feature/driver view, and attribution for HEnEx, ADMIE and Open-Meteo. It reads only the exported JSON.
