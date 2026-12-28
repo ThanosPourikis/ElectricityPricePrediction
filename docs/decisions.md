@@ -573,6 +573,17 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Evidence: the worker, run through the desktop path on an RTX 4070 Ti on 2026-12-28 with a real day's inputs, gave exactly the quantiles of the local models (difference 0). A prototype ran both models on a Colab T4 in 74 s the same day; the built `colab` path has not been run against Colab.
 - Revisit when: the Colab CLI 1.0 is out, free GPUs are refused often (the warnings of the daily job show it), or the HEnEx terms are settled.
 
+### DEC-054: Coolify runs the daily run on the home server, from a Compose file of its own
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: deploy
+- Context: the home server already runs Coolify, which clones the public repository and deploys a Compose file. `make up` does things that it does not: it passes the commit to the build, runs the migrations, sets the login and password of `epp_jobs` from a file, and mounts files of the checkout.
+- Decision: `deploy/coolify/docker-compose.yaml` (base directory `/deploy/coolify`, where Coolify finds it without a setting in its web UI), with the services, images, limits and networks of `deploy/docker-compose.yml`; a unit test fails when they differ. The migrations and `deploy/set-jobs-password.sh` are built into two one-shot images (`deploy/coolify/Dockerfile`). Coolify deploys the file as a raw Compose file: its default puts every variable into every container and connects every service to one network, so the web server would reach Postgres and hold the passwords. The passwords are runtime-only Coolify variables. The login step writes the jobs' password to a volume that only it and the jobs mount, because Compose refuses a secret from a variable in a read-only container. The SSH key and host key of the desktop (DEC-053) are put on that volume once by hand, the key generated there, so they are in no variable; the Colab login has its own volume, as in the other file. The commit is the build argument `SOURCE_COMMIT`, which the Compose file does not name: Coolify would create an empty variable of that name, which hides its value. The web server listens on 127.0.0.1:8092, with no domain; Tailscale reaches it. We keep our own `db` service and supercronic instead of Coolify's managed Postgres and scheduled tasks: the same setup runs on any machine with Docker, the schedule is in Athens time and in git, one lock runs one job at a time, and the catch-up makes a forecast that a restart or a redeployment cut.
+- Alternatives: plain Compose over SSH (needs a checkout and `make` on the server, and a second place that manages it); Coolify's managed Postgres and scheduled tasks (the database, its version and the schedule would be settings of one server, not files of the repository).
+- Evidence: the Compose file was run locally without `make`, from a fresh clone, with a variable file as Coolify writes it: healthy database, migrations, login of `epp_jobs`, web page, a second `up` without changes. The behaviour of Coolify was read from its 4.7.13 source. It has not run on Coolify yet.
+- Revisit when: Coolify changes how it handles raw Compose files, the images are built by CI (Phase 7), or the public tunnel is set up.
+
 ### DEC-055: The website export: four checked JSON files, one model, replaced file by file
 
 - Status: Accepted

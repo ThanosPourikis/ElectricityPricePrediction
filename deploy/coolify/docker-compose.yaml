@@ -1,0 +1,151 @@
+# The daily run on Coolify (DEC-054): see README.md in this folder. The same services, images, limits and
+# networks as ../docker-compose.yml (ml-python/tests/test_compose_coolify.py keeps them in step),
+# with what `make up` does there built into images and one-shot services: no make, no file of the
+# checkout is mounted, and Coolify builds with SOURCE_COMMIT.
+#
+# Coolify must deploy it as a raw Compose file: otherwise it gives every variable to every container
+# and puts the web server on the network of the database.
+services:
+  db:
+    image: postgres:19.0@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8
+    # Postgres must not be process 1: it takes a killed health check for a crashed server process
+    # and restarts.
+    init: true
+    environment:
+      POSTGRES_USER: epp
+      POSTGRES_DB: epp
+      # Hex only: it is also part of a URL. It is set on the first start of an empty volume.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in Coolify}
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U epp -d epp"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  migrate:
+    # The migrations are in the image: the server has no checkout to mount.
+    build:
+      context: ../..
+      dockerfile: deploy/coolify/Dockerfile
+      target: migrate
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://epp:${POSTGRES_PASSWORD}@db:5432/epp?sslmode=disable
+    command: --migrations-dir /db/migrations --no-dump-schema up
+    restart: "no"
+
+  # `make jobs-role` as a service: the login of the role of the jobs and the password, which it
+  # writes to the volume that the jobs read (role.sh).
+  role:
+    build:
+      context: ../..
+      dockerfile: deploy/coolify/Dockerfile
+      target: role
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      EPP_JOBS_PASSWORD: ${EPP_JOBS_PASSWORD:?set it in Coolify}
+    volumes:
+      - jobs-secret:/secret
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+
+  jobs:
+    build:
+      context: ../..
+      dockerfile: ml-python/Dockerfile
+      args:
+        TORCH: cpu
+        # The commit is the build argument SOURCE_COMMIT, which Coolify passes to every build. Do
+        # not name it in this file: Coolify would make an empty variable of that name, which hides
+        # its own.
+        GIT_DIRTY: "false"
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+      role:
+        condition: service_completed_successfully
+    environment:
+      # The role that owns nothing (DEC-052). Its password is a file, not a variable. A Compose
+      # secret from a variable does not work with a read-only root file system.
+      EPP_DATABASE_URL: postgresql://epp_jobs@db:5432/epp
+      EPP_DATABASE_PASSWORD_FILE: /run/secrets/jobs_db_password
+      # torch and the tree libraries count the CPUs of the machine, not of the container.
+      OMP_NUM_THREADS: "4"
+      # true shows the actual HEnEx prices on the page. Their terms prohibit republishing them.
+      EPP_EXPORT_WITH_ACTUALS: ${EPP_EXPORT_WITH_ACTUALS:-false}
+      # Where the daily job runs the pretrained models: local, desktop or colab (DEC-053).
+      EPP_FORECAST_ON: ${EPP_FORECAST_ON:-local}
+      EPP_FORECAST_SSH_HOST: ${EPP_FORECAST_SSH_HOST:-}
+    volumes:
+      # The weights, the HEnEx archives, the request counts, the lock and the logs.
+      - jobs-data:/var/lib/epp
+      - export-data:/srv/data
+      # The Google login of the Colab CLI, and nothing else.
+      - colab-login:/var/lib/colab-login
+      # What the other file has as Compose secrets: the database password of the role step, and
+      # for EPP_FORECAST_ON=desktop the SSH key and host key, which are put there once by hand.
+      - jobs-secret:/run/secrets:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    # The home server is shared (docs/PLAN.md): 4 CPUs at most, and others go first.
+    cpus: 4
+    cpu_shares: 512
+    mem_limit: 3g
+    pids_limit: 512
+    restart: unless-stopped
+    logging:
+      driver: local
+
+  # On the loopback interface only: no domain and no public route.
+  web:
+    build:
+      context: ../..
+      dockerfile: deploy/web/Dockerfile
+    ports:
+      - "127.0.0.1:8092:8080"
+    volumes:
+      - export-data:/srv/data:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    pids_limit: 32
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
+    networks: [edge]
+
+networks:
+  # Only the web server. db, the one-shots and the jobs are on the default network.
+  edge:
+
+volumes:
+  db-data:
+  export-data:
+  jobs-data:
+  jobs-secret:
+  colab-login:
