@@ -613,6 +613,16 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Evidence: integration tests of each point without the flag (the fallback days included), of the removal of the files and of both clock changes. With the flag on the dev database and three runs of 2026 every file was below 1.5 MB.
 - Revisit when: a file grows past 1.5 MB, or the maintainer settles what the public site may show under the HEnEx terms.
 
+### DEC-059: The website's charts are Apache ECharts, in six views
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: frontend
+- Context: the site is rebuilt around exploring the data and the models, which needs zoom, linked charts, heatmaps, candles and scatter plots. DEC-035 chose our own SVG code on D3 modules for one chart, and named zoom and several series as the reason to reopen it.
+- Decision: Apache ECharts draws the charts, imported module by module, with the canvas renderer, so the Content-Security-Policy stays as it is. Views with a time axis have two date fields of the browser, linked with the zoom. One panel around each chart gives the title, legend buttons, keyboard reading and a table of the same values. The site has six views (forecast, prices, power mix, inputs, drivers, models), each loaded when first opened. The forecast view draws the real price and the forecasts in one chart: the latest days from `market-recent.json` and `forecasts.json`, or January to June 2026 from the model files. A forecast made after the prices of its day were known is never drawn next to the real price (DEC-021): such a day shows the price only. Without the market files the view draws forecasts only. A caption of a data chart says how to read it or computes its statement from the data shown.
+- Evidence: the ECharts chunk is 217 KB gzipped. The Playwright suite loads every view from the web image and fails on a console error or a policy violation, scans each with axe in light and dark, and checks that a forecast made afterwards is not drawn next to the real price. The trial of DEC-035 found violations with the SVG renderer only.
+- Revisit when: the download size matters, or a chart needs what ECharts cannot draw.
+
 ### DEC-060: The availability is also stored per unit
 
 - Status: Accepted

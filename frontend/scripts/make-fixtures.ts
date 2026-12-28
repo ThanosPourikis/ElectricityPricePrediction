@@ -113,7 +113,28 @@ export function fixtures(): Record<string, unknown> {
     coverage,
   });
   const forecasts = (days: DaySpec[]) => ({ ...head, model: MODEL, days: days.map(forecastDay) });
+  const rows = [
+    row("yesterday", 27.9, 1.13, 10.4, 71),
+    row("epf_naive", 24.6, 1, 9.2, 73),
+    row("lear", 18.4, 0.75, 6.8, 76.5),
+    row("ddnn", 17.9, 0.73, 6.4, 78.1),
+    row("ridge_full", 19.1, 0.78, 7, 75.9),
+    row("xgboost_henex", 17.2, 0.7, 6.2, 77.4),
+    row("lightgbm_full", 16.6, 0.67, 6, 78),
+    row("lightgbm_henex", 16.9, 0.69, 6.1, 77.6),
+    row("chronos", 16.1, 0.65, 5.8, 79),
+    row("tabpfn", 16.4, 0.67, 5.9, 78.8),
+    row("tabpfn_full", 14.8, 0.6, 5.3, 79.6),
+    row("average", 15.3, 0.62, 5.4, 80.9),
+    row("average_full", 14.1, 0.57, 5, 80.3),
+  ];
   return {
+    "market-recent.json": { ...head, ...marketRecent() },
+    "market-daily.json": { ...head, ...marketDaily() },
+    "model-errors.json": { ...head, ...modelErrors(rows) },
+    ...Object.fromEntries(
+      rows.map(({ model, mae }) => [`model-${model}.json`, { ...head, ...modelFile(model, mae) }]),
+    ),
     "forecasts.json": forecasts(DAYS),
     "forecasts-clock-changes.json": forecasts(CLOCK_CHANGE_DAYS),
     "scores.json": {
@@ -134,22 +155,8 @@ export function fixtures(): Record<string, unknown> {
     },
     "leaderboard.json": {
       ...head,
-      window: { start: "2025-01-01", end: "2026-01-01", scope: "invented example data" },
-      rows: [
-        row("yesterday", 27.9, 1.13, 10.4, 71),
-        row("epf_naive", 24.6, 1, 9.2, 73),
-        row("lear", 18.4, 0.75, 6.8, 76.5),
-        row("ddnn", 17.9, 0.73, 6.4, 78.1),
-        row("ridge_full", 19.1, 0.78, 7, 75.9),
-        row("xgboost_henex", 17.2, 0.7, 6.2, 77.4),
-        row("lightgbm_full", 16.6, 0.67, 6, 78),
-        row("lightgbm_henex", 16.9, 0.69, 6.1, 77.6),
-        row("chronos", 16.1, 0.65, 5.8, 79),
-        row("tabpfn", 16.4, 0.67, 5.9, 78.8),
-        row("tabpfn_full", 14.8, 0.6, 5.3, 79.6),
-        row("average", 15.3, 0.62, 5.4, 80.9),
-        row("average_full", 14.1, 0.57, 5, 80.3),
-      ],
+      window: { start: "2026-01-01", end: "2026-07-01", scope: "invented example data" },
+      rows,
     },
     "status.json": {
       ...head,
@@ -161,6 +168,176 @@ export function fixtures(): Record<string, unknown> {
       last_forecast_at: "2026-10-27T08:00:00Z",
       fallback_days: ["2026-10-26"],
     },
+  };
+}
+
+const CITIES = ["athens", "thessaloniki", "patra", "pireas", "hraklio", "larissa"];
+const WEATHER = [
+  ["temperature_2m", "Temperature", "degC", 14, 6],
+  ["wind_speed_10m", "Wind speed", "m/s", 3, 2],
+  ["cloud_cover", "Cloud cover", "%", 50, 40],
+  ["shortwave_radiation", "Solar radiation", "W/m2", 0, 500],
+] as const;
+
+/** Noise that is the same on every run. */
+const seeded = (seed: number) => randomNormal.source(randomLcg(seed))();
+/** 0 at night, 1 at noon UTC. */
+const sun = (hour: number): number => Math.max(0, Math.sin(((hour - 5) / 12) * Math.PI));
+
+const FUELS = [
+  ["henex.volume.lignite", "Lignite", 400, 0],
+  ["henex.volume.crete_conventional", "Crete conventional", 40, 0],
+  ["henex.volume.natural_gas", "Natural gas", 2500, -1200],
+  ["henex.volume.hydro", "Big hydro", 400, -200],
+  ["henex.volume.res", "Renewables", 1500, 4500],
+  ["henex.volume.storage", "Batteries", 150, -500],
+  ["henex.volume.other", "Other", 0, 0],
+] as const;
+const BORDERS = [
+  ["al", "Albania", 100],
+  ["bg", "Bulgaria", -600],
+  ["it", "Italy", -300],
+  ["mk", "North Macedonia", -200],
+  ["tr", "Turkey", 50],
+] as const;
+
+type Group = "price" | "load" | "mix" | "border" | "forecast" | "system" | "weather";
+const entry = (label: string, unit: string, group: Group, values: (number | null)[]) => ({
+  label,
+  unit,
+  group,
+  values,
+});
+
+/** The load, the fuels and the borders at the hours of the day (UTC) given, in MW. */
+function volumes(hours: number[], seed: number) {
+  const noise = seeded(seed);
+  const vary = (base: number) => round(base + noise() * Math.abs(base) * 0.1);
+  const layers: [string, ReturnType<typeof entry>][] = [
+    [
+      "henex.volume.load",
+      entry("Day-ahead load", "MW", "load", hours.map((h) => vary(5500 + 1200 * sun(h - 3)))),
+    ],
+    ...FUELS.map(([id, label, base, bySun]): (typeof layers)[number] => [
+      id,
+      entry(label, "MW", "mix", hours.map((h) => vary(base + bySun * sun(h)))),
+    ]),
+    ...BORDERS.map(([code, label, base]): (typeof layers)[number] => [
+      `henex.net_import.${code}`,
+      entry(label, "MW", "border", hours.map(() => vary(base))),
+    ]),
+  ];
+  return Object.fromEntries(layers);
+}
+
+/** Every 15 minutes of the delivery days 21 to 28 October 2026; the price of the 28th is not out. */
+function marketRecent() {
+  const from = Date.parse("2026-10-20T22:00:00Z");
+  const to = Date.parse("2026-10-28T23:00:00Z");
+  const published = Date.parse("2026-10-27T23:00:00Z");
+  const ts = Array.from({ length: (to - from) / QUARTER_MS }, (_, i) => from + i * QUARTER_MS);
+  const hours = ts.map((ms) => new Date(ms).getUTCHours() + new Date(ms).getUTCMinutes() / 60);
+  const noise = seeded(0.5);
+  const wave = (base: number, bySun: number, spread: number) =>
+    hours.map((h) => round(base + bySun * sun(h) + noise() * spread));
+  const system = (label: string, group: Group, base: number, bySun: number) =>
+    entry(label, "MW", group, wave(base, bySun, Math.abs(base) * 0.05 + 10));
+  return {
+    ts: ts.map(utc),
+    series: {
+      "henex.day_ahead_price": entry(
+        "Day-ahead price",
+        "EUR/MWh",
+        "price",
+        wave(140, -130, 15).map((v, i) => ((ts[i] ?? 0) < published ? v : null)),
+      ),
+      ...volumes(hours, 0.25),
+      "admie.load_forecast": system("Load forecast", "load", 5500, 900),
+      "admie.res_forecast": system("RES forecast", "forecast", 1500, 4500),
+      "admie.load_forecast_isp": system("ISP load forecast", "forecast", 5450, 900),
+      "admie.res_forecast_isp": system("ISP RES forecast", "forecast", 1550, 4400),
+      "admie.mandatory_hydro": system("Mandatory hydro", "system", 200, 0),
+      "admie.commissioning": system("Units in commissioning", "system", 300, 0),
+      "admie.reserve_up": system("Upward reserve", "system", 2000, 0),
+      "admie.reserve_down": system("Downward reserve", "system", 400, 0),
+      ...Object.fromEntries(
+        CITIES.flatMap((city) =>
+          WEATHER.map(([variable, label, unit, base, bySun]) => [
+            `openmeteo.ecmwf_ifs.${city}.${variable}`,
+            entry(`${label}, ${city}`, unit, "weather", wave(base, bySun, 1).map((v) => Math.max(0, v))),
+          ]),
+        ),
+      ),
+    },
+  };
+}
+
+/** One row per day of 2026 up to 27 October, with cheap middays in spring. */
+function marketDaily() {
+  const days = Array.from({ length: 300 }, (_, i) =>
+    new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10),
+  );
+  const noise = seeded(0.75);
+  const byHour = days.map((day) => {
+    const spring = ["04", "05"].includes(day.slice(5, 7));
+    const level = noise() * 8;
+    return Array.from({ length: 24 }, (_, hour) =>
+      round((spring ? 70 : 120) - (spring ? 90 : 60) * sun(hour) + level),
+    );
+  });
+  const of = (pick: (day: number[]) => number) => byHour.map((day) => round(pick(day)));
+  return {
+    days,
+    price: {
+      open: of((d) => d[0] ?? 0),
+      high: of((d) => Math.max(...d)),
+      low: of((d) => Math.min(...d)),
+      close: of((d) => d[23] ?? 0),
+      mean: of((d) => d.reduce((a, b) => a + b) / d.length),
+      non_positive: byHour.map((d) => d.filter((v) => v <= 0).length * 4),
+    },
+    series: volumes(days.map((_, i) => 6 + (i % 12)), 0.125),
+    price_by_hour: byHour,
+  };
+}
+
+/** Two days of a model's forecast around the same invented price. */
+function modelFile(model: string, miss: number) {
+  const from = Date.parse("2026-06-28T22:00:00Z");
+  const ts = Array.from({ length: 192 }, (_, i) => from + i * QUARTER_MS);
+  const base = ts.map((ms) => 140 - 130 * sun(new Date(ms).getUTCHours()));
+  const noise = seeded(miss / 100);
+  const p50 = base.map((v) => round(v + noise() * miss));
+  return {
+    model,
+    ts: ts.map(utc),
+    p10: p50.map((v) => round(v - 20)),
+    p50,
+    p90: p50.map((v) => round(v + 20)),
+    actual: base.map(round),
+  };
+}
+
+function modelErrors(rows: { model: string; mae: number; coverage: number }[]) {
+  const months = ["2026-01", "2026-02", "2026-03", "2026-04", "2026-05", "2026-06"];
+  const each = (length: number, base: number, swing: number) =>
+    Array.from({ length }, (_, i) => round(base + swing * Math.sin(i)));
+  return {
+    window: { start: "2026-01-01", end: "2026-07-01", days: 181 },
+    hours: Array.from({ length: 24 }, (_, i) => i),
+    months,
+    regimes: ["negative or zero", "ordinary", "spike"],
+    models: Object.fromEntries(
+      rows.map(({ model, mae, coverage }) => [
+        model,
+        {
+          mae_by_hour: each(24, mae, 4),
+          coverage_by_hour: each(24, coverage, 5),
+          mae_by_month: each(months.length, mae, 2),
+          mae_by_regime: [round(mae * 0.6), mae, round(mae * 2.5)],
+        },
+      ]),
+    ),
   };
 }
 
