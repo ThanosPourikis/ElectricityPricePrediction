@@ -9,9 +9,20 @@ import { fixtures, serialize } from "../scripts/make-fixtures.ts";
 import { check, type Forecasts } from "../src/data.ts";
 
 const root = join(import.meta.dirname, "..");
-const names = ["forecasts", "scores", "leaderboard", "status"] as const;
+const names = [
+  "forecasts",
+  "scores",
+  "leaderboard",
+  "status",
+  "market-recent",
+  "market-daily",
+  "model-errors",
+  "model",
+] as const;
 const read = (path: string): string => readFileSync(join(root, path), "utf8");
-const fixture = (name: string): object => JSON.parse(read(`fixtures/${name}.json`)) as object;
+// The files of the models share one schema.
+const fixture = (name: string): object =>
+  JSON.parse(read(`fixtures/${name === "model" ? "model-average_full" : name}.json`)) as object;
 
 // Strict mode also checks the schema files themselves, which the Python export will use too.
 const ajv = new Ajv2020({ strict: true, allowUnionTypes: true });

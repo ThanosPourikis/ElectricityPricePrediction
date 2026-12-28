@@ -3,6 +3,10 @@ import { Validator, type Schema } from "@cfworker/json-schema";
 
 import forecastsSchema from "../../schemas/forecasts.schema.json";
 import leaderboardSchema from "../../schemas/leaderboard.schema.json";
+import marketDailySchema from "../../schemas/market-daily.schema.json";
+import marketRecentSchema from "../../schemas/market-recent.schema.json";
+import modelErrorsSchema from "../../schemas/model-errors.schema.json";
+import modelSchema from "../../schemas/model.schema.json";
 import scoresSchema from "../../schemas/scores.schema.json";
 import statusSchema from "../../schemas/status.schema.json";
 
@@ -72,11 +76,66 @@ export interface Status extends Document {
   fallback_days: string[];
 }
 
+/** One value per time or day; null where there is none. */
+export type Values = (number | null)[];
+
+export interface Series {
+  label: string;
+  unit: string;
+  group: "price" | "load" | "mix" | "border" | "forecast" | "system" | "weather";
+  values: Values;
+}
+
+export type SeriesMap = Partial<Record<string, Series>>;
+
+export interface MarketRecent extends Document {
+  ts: string[];
+  series: SeriesMap;
+}
+
+export interface MarketDaily extends Document {
+  /** Delivery days, which are Brussels days. */
+  days: string[];
+  price: Record<"open" | "high" | "low" | "close" | "mean" | "non_positive", Values>;
+  series: SeriesMap;
+  /** [day][hour of the Brussels clock, 0 to 23] */
+  price_by_hour: Values[];
+}
+
+export interface ModelForecasts extends Document {
+  model: string;
+  ts: string[];
+  p10: Values;
+  p50: Values;
+  p90: Values;
+  actual?: Values;
+}
+
+export interface Errors {
+  mae_by_hour: Values;
+  coverage_by_hour: Values;
+  mae_by_month: Values;
+  mae_by_regime: Values;
+}
+
+export interface ModelErrors extends Document {
+  window: { start: string; end: string; days: number };
+  /** Athens hours. */
+  hours: number[];
+  months: string[];
+  regimes: string[];
+  models: Partial<Record<string, Errors>>;
+}
+
 interface Files {
   forecasts: Forecasts;
   scores: Scores;
   leaderboard: Leaderboard;
   status: Status;
+  "market-recent": MarketRecent;
+  "market-daily": MarketDaily;
+  "model-errors": ModelErrors;
+  model: ModelForecasts;
 }
 
 const schemas: Record<keyof Files, unknown> = {
@@ -84,28 +143,61 @@ const schemas: Record<keyof Files, unknown> = {
   scores: scoresSchema,
   leaderboard: leaderboardSchema,
   status: statusSchema,
+  "market-recent": marketRecentSchema,
+  "market-daily": marketDailySchema,
+  "model-errors": modelErrorsSchema,
+  model: modelSchema,
 };
 
-export type Loaded<T> = { ok: true; data: T } | { ok: false; message: string };
+/** `absent` is true when the export does not have the file, which can be on purpose. */
+export type Loaded<T> = { ok: true; data: T } | { ok: false; absent: boolean; message: string };
 
-export function check<K extends keyof Files>(name: K, document: unknown): Loaded<Files[K]> {
+const failed = (message: string, absent = false) => ({ ok: false, absent, message }) as const;
+
+export function check<K extends keyof Files>(
+  name: K,
+  document: unknown,
+  file: string = name,
+): Loaded<Files[K]> {
   // This validator interprets the schema, so it needs no eval, which the CSP forbids.
   const validator = new Validator(schemas[name] as Schema, "2020-12");
   if (!validator.validate(document).valid) {
-    return { ok: false, message: `The file ${name}.json is not in the expected format.` };
+    return failed(`The file ${file}.json is not in the expected format.`);
   }
   return { ok: true, data: document as Files[K] };
 }
 
-export async function load<K extends keyof Files>(name: K): Promise<Loaded<Files[K]>> {
+async function fetchFile<K extends keyof Files>(name: K, file: string): Promise<Loaded<Files[K]>> {
   try {
-    const response = await fetch(`data/${name}.json`, { cache: "no-cache" });
+    const response = await fetch(`data/${file}.json`, { cache: "no-cache" });
     if (!response.ok) {
-      return { ok: false, message: `The file ${name}.json is not available.` };
+      return failed(`The file ${file}.json is not available.`, response.status === 404);
     }
-    return check(name, await response.json());
+    return check(name, await response.json(), file);
   } catch (error) {
-    console.warn(`loading ${name}.json failed`, error);
-    return { ok: false, message: `The file ${name}.json could not be read.` };
+    console.warn(`loading ${file}.json failed`, error);
+    return failed(`The file ${file}.json could not be read.`);
   }
 }
+
+const loaded = new Map<string, Promise<Loaded<unknown>>>();
+
+function once<K extends keyof Files>(name: K, file: string): Promise<Loaded<Files[K]>> {
+  let promise = loaded.get(file) as Promise<Loaded<Files[K]>> | undefined;
+  if (!promise) {
+    promise = fetchFile(name, file);
+    loaded.set(file, promise);
+    // A failure is not kept, so that opening the view again tries again.
+    void promise.then((result) => {
+      if (!result.ok) loaded.delete(file);
+    });
+  }
+  return promise;
+}
+
+/** Load a file once per visit and check it against its schema. */
+export const load = <K extends Exclude<keyof Files, "model">>(name: K): Promise<Loaded<Files[K]>> =>
+  once(name, name);
+
+export const loadModel = (model: string): Promise<Loaded<ModelForecasts>> =>
+  once("model", `model-${model}`);

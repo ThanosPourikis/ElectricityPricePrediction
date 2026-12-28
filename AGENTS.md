@@ -9,7 +9,7 @@ ml-python/   uv project, package epp in src/epp/, tests in tests/, scripts/recor
   src/epp/   config, logging, cli, timegrid, slots, features, errors; ingest/ (henex, admie,
              openmeteo, web, ratelimit, availability, checks, pipeline); store/ (db, observations, runs, forecasts);
              models/ (ridge, lear, trees, scaling, ddnn, ddnn_net, chronos, tabpfn, remote, worker); backtest/ (baselines, metrics, bands, walk_forward, provenance, run, leaderboard, regimes); jobs/ (forecast, score, export, charts)
-frontend/    the static website (Vite, TypeScript): src/, tests/, e2e/ (Playwright: the page and the web server),
+frontend/    the static website (Vite, TypeScript): src/ (views/, one per page view; charts/, ECharts and the panel around it), tests/, e2e/ (Playwright: the page and the web server),
              scripts/make-fixtures.ts, fixtures/ (invented JSON)
 schemas/     JSON Schemas of the JSON files the website reads
 db/          migrations/ (dbmate, plain SQL; the only place tables are created)
@@ -103,7 +103,7 @@ Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-p
 - The bands need the model's forecasts of the 56 days before the window, so `compute_forecasts` forecasts from 56 days before `START`. Those days are not scored or written.
 - The target of day T is read at the issue time of T+1 (`training_targets`), never as the latest vintage.
 - The website runs under `Content-Security-Policy: default-src 'self'` (setting `element.style` from a script is allowed): no inline script, style element or `style` attribute, no `eval` (so no compiling schema validator in the browser), no `data:` URI and no request to another host. The header is set in `deploy/web/nginx.conf` only, and `make site-smoke` tests the image that sends it.
-- The website's chart uses `d3-scale`, `d3-shape` and `d3-array` for scales, ticks, paths and statistics; do not write those by hand. A chart library that writes `style` attributes (ECharts does) fails under the policy.
+- The website's charts are Apache ECharts on its canvas renderer, imported module by module in `frontend/src/charts/echarts.ts` (a chart type or component is added there). The policy needs no change for it; its SVG renderer writes `style` attributes and fails under the policy. Statistics come from `d3-array` and `simple-statistics`; do not write those by hand.
 - In `nginx.conf` an `add_header` inside a `location` drops every header of the server block, so add headers at server level only (a `map` picks a value per path).
 - Fixtures of the website are invented. Never put real prices in `frontend/fixtures/`.
 - A daily forecast is the backtest's code path (`compute_forecasts(..., live=True)`): change it there, never in `jobs/`. `live` neither reads the target of the forecast days nor walks the models over the warm-up of the bands, so it only fits models that bring their own band and need no fit.

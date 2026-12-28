@@ -210,7 +210,16 @@ The host in `EPP_FORECAST_SSH_HOST` must be the name in the known-hosts file. Th
 
 ## Website
 
-`frontend/` is a static page (Vite and TypeScript, with the chart drawn by the D3 modules `d3-scale`, `d3-shape` and `d3-array`). It answers first: the cheapest and the most expensive hours of the chosen delivery day, in cents per kWh, with the forecast and its P10-P90 band. Below that are the recent accuracy, the backtest leaderboard and the status of the data. It reads only four JSON files from `data/` next to the page (`forecasts.json`, `scores.json`, `leaderboard.json`, `status.json`), described by the JSON Schemas in `schemas/`. `epp export` writes them ([Website export](#website-export)); the invented example files in `frontend/fixtures/` are for developing and testing the page.
+`frontend/` is a static page (Vite and TypeScript) that explores the data and the models with zoomable Apache ECharts charts, drawn on canvas so that the Content-Security-Policy needs no exception. It has six views:
+
+- **Forecast:** the real price and the forecast in one chart. The latest days show the price of the last 60 days, the daily forecasts that were made in advance with their P10-P90 band, the cheapest and most expensive hours, the load and renewables forecasts and the live scores. January to June 2026 shows any of the backtested models against the real price.
+- **Prices:** the price range of each day, week or month since November 2020, a heatmap of hours, the average day of each year and the days with a price at or below zero.
+- **Mix:** generation by source against the load, trade with each neighbour, the average day and a heatmap of when each source runs.
+- **Inputs:** one chart for each input of the models, weather per city included, all moving together.
+- **Drivers:** any input against the price, with a trend line and the correlation.
+- **Models:** each model's error from January to June 2026 by day, hour, month and kind of price, the coverage of its likely range, and the ranking.
+
+Every view with a time axis has From and To date fields, linked with the zoom. Each chart has a table of the same values and can be read with the keyboard. The page reads JSON files from `data/` next to it, described by the JSON Schemas in `schemas/`; each view loads only what it shows. An export without the data of the Hellenic Energy Exchange still works: each view says what is not shown. The repository has invented example files in `frontend/fixtures/`.
 
 It needs Node (version in `frontend/.nvmrc`) and npm:
 
@@ -223,7 +232,7 @@ make site-serve-down
 make site-smoke                    # tests that web image in a browser
 ```
 
-The typeface is Bricolage Grotesque, self-hosted from `@fontsource-variable/bricolage-grotesque` under the SIL Open Font License 1.1; its licence is served as `font-licence.txt` (a copy of the package's `LICENSE`, in `frontend/public/`).
+The typeface is Commissioner, self-hosted from `@fontsource-variable/commissioner` under the SIL Open Font License 1.1; its licence is served as `font-licence.txt` (a copy of the package's `LICENSE`, in `frontend/public/`).
 
 ### Web server
 

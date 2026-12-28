@@ -1,9 +1,20 @@
 // The page as the web image serves it, at desktop and phone width.
+import { readFileSync } from "node:fs";
+
 import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 
 // Just after the fixtures were generated, so their data is not stale.
 const NOW = new Date("2026-10-27T09:00:00Z");
+
+const VIEWS = [
+  { view: "forecast", charts: 3 },
+  { view: "prices", charts: 4 },
+  { view: "mix", charts: 4 },
+  { view: "inputs", charts: 10 },
+  { view: "drivers", charts: 2 },
+  { view: "models", charts: 5 },
+];
 
 function problems(page: Page): string[] {
   const found: string[] = [];
@@ -17,7 +28,52 @@ function problems(page: Page): string[] {
 const noSidewaysScroll = (page: Page) =>
   page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
 
-const pick = (page: Page, day: string) => page.locator(`button[data-day="${day}"]`).click();
+async function open(page: Page, view: string, charts: number): Promise<void> {
+  await page.goto(`/#/${view}`);
+  await expect(page.locator(".panel")).toHaveCount(charts);
+  // A heatmap has a second canvas, so count the charts that have one.
+  await expect(page.locator(".panel:has(canvas)")).toHaveCount(charts);
+}
+
+interface Series {
+  series: Record<string, unknown>;
+}
+
+const fixture = (name: string): unknown => JSON.parse(readFileSync(`fixtures/${name}.json`, "utf8"));
+
+const dates = (page: Page) => page.getByRole("group", { name: "Dates shown" });
+const from = (page: Page) => dates(page).getByLabel("From");
+const to = (page: Page) => dates(page).getByLabel("To");
+
+/** Choose one delivery day in the two date fields. */
+async function pickDay(page: Page, day: string): Promise<void> {
+  await from(page).fill(day);
+  await to(page).fill(day);
+  await to(page).blur();
+  await expect(from(page)).toHaveValue(day);
+  await expect(to(page)).toHaveValue(day);
+}
+
+/** An export without the data of the power exchange: no prices, volumes, borders or actuals. */
+async function withoutMarket(page: Page): Promise<void> {
+  await page.route("**/data/market-daily.json", (route) => route.fulfill({ status: 404 }));
+  await page.route("**/data/market-recent.json", (route) => {
+    const market = (fixture("market-recent") as Series);
+    const kept = Object.entries(market.series).filter(([id]) => !id.startsWith("henex."));
+    return route.fulfill({ json: { ...market, series: Object.fromEntries(kept) } });
+  });
+  await page.route("**/data/model-*.json", (route) => {
+    const name = /model-\w+/.exec(route.request().url())?.[0] ?? "";
+    const rest = fixture(name) as Record<string, unknown>;
+    delete rest.actual;
+    return route.fulfill({ json: rest });
+  });
+  await page.route("**/data/forecasts.json", (route) => {
+    const file = (fixture("forecasts") as { days: { points: Record<string, unknown>[] }[] });
+    for (const day of file.days) for (const point of day.points) delete point.actual;
+    return route.fulfill({ json: file });
+  });
+}
 
 test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(NOW);
@@ -28,307 +84,497 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test("answers first, without console or CSP errors", async ({ page, baseURL }) => {
+for (const { view, charts } of VIEWS) {
+  test(`shows ${view} without console or CSP errors, each chart with a table`, async ({ page, baseURL }) => {
+    const found = problems(page);
+    const requests: string[] = [];
+    page.on("request", (request) => requests.push(request.url()));
+    await open(page, view, charts);
+    await expect(page.locator(".flag")).toHaveCount(0);
+    await expect(page.locator(`nav a[href="#/${view}"]`)).toHaveAttribute("aria-current", "page");
+    for (let i = 0; i < charts; i++) {
+      const panel = page.locator(".panel").nth(i);
+      await panel.locator("summary").click();
+      await expect(panel.locator("tbody tr").first()).toBeVisible();
+    }
+    expect(await noSidewaysScroll(page)).toBe(true);
+    expect(requests.filter((url) => !url.startsWith(`${baseURL ?? ""}/`))).toEqual([]);
+    expect(found).toEqual([]);
+  });
+
+  for (const scheme of ["light", "dark"] as const) {
+    test(`has no axe violation on ${view} in ${scheme} mode`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+      await open(page, view, charts);
+      await page.locator(".panel summary").first().click();
+      const { violations } = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+        .analyze();
+      expect(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join()}`)).toEqual([]);
+    });
+  }
+}
+
+const PUBLIC = [
+  { view: "forecast", charts: 3, says: "The real prices are not shown here" },
+  { view: "prices", charts: 1, says: "Market prices are not shown here" },
+  { view: "mix", charts: 1, says: "are not shown here" },
+  { view: "inputs", charts: 9, says: "Market prices and volumes are not shown here" },
+  { view: "drivers", charts: 2, says: "use our forecast price instead" },
+  { view: "models", charts: 4, says: "The real prices are not shown here" },
+];
+
+for (const { view, charts, says } of PUBLIC) {
+  test(`works on ${view} without the market data, and says what is missing`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await withoutMarket(page);
+    await open(page, view, charts);
+    if (says) await expect(page.locator(".flag")).toContainText(says);
+    await expect(page.locator(".legend")).not.toContainText(["Real price"]);
+    expect(errors).toEqual([]);
+  });
+}
+
+// The holdout rule (DEC-021): a forecast made afterwards is never drawn next to the real price.
+type Exported = { days: { live: boolean; points: Record<string, number>[] }[] };
+
+/** Every day that was not forecast in advance gets a forecast that no price comes near. */
+async function marked(page: Page): Promise<void> {
+  await page.route("**/data/forecasts.json", (route) => {
+    const file = fixture("forecasts") as Exported;
+    for (const day of file.days) {
+      if (!day.live) for (const point of day.points) Object.assign(point, { p10: 7777, p50: 8888, p90: 9999 });
+    }
+    return route.fulfill({ json: file });
+  });
+}
+
+const NEVER = /7,777|8,888|9,999/;
+
+test("never draws the forecast of a day that was not forecast in advance", async ({ page }) => {
+  await marked(page);
+  await open(page, "forecast", 3);
+  await pickDay(page, "2026-10-21");
+  await expect(page.locator(".chosen")).toContainText("real price only");
+  await expect(page.locator("#made")).toContainText("Real price only");
+  await expect(page.locator(".figures")).not.toContainText("Width of the likely range");
+  await expect(page.locator(".figures")).not.toContainText("Missed");
+  const chart = page.locator(".panel").first();
+  await chart.locator("summary").click();
+  await expect(chart.locator("tbody tr")).toHaveCount(96);
+  await expect(chart.locator("tbody tr").first()).toContainText("not shown");
+  await expect(chart.locator("thead")).toContainText("Real price");
+  await page.getByRole("button", { name: "All days" }).click();
+  await expect(page.locator(".view")).not.toContainText(NEVER);
+  // The vertical axis would reach the marked values if they were drawn.
+  await chart.getByRole("slider").focus();
+  await page.keyboard.press("Home");
+  await expect(chart.getByRole("slider")).not.toHaveAttribute("aria-valuetext", NEVER);
+});
+
+test("draws forecasts made afterwards where no real price is shown", async ({ page }) => {
+  await withoutMarket(page);
+  await marked(page);
+  await open(page, "forecast", 3);
+  await pickDay(page, "2026-10-21");
+  await expect(page.locator(".chosen")).toContainText("made later");
+  const chart = page.locator(".panel").first();
+  await chart.locator("summary").click();
+  await expect(chart.locator("tbody tr").first()).toContainText("8,888");
+});
+
+test("shows the forecast and the real price of a day forecast in advance", async ({ page }) => {
+  await open(page, "forecast", 3);
+  await pickDay(page, "2026-10-27");
+  const legend = page.locator(".legend").first();
+  await expect(legend).toContainText("Real price");
+  await expect(legend).toContainText("Average of Chronos-2 and TabPFN-2");
+  await expect(legend).toContainText("Likely range");
+  await expect(page.locator(".view")).toContainText("Missed the real price by");
+  // The price of the newest day is not out yet.
+  await page.getByRole("button", { name: "Next day" }).click();
+  await expect(page.getByRole("button", { name: "Next day" })).toBeDisabled();
+  await expect(page.locator("#made")).toContainText("not published yet");
+  await expect(page.locator(".figures")).not.toContainText("Missed");
+});
+
+test("shows only the model of the daily forecast for the latest days, and a link to the others", async ({ page }) => {
+  await open(page, "forecast", 3);
+  await expect(page.locator(".chips button")).toHaveText(["Average of Chronos-2 and TabPFN-2"]);
+  await page.locator(".why").getByRole("link", { name: "January to June 2026" }).click();
+  await expect(page).toHaveURL(/#\/forecast\/2026$/);
+  await expect(page.locator(".panel")).toHaveCount(1);
+});
+
+test("takes the period from the address, and writes it there", async ({ page }) => {
   const found = problems(page);
-  const requests: string[] = [];
-  page.on("request", (request) => requests.push(request.url()));
-
-  const response = await page.goto("/");
-  expect(response?.headers()["content-security-policy"]).toContain("default-src 'self';");
-
-  const forecast = page.locator("#forecast");
-  await expect(forecast.locator("h2")).toHaveText(
-    /Cheapest \d\d:\d\d to \d\d:\d\d, most expensive \d\d:\d\d to \d\d:\d\d/,
-  );
-  await expect(forecast).toContainText("Forecast for tomorrow, Wednesday 28 October");
-  await expect(forecast.locator(".figures strong")).toHaveCount(3);
-  await expect(forecast.getByRole("slider")).toBeInViewport();
-  await expect(forecast.locator("path.band")).toBeVisible();
-  await expect(forecast.locator("text.extreme")).toHaveText([/^Low /, /^High /]);
-  await expect(forecast).toContainText("No actual prices are shown for this day.");
-  await expect(forecast.locator(".flag")).toHaveCount(0);
-
-  await expect(page.locator("#scores .columns li")).toHaveCount(14);
-  await expect(page.locator("#scores .columns li.marked")).toContainText("fallback day");
-  await expect(page.locator("#scores tbody tr")).toHaveCount(14);
-  const bars = page.locator("#leaderboard .bars li");
-  await expect(bars).toHaveCount(7);
-  await expect(bars.first()).toContainText("Average of Chronos-2 and TabPFN-2");
-  await expect(bars.last()).toContainText("Simple rule (EPF naive)");
-  await expect(page.locator("#leaderboard")).toContainText("about 43% closer than a simple rule");
-  await expect(page.locator("#leaderboard tbody tr")).toHaveCount(13);
-  await expect(page.locator("#leaderboard .marked")).toContainText("used above");
-  await expect(page.locator("#status")).toContainText("ADMIE");
-  await expect(page.locator("#status")).toContainText("Monday 26 October");
-  await expect(page.locator("#stale")).toBeEmpty();
-  for (const text of ["HEnEx", "ADMIE / IPTO", "Weather data by Open-Meteo.com", "CC BY 4.0"]) {
-    await expect(page.locator("footer")).toContainText(text);
-  }
-  await expect(page.locator("footer")).toContainText("Built with PriorLabs-TabPFN");
-  await page.evaluate(() => document.fonts.ready);
-  // The self-hosted typeface loaded.
-  const loaded = await page.evaluate(() =>
-    [...document.fonts].filter((face) => face.status === "loaded").map((face) => face.family),
-  );
-  expect(loaded).toContain("Bricolage Grotesque Variable");
-
-  await expect(page.locator(".days button")).toHaveCount(8);
-  const days = [
-    ["2026-10-25", 100, false],
-    ["2026-10-26", 96, true],
-  ] as const;
-  for (const [day, rows, fallback] of days) {
-    await pick(page, day);
-    await expect(page.locator(`button[data-day="${day}"]`)).toHaveAttribute("aria-pressed", "true");
-    await forecast.locator("summary").click();
-    await expect(forecast.locator("tbody tr")).toHaveCount(rows);
-    await expect(forecast.locator("tbody tr").first()).toBeVisible();
-    await expect(forecast.locator("path.actual")).toHaveAttribute("d", /^M/);
-    await expect(forecast.locator(".flag")).toHaveCount(fallback ? 1 : 0);
-  }
-  await expect(forecast.locator(".flag")).toContainText("Fallback forecast");
-  // A flat noon is named as one stretch, with the lowest price inside it.
-  await pick(page, "2026-10-27");
-  await expect(forecast.locator("h2")).toContainText("Cheapest 10:45 to 16:15");
-  await expect(forecast.locator(".figures dt").first()).toHaveText("Cheapest hours");
-  await expect(forecast.locator(".legend")).toContainText("Cheapest and most expensive hours");
-  await expect(forecast).toContainText("within 0.75 c/kWh");
-  await pick(page, "2026-10-24");
-  await expect(forecast.locator(".figures dt").nth(1)).toHaveText("Most expensive hour");
-
-  expect(await noSidewaysScroll(page)).toBe(true);
-  expect(requests.filter((url) => !url.startsWith(`${baseURL ?? ""}/`))).toEqual([]);
+  const latest = page.getByRole("button", { name: "Latest", exact: true });
+  const backtest = page.getByRole("button", { name: "January to June 2026", exact: true });
+  const shows = async (panels: number, pressed: typeof latest, url: RegExp) => {
+    await expect(page.locator(".panel")).toHaveCount(panels);
+    await expect(pressed).toHaveAttribute("aria-pressed", "true");
+    await expect(page).toHaveURL(url);
+  };
+  await open(page, "forecast", 3);
+  // The address changes while the view is open.
+  await page.evaluate(() => (location.hash = "#/forecast/2026"));
+  await shows(1, backtest, /forecast\/2026$/);
+  await page.evaluate(() => (location.hash = "#/forecast"));
+  await shows(3, latest, /#\/forecast$/);
+  await backtest.click();
+  await shows(1, backtest, /forecast\/2026$/);
+  await page.goBack();
+  await shows(3, latest, /#\/forecast$/);
+  await page.goForward();
+  await shows(1, backtest, /forecast\/2026$/);
+  // A date of the other period.
+  await pickDay(page, "2026-10-22");
+  await shows(3, latest, /#\/forecast$/);
+  await pickDay(page, "2026-06-29");
+  await shows(1, backtest, /forecast\/2026$/);
   expect(found).toEqual([]);
 });
 
-const clockChanges = (page: Page) =>
-  page.route("**/data/forecasts.json", (route) =>
-    route.fulfill({ path: "fixtures/forecasts-clock-changes.json" }),
-  );
-
-test("says when a forecast was not made in advance", async ({ page }) => {
-  await page.goto("/");
-  const forecast = page.locator("#forecast");
-  const label = forecast.locator(".afterwards");
-
-  await pick(page, "2026-10-27");
-  await expect(label).toHaveCount(0);
-  await expect(forecast).toContainText("Made 26 Oct, 10:02");
-  await expect(forecast).toContainText("from data known at 10:00.");
-
-  const button = page.locator('button[data-day="2026-10-21"]');
-  await expect(button).toContainText("made later");
-  await expect(button).not.toContainText("fallback");
-  await button.click();
-  await expect(label).toHaveText("Made afterwards, with the data known at 10:00 the day before.");
-  await expect(label).toBeInViewport();
-  await expect(forecast.locator(".flag")).toHaveCount(0);
-  await expect(forecast).toContainText("Made 23 Oct, 15:30");
-  await expect(forecast).toContainText("from data known at 20 Oct, 10:00.");
-  await expect(page.locator('button[data-day="2026-10-26"]')).not.toContainText("made later");
+test("compares the models from January to June, loading a file only when chosen", async ({ page }) => {
+  const found = problems(page);
+  const files: string[] = [];
+  page.on("request", (request) => {
+    const name = /model-(\w+)\.json/.exec(request.url())?.[1];
+    if (name) files.push(name);
+  });
+  await open(page, "forecast", 3);
+  expect(files).toEqual([]);
+  await page.getByRole("button", { name: "January to June 2026", exact: true }).click();
+  await expect(page.locator(".panel")).toHaveCount(1);
+  const legend = page.locator(".legend");
+  await expect(legend).toContainText("Real price");
+  await expect(legend).toContainText("Simple rule (EPF naive)");
+  await expect(legend).not.toContainText("Likely range");
+  expect(files.sort()).toEqual(["average_full", "epf_naive"]);
+  const chips = page.locator(".chips");
+  await chips.getByRole("button", { name: "Simple rule (EPF naive)" }).click();
+  await expect(legend).toContainText("Likely range");
+  await chips.getByRole("button", { name: "Chronos-2", exact: true }).click();
+  await expect(legend).not.toContainText("Likely range");
+  await expect(legend).toContainText("Chronos-2");
+  expect(files.sort()).toEqual(["average_full", "chronos", "epf_naive"]);
+  await page.getByRole("button", { name: "Latest", exact: true }).click();
+  await expect(page.locator(".panel")).toHaveCount(3);
+  expect(found).toEqual([]);
 });
 
-test("draws the clock-change days and negative prices", async ({ page }) => {
+test("leads from the models to their forecasts", async ({ page }) => {
+  await open(page, "models", 5);
+  await page.getByRole("link", { name: "against the real price" }).click();
+  await expect(page.getByRole("heading", { name: "Forecasts against the real price" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "January to June 2026" })).toHaveAttribute("aria-pressed", "true");
+});
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`has no axe violation on the January to June forecasts in ${scheme} mode`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+    await page.goto("/#/forecast/2026");
+    await expect(page.locator(".panel canvas")).toHaveCount(1);
+    await page.locator(".panel summary").click();
+    const { violations } = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      .analyze();
+    expect(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join()}`)).toEqual([]);
+    expect(await noSidewaysScroll(page)).toBe(true);
+  });
+}
+
+test("reads a chart with the keyboard", async ({ page }) => {
   const found = problems(page);
-  await clockChanges(page);
-  await page.goto("/");
-  const forecast = page.locator("#forecast");
+  await open(page, "forecast", 3);
+  await pickDay(page, "2026-10-25");
+  const chart = page.getByRole("slider").first();
+  await chart.focus();
+  await chart.press("Home");
+  await expect(chart).toHaveAttribute("aria-valuetext", /01:00.*Real price .*Average of/);
+  const first = await chart.getAttribute("aria-valuenow");
+  await chart.press("ArrowRight");
+  await expect(chart).not.toHaveAttribute("aria-valuenow", first ?? "");
+  // The linked chart below shows its own tooltip too.
+  await expect(page.locator(".tip").first()).toBeVisible();
+  await chart.blur();
+  await expect(page.locator(".tip").first()).toBeHidden();
+  expect(found).toEqual([]);
+});
+
+test("moves all the inputs together", async ({ page }) => {
+  await open(page, "inputs", 10);
+  const rows = async (i: number) => {
+    const panel = page.locator(".panel").nth(i);
+    await panel.locator("summary").click();
+    await expect(panel.locator("tbody tr").first()).toBeVisible();
+    const count = await panel.locator("tbody tr").count();
+    await panel.locator("summary").click();
+    return count;
+  };
+  await page.getByRole("button", { name: "2 days" }).click();
+  await expect.poll(() => rows(5)).toBe(await rows(0));
+  const before = await rows(5);
+  await page.getByRole("slider").nth(3).focus();
+  await page.keyboard.press("-");
+  await expect.poll(() => rows(5)).toBeGreaterThan(before);
+  await expect.poll(() => rows(0)).toBe(await rows(5));
+});
+
+test("changes what the controls choose", async ({ page }) => {
+  const found = problems(page);
+  await open(page, "mix", 4);
+  for (const name of ["15 minutes", "Week", "Month"]) {
+    await page.getByRole("button", { name, exact: true }).click();
+  }
+  await page.locator(".panel select").selectOption({ label: "Batteries" });
+  await expect(page.locator(".panel h2").last()).toContainText("When it runs: Batteries");
+
+  await open(page, "drivers", 2);
+  await page.locator(".intro select").selectOption("openmeteo.ecmwf_ifs.athens.temperature_2m");
+  await expect(page.locator(".panel h2").first()).toContainText("Temperature, Athens against the price");
+
+  await open(page, "models", 5);
+  const chips = page.locator(".chips");
+  await chips.getByRole("button", { name: "Simple rule (EPF naive)" }).click();
+  await chips.getByRole("button", { name: "LightGBM, all inputs" }).click();
+  // One model always stays.
+  await chips.getByRole("button", { name: "Average of Chronos-2 and TabPFN-2" }).click();
+  await expect(chips.locator('[aria-pressed="true"]')).toHaveCount(1);
+  await chips.getByRole("button", { name: "Chronos-2", exact: true }).click();
+  await expect(page.locator(".legend").first()).toContainText("Chronos-2");
+
+  await open(page, "prices", 4);
+  await page.getByRole("button", { name: "Months", exact: true }).click();
+  await page.locator(".panel select").selectOption("05");
+  expect(found).toEqual([]);
+});
+
+test("draws the clock-change days", async ({ page }) => {
+  const found = problems(page);
+  await page.route("**/data/forecasts.json", (route) =>
+    route.fulfill({ path: "fixtures/forecasts-clock-changes.json" }),
+  );
+  await open(page, "forecast", 3);
+  const chart = page.locator(".panel").first();
+  await chart.locator("summary").click();
   for (const [day, rows] of [
     ["2026-03-29", 92],
     ["2026-10-25", 100],
   ] as const) {
-    await pick(page, day);
-    await forecast.locator("summary").click();
-    await expect(forecast.locator("tbody tr")).toHaveCount(rows);
-    await expect(forecast.locator("path.forecast")).toHaveAttribute("d", /^M/);
+    await pickDay(page, day);
+    await expect(chart.locator("tbody tr")).toHaveCount(rows);
   }
-  await pick(page, "2026-03-29");
-  await expect(forecast.locator("text.extreme").first()).toContainText("\u2212");
-  await expect(forecast.locator(".figures")).toContainText("below zero");
   expect(found).toEqual([]);
 });
 
-test("shows the whole chart on the first screen of a phone", async ({ page, isMobile }) => {
-  test.skip(!isMobile, "a phone's first screen");
-  await page.goto("/");
-  for (const day of ["2026-10-21", "2026-10-26", "2026-10-27", "2026-10-28"]) {
-    await pick(page, day);
-    await page.evaluate(() => {
-      scrollTo(0, 0);
-    });
-    const box = await page.getByRole("slider").boundingBox();
-    expect((box?.y ?? 0) + (box?.height ?? 0)).toBeLessThanOrEqual(812);
-  }
-});
-
-test("never puts the tooltip on the point it describes", async ({ page }) => {
-  await page.goto("/");
-  for (const day of ["2026-10-24", "2026-10-27"]) {
-    await pick(page, day);
-    const slider = page.getByRole("slider");
-    await slider.focus();
-    await slider.press("Home");
-    for (let i = 0; i < 24; i++) {
-      const [tip, dot] = [
-        await page.locator(".tip").boundingBox(),
-        await page.locator(".cursor-dot").boundingBox(),
-      ];
-      const apart =
-        tip &&
-        dot &&
-        (dot.x + dot.width <= tip.x ||
-          dot.x >= tip.x + tip.width ||
-          dot.y + dot.height <= tip.y ||
-          dot.y >= tip.y + tip.height);
-      expect(apart, `${day}, point ${i * 4}`).toBe(true);
-      await slider.press("PageUp");
-    }
-  }
-});
-
-test("says that a flat day has about the same price all day", async ({ page }) => {
-  const points = Array.from({ length: 96 }, (_, i) => ({
-    ts: new Date(Date.parse("2026-10-26T23:00:00Z") + i * 900_000).toISOString(),
-    p10: 90,
-    p50: 100,
-    p90: 110,
-  }));
-  const day = {
-    day: "2026-10-27",
-    issued_at: "2026-10-26T08:00:00Z",
-    made_at: "2026-10-26T08:02:00Z",
-    live: true,
-    fallback: false,
-    points,
-  };
-  await page.route("**/data/forecasts.json", (route) =>
-    route.fulfill({
-      json: {
-        schema_version: 1,
-        generated_at: "2026-10-27T08:05:00Z",
-        model: "average_full",
-        days: [day],
-      },
-    }),
-  );
-  await page.goto("/");
-  const forecast = page.locator("#forecast");
-  await expect(forecast.locator("h2")).toHaveText("About the same price all day");
-  await expect(forecast.locator(".figures dt")).toHaveText(["Day average"]);
-  await expect(forecast.locator("rect.window")).toHaveCount(0);
-});
-
-test("says that live scores have not started, and still gives an accuracy", async ({ page }) => {
-  await page.route("**/data/scores.json", (route) =>
-    route.fulfill({
-      json: { schema_version: 1, generated_at: "2026-10-27T08:05:00Z", scores: [] },
-    }),
-  );
-  await page.goto("/");
-  await expect(page.locator("#scores")).toContainText(
-    "Live scores start after the first scored day",
-  );
-  await expect(page.locator("#leaderboard .lead")).toContainText("c/kWh");
-});
-
-test("reads the chart with the keyboard and the pointer", async ({ page, isMobile }) => {
-  const found = problems(page);
-  await page.goto("/");
-  await pick(page, "2026-10-25");
-  const slider = page.getByRole("slider");
-  const tip = page.locator(".tip");
-  await expect(tip).toBeHidden();
-
-  await slider.focus();
-  await expect(tip).toBeVisible();
-  await slider.press("Home");
-  await expect(slider).toHaveAttribute("aria-valuenow", "0");
-  await expect(slider).toHaveAttribute("aria-valuetext", /^01:00: .* c\/kWh, likely /);
-  await slider.press("PageUp");
-  await slider.press("PageUp");
-  await expect(slider).toHaveAttribute("aria-valuetext", /^03:00 GMT\+3: /);
-  await slider.press("ArrowRight");
-  await expect(slider).toHaveAttribute("aria-valuenow", "9");
-  await slider.press("End");
-  await expect(slider).toHaveAttribute("aria-valuenow", "99");
-  // The tooltip stays inside the chart at both edges.
-  const inside = async () => {
-    const [box, chart] = [await tip.boundingBox(), await slider.boundingBox()];
-    return box && chart && box.x >= chart.x - 1 && box.x + box.width <= chart.x + chart.width + 1;
-  };
-  expect(await inside()).toBe(true);
-  await slider.press("Home");
-  expect(await inside()).toBe(true);
-  await slider.blur();
-  await expect(tip).toBeHidden();
-
-  const box = await slider.boundingBox();
-  const position = { x: (box?.width ?? 0) / 2, y: 120 };
-  if (isMobile) await slider.tap({ position });
-  else await slider.hover({ position });
-  await expect(tip).toBeVisible();
-  await expect(slider).not.toHaveAttribute("aria-valuenow", "0");
-  expect(found).toEqual([]);
-});
-
-test("fits 320 px and follows a change of width", async ({ page }) => {
+test("fits 320 px", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
-  await page.goto("/");
-  const svg = page.locator("#forecast .chart svg");
-  await expect(svg).toBeVisible();
-  await expect(page.locator("#leaderboard .bars")).toBeVisible();
-  for (const summary of await page.locator("summary").all()) await summary.click();
-  expect(await noSidewaysScroll(page)).toBe(true);
-  const narrow = (await svg.boundingBox())?.width ?? 0;
-  await page.setViewportSize({ width: 700, height: 640 });
-  await expect.poll(async () => (await svg.boundingBox())?.width ?? 0).toBeGreaterThan(narrow);
+  for (const { view, charts } of VIEWS) {
+    await open(page, view, charts);
+    expect(await noSidewaysScroll(page), view).toBe(true);
+  }
 });
 
 test("says in one line that the data is old, and calls no day tomorrow", async ({ page }) => {
   await page.clock.setFixedTime(new Date("2026-12-28T09:00:00Z"));
   await page.goto("/");
   await expect(page.locator("#stale")).toContainText("May be out of date");
-  await expect(page.locator("#forecast")).toContainText("Forecast for Wednesday 28 October");
-  await expect(page.locator(".days")).not.toContainText("Tomorrow");
+  await expect(page.locator(".chosen")).not.toContainText("Tomorrow");
 });
 
-for (const scheme of ["light", "dark"] as const) {
-  test(`has no axe violation in ${scheme} mode`, async ({ page }) => {
-    await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
-    await page.goto("/");
-    await expect(page.locator("#forecast path.band")).toBeVisible();
-    await expect(page.locator("#leaderboard .bars")).toBeVisible();
-    for (const summary of await page.locator(".record summary").all()) await summary.click();
-    // A fallback day, and one that was not made in advance.
-    const found: string[] = [];
-    for (const day of ["2026-10-26", "2026-10-21"]) {
-      await pick(page, day);
-      await page.locator("#forecast summary").click();
-      await page.getByRole("slider").focus();
-      const { violations } = await new AxeBuilder({ page })
-        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
-        .analyze();
-      found.push(...violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join()}`));
-    }
+test("says which file is missing or invalid and keeps the rest", async ({ page }) => {
+  await page.route("**/data/scores.json", (route) => route.fulfill({ status: 404 }));
+  await page.route("**/data/market-recent.json", (route) => route.fulfill({ json: { ts: 1 } }));
+  await page.route("**/data/status.json", (route) => route.fulfill({ body: "not json" }));
+  await page.goto("/");
+  await expect(page.locator(".view")).toContainText("scores.json is not available");
+  await expect(page.locator("#status")).toContainText("status.json could not be read");
+  await expect(page.locator(".panel canvas")).toHaveCount(1);
+  await page.goto("/#/inputs");
+  await expect(page.locator(".flag")).toContainText("market-recent.json is not in the expected format");
+});
+
+// The charts of the views with a time axis, by the name of the view. `last` is the last day chosen:
+// two days of quarter-hours, or the seven days of an axis of days.
+for (const { view, charts, min, max, first, last, shown } of [
+  { view: "forecast", charts: 3, min: "2026-01-01", max: "2026-10-28", first: "2026-10-23", last: "2026-10-24", shown: 192 },
+  { view: "inputs", charts: 10, min: "2026-10-21", max: "2026-10-28", first: "2026-10-23", last: "2026-10-24", shown: 192 },
+  { view: "prices", charts: 4, min: "2026-01-01", max: "2026-10-27", first: "2026-03-10", last: "2026-03-16", shown: 7 },
+  { view: "mix", charts: 4, min: "2026-01-01", max: "2026-10-27", first: "2026-03-10", last: "2026-03-16", shown: 7 },
+]) {
+  test(`links the dates of ${view} with its zoom, both ways`, async ({ page }) => {
+    const found = problems(page);
+    await open(page, view, charts);
+    await expect(from(page)).toHaveAttribute("min", min);
+    await expect(to(page)).toHaveAttribute("max", max);
+    const chart = page.locator(".panel").first();
+    await chart.locator("summary").click();
+    const rows = chart.locator("tbody tr");
+    // From the fields to the chart.
+    await from(page).fill(first);
+    await to(page).fill(last);
+    await to(page).blur();
+    await expect(from(page)).toHaveValue(first);
+    await expect(to(page)).toHaveValue(last);
+    await expect(rows).toHaveCount(shown);
+    // From the chart to the fields: zoom out with the keyboard.
+    await chart.getByRole("slider").focus();
+    await page.keyboard.press("-");
+    await expect.poll(() => rows.count()).toBeGreaterThan(shown);
+    await expect(from(page)).not.toHaveValue(first);
     expect(found).toEqual([]);
   });
 }
 
-test("says which file is missing or invalid and keeps the other sections", async ({ page }) => {
-  await page.route("**/data/scores.json", (route) => route.fulfill({ status: 404 }));
-  await page.route("**/data/leaderboard.json", (route) => route.fulfill({ json: { rows: 1 } }));
-  await page.route("**/data/status.json", (route) => route.fulfill({ body: "not json" }));
-  await page.goto("/");
-  await expect(page.locator("#scores")).toContainText("scores.json is not available");
-  await expect(page.locator("#leaderboard")).toContainText("not in the expected format");
-  await expect(page.locator("#status")).toContainText("status.json could not be read");
-  await expect(page.locator("#forecast path.band")).toBeVisible();
+test("corrects dates to the nearest valid range", async ({ page }) => {
+  await open(page, "inputs", 10);
+  const chart = page.locator(".panel").first();
+  await chart.locator("summary").click();
+  await from(page).fill("2020-01-01");
+  await from(page).blur();
+  await expect(from(page)).toHaveValue("2026-10-21");
+  await from(page).fill("2026-10-27");
+  await from(page).blur();
+  await to(page).fill("2026-10-22");
+  await to(page).blur();
+  await expect(from(page)).toHaveValue("2026-10-22");
+  await expect(to(page)).toHaveValue("2026-10-22");
+  await to(page).fill("");
+  await to(page).blur();
+  await expect(to(page)).toHaveValue("2026-10-22");
+  await expect(chart.locator("tbody tr").first()).toBeVisible();
+  await page.getByRole("button", { name: "All 60 days" }).click();
+  await expect(to(page)).toHaveValue("2026-10-28");
 });
 
-test("keeps the record when the forecast file is missing", async ({ page }) => {
-  await page.route("**/data/forecasts.json", (route) => route.fulfill({ status: 404 }));
-  await page.goto("/");
-  await expect(page.locator("#forecast")).toContainText("forecasts.json is not available");
-  await expect(page.locator("#scores .columns li")).toHaveCount(14);
-  await expect(page.locator("#leaderboard .bars li")).toHaveCount(7);
+test("switches the period with a date, and says where there is no data", async ({ page }) => {
+  const found = problems(page);
+  await open(page, "forecast", 3);
+  const status = page.locator('.toolbar [role="status"]');
+  await pickDay(page, "2026-06-29");
+  await expect(page.getByRole("button", { name: "January to June 2026" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".panel")).toHaveCount(1);
+  await expect(status).toHaveText("");
+  await pickDay(page, "2026-10-22");
+  await expect(page.getByRole("button", { name: "Latest" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".panel")).toHaveCount(3);
+  // Between the two periods: the nearest day with data.
+  await from(page).fill("2026-07-05");
+  await from(page).blur();
+  await expect(status).toContainText("No data for");
+  await expect(status).toContainText("30 Jun");
+  await expect(from(page)).toHaveValue("2026-06-30");
+  await expect(to(page)).toHaveValue("2026-06-30");
+  expect(found).toEqual([]);
+});
+
+test("moves what the drivers count with the dates", async ({ page }) => {
+  await open(page, "drivers", 2);
+  const note = page.locator(".panel .note").first();
+  const before = await note.textContent();
+  await pickDay(page, "2026-10-23");
+  await expect(note).toContainText("over 96 quarter-hours");
+  expect(before).not.toContain("over 96 quarter-hours");
+  await page.getByRole("button", { name: "All 60 days" }).click();
+  await expect(from(page)).toHaveValue("2026-10-21");
+});
+
+for (const timezoneId of ["America/New_York", "Asia/Tokyo"]) {
+  test.describe(`in ${timezoneId}`, () => {
+    test.use({ timezoneId });
+
+    test("chooses the same delivery day", async ({ page }) => {
+      await open(page, "forecast", 3);
+      await expect(to(page)).toHaveValue("2026-10-28");
+      await pickDay(page, "2026-10-25");
+      await expect(page.locator(".chosen")).toContainText("25 Oct");
+      const chart = page.locator(".panel").first();
+      await chart.locator("summary").click();
+      await expect(chart.locator("tbody tr")).toHaveCount(100);
+      await expect(chart.locator("tbody tr").first()).toContainText("25 Oct");
+    });
+  });
+}
+
+test("has a dark calendar in dark mode", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await open(page, "inputs", 10);
+  const scheme = () => from(page).evaluate((e) => getComputedStyle(e).colorScheme);
+  await page.getByRole("button", { name: "Dark", exact: true }).click();
+  expect(await scheme()).toBe("dark");
+});
+
+// An axis of days shows exactly what was chosen, one day too.
+for (const { view, charts } of [
+  { view: "prices", charts: 4 },
+  { view: "mix", charts: 4 },
+]) {
+  test(`shows exactly the chosen days on ${view}`, async ({ page }) => {
+    const found = problems(page);
+    await open(page, view, charts);
+    const chart = page.locator(".panel").first();
+    await chart.locator("summary").click();
+    const rows = chart.locator("tbody tr");
+    await from(page).fill("2026-08-20");
+    await to(page).fill("2026-08-21");
+    await to(page).blur();
+    await expect(rows).toHaveCount(2);
+    await expect(from(page)).toHaveValue("2026-08-20");
+    await expect(to(page)).toHaveValue("2026-08-21");
+    await pickDay(page, "2026-08-20");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText("20 Aug");
+    // And out again with the keyboard.
+    await chart.getByRole("slider").focus();
+    await page.keyboard.press("-");
+    await expect(rows).toHaveCount(3);
+    expect(found).toEqual([]);
+  });
+}
+
+const pressed = (page: Page, group: string) =>
+  page.getByRole("group", { name: group, exact: true }).locator('button[aria-pressed="true"]');
+
+for (const { view, charts, group, button, chosen, day } of [
+  { view: "prices", charts: 4, group: "Range", button: "1 month", chosen: "3 months", day: "2026-08-20" },
+  { view: "inputs", charts: 10, group: "Range", button: "2 days", chosen: "1 week", day: "2026-10-23" },
+  { view: "drivers", charts: 2, group: "Period", button: "1 week", chosen: "1 month", day: "2026-10-23" },
+]) {
+  test(`highlights a range of ${view} only while it is shown`, async ({ page }) => {
+    // The fixtures of the market hold a week, so only a long one tells the buttons of 60 days apart.
+    await open(page, view, charts);
+    // A phone starts with a shorter range.
+    if (view !== "prices") await expect(pressed(page, group)).toHaveText(chosen);
+    else await expect(pressed(page, group)).toHaveCount(1);
+    await page.getByRole("button", { name: button, exact: true }).click();
+    await expect(pressed(page, group)).toHaveText(button);
+    await pickDay(page, day);
+    await expect(pressed(page, group)).toHaveCount(0);
+    await page.getByRole("button", { name: button, exact: true }).click();
+    await expect(pressed(page, group)).toHaveText(button);
+    // The drivers have no chart along time to zoom.
+    if (view === "drivers") return;
+    await page.getByRole("slider").first().focus();
+    await page.keyboard.press("-");
+    await expect(page.getByRole("button", { name: button, exact: true })).toHaveAttribute("aria-pressed", "false");
+  });
+}
+
+test("keeps the line about a date without data after the field is left", async ({ page }) => {
+  await open(page, "forecast", 3);
+  await from(page).evaluate((input: HTMLInputElement) => {
+    input.focus();
+    input.value = "2026-08-15";
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    input.blur();
+  });
+  await expect(page.locator(".panel")).toHaveCount(1);
+  const status = page.locator('.toolbar [role="status"]');
+  await expect(status).toBeVisible();
+  await expect(status).toHaveText(/^No data for .*15 Aug.*30 Jun/);
+  await expect(from(page)).toHaveValue("2026-06-30");
+  await page.locator("h1").click();
+  await expect(status).toContainText("No data for");
 });

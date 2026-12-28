@@ -4,62 +4,55 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
-    <title>Greek power prices: day-ahead forecast</title>
-    <meta name="description" content="When is electricity cheapest in Greece? A day-ahead forecast of the wholesale price." />
+    <title>Greek power prices</title>
+    <meta
+      name="description"
+      content="Charts of the Greek day-ahead electricity price: forecasts, prices since 2020, the power mix, the inputs and the models."
+    />
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
   </head>
   <body>
-    <header>
-      <div class="wrap">
-        <h1>Greek power prices</h1>
-        <p>Day-ahead forecast, made the day before</p>
-        <p id="stale" role="status"></p>
-      </div>
+    <a class="skip" href="#main">Skip to the charts</a>
+    <header class="rail">
+      <p class="name">Greek power prices</p>
+      <nav aria-label="Views">
+        <a href="#/forecast">Forecast</a>
+        <a href="#/prices">Prices</a>
+        <a href="#/mix">Mix</a>
+        <a href="#/inputs">Inputs</a>
+        <a href="#/drivers">Drivers</a>
+        <a href="#/models">Models</a>
+      </nav>
     </header>
-    <main>
-      <noscript><p class="flag">This page needs JavaScript to show the data.</p></noscript>
-      <section class="answer" aria-label="Price forecast">
-        <div class="wrap" id="forecast"><p>Loading</p></div>
-      </section>
-
-      <div class="wrap record">
-        <section aria-labelledby="scores-title">
-          <h2 id="scores-title">How good is it?</h2>
-          <div id="scores"><p>Loading</p></div>
-        </section>
-        <section aria-labelledby="leaderboard-title">
-          <h2 id="leaderboard-title">Which model does best?</h2>
-          <div id="leaderboard"><p>Loading</p></div>
-        </section>
-      </div>
-
-      <section class="wrap status" aria-labelledby="status-title">
-        <h2 id="status-title">Data last updated</h2>
-        <div id="status"><p>Loading</p></div>
-      </section>
+    <main id="main" tabindex="-1">
+      <noscript><p class="flag">This page needs JavaScript to draw the charts.</p></noscript>
+      <p id="stale" role="status"></p>
+      <div id="view"></div>
     </main>
+    <aside class="foot" aria-label="Colours and data status">
+      <div id="theme"></div>
+      <div id="status"></div>
+    </aside>
     <footer>
-      <div class="wrap">
-        <h2>Data and models</h2>
-        <ul>
-          <li>
-            Market data: <a href="https://www.enexgroup.gr/">HEnEx</a> (Hellenic Energy Exchange),
-            <a href="https://www.enexgroup.gr/en/terms-of-use">terms of use</a>.
-          </li>
-          <li>System forecasts: <a href="https://www.admie.gr/">ADMIE / IPTO</a>.</li>
-          <li>
-            <a href="https://open-meteo.com/">Weather data by Open-Meteo.com</a>, licensed
-            <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.
-          </li>
-          <li>
-            <a href="https://huggingface.co/Prior-Labs/TabPFN-v2-reg">Built with PriorLabs-TabPFN</a>
-          </li>
-          <li>
-            Typeface: Bricolage Grotesque,
-            <a href="./font-licence.txt">SIL Open Font License 1.1</a>.
-          </li>
-        </ul>
-      </div>
+      <h2>Data and models</h2>
+      <ul>
+        <li>
+          Market data: <a href="https://www.enexgroup.gr/">HEnEx</a> (Hellenic Energy Exchange),
+          <a href="https://www.enexgroup.gr/en/terms-of-use">terms of use</a>.
+        </li>
+        <li>System forecasts: <a href="https://www.admie.gr/">ADMIE / IPTO</a>.</li>
+        <li>
+          <a href="https://open-meteo.com/">Weather data by Open-Meteo.com</a>, licensed
+          <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.
+        </li>
+        <li>
+          <a href="https://huggingface.co/Prior-Labs/TabPFN-v2-reg">Built with PriorLabs-TabPFN</a>
+        </li>
+        <li>
+          Typeface: Commissioner,
+          <a href="./font-licence.txt">SIL Open Font License 1.1</a>. Charts: Apache ECharts.
+        </li>
+      </ul>
     </footer>
     <script type="module" src="./src/main.ts"></script>
   </body>

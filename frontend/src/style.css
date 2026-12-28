@@ -1,744 +1,759 @@
-/* One identity: a deep green field for the answer, warm paper for the record. Dark mode is its own
-   set of colours, not an inversion. */
+/* Colours are set here only: the charts read them as custom properties. The series colours were
+   checked for colour blindness and contrast on both surfaces. One colour per fuel, border, city
+   and model on every chart. */
 :root {
   color-scheme: light dark;
-  --paper: #f6f1e5;
-  --ink: #11281f;
-  --soft: #46594f;
-  --rule: #d9d0bc;
-  --accent: #0f4d3a;
-  --mark: #a83d23;
-  --field: #0f4d3a;
-  --on-field: #f8f2e2;
-  --on-field-soft: #c2e2d0;
-  --field-line: #2d6a54;
-  --field-edge: #7fb59d;
-  --band: #8fd9b847;
-  --actual: #ffbca6;
-  --window: #f8f2e21c;
-  --quiet: #6f8377;
-  --flag: #ffe0d4;
-  --flag-ink: #5c1d0c;
-  --foot: #0a3628;
-}
+  --font: "Commissioner Variable", system-ui, sans-serif;
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #101a15;
-    --ink: #ece6d6;
-    --soft: #a9bbb0;
-    --rule: #2b3b32;
-    --accent: #8fd9b8;
-    --mark: #ff9d80;
-    --field: #0c3327;
-    --on-field: #efe9d9;
-    --on-field-soft: #a9d0bc;
-    --field-line: #23503f;
-    --field-edge: #5d9a81;
-    --band: #6fc29f4d;
-    --actual: #ff9d80;
-    --window: #efe9d917;
-    --quiet: #5f7468;
-    --flag: #5c2a1c;
-    --flag-ink: #ffe0d4;
-    --foot: #0a130f;
-  }
+  --plane: light-dark(#e9eeee, #10171b);
+  --surface: light-dark(#fbfcfb, #172025);
+  --ink: light-dark(#152126, #e9eff1);
+  --ink-2: light-dark(#526168, #9db0b8);
+  --line: light-dark(#e0e7e6, #26333a);
+  --axis: light-dark(#a9b7ba, #4b5c65);
+  --track: light-dark(#eef2f2, #1d282e);
+  --filler: light-dark(#21353d1f, #dcebf01c);
+  --hover: light-dark(#21353d14, #dcebf014);
+  --mark: light-dark(#d9541e, #f0834f);
+  --focus: light-dark(#1c62b3, #7db8f7);
+  --flag: light-dark(#fbeecb, #3a3016);
+
+  /* The first seven, in the order that keeps neighbours apart. */
+  --c1: light-dark(#d9541e, #e8713a);
+  --c2: light-dark(#2f7fd6, #4a97ea);
+  --c3: light-dark(#12a08a, #1fa892);
+  --c4: light-dark(#b98a00, #c08f0a);
+  --c5: light-dark(#c04a94, #d767ac);
+  --c6: light-dark(#5f9e1f, #6da82f);
+  --c7: light-dark(#7a55d6, #9a80ee);
+
+  /* The rules that repeat earlier prices: neutral, apart in lightness. */
+  --rule: light-dark(#626d72, #98a5ab);
+  --yesterday: light-dark(#3b484f, #d0d9dd);
+  --last-week: light-dark(#889398, #6c7b83);
+
+  /* The price and its forecast. */
+  --actual: var(--ink);
+  --forecast: var(--c1);
+  --band: light-dark(#d9541e2e, #e8713a38);
+
+  --lignite: light-dark(#9c5a2e, #b8713f);
+  --gas: light-dark(#6b62d9, #8b83ee);
+  --crete: light-dark(#c99a00, #c08f0a);
+  --hydro: light-dark(#2f86d6, #3f93e0);
+  --batteries: light-dark(#d6498f, #e0609f);
+  --renewables: light-dark(#2f9e58, #2fa35c);
+  --other: light-dark(#8a979b, #7d8d94);
+  --imports: light-dark(#3d5f74, #a9c4d3);
+
+  /* Neighbours. */
+  --al: light-dark(#c4502b, #dd6a43);
+  --bg: light-dark(#2f86d6, #3f93e0);
+  --it: light-dark(#2f9e58, #2fa35c);
+  --mk: light-dark(#b98a00, #c08f0a);
+  --tr: light-dark(#8a55cc, #a57be6);
+
+  /* Parts of the day, and seasons: any two can lie side by side in a scatter. */
+  --p1: light-dark(#3f51b5, #6f7fe8);
+  --p2: light-dark(#35b0a0, #45b8a5);
+  --p3: light-dark(#d99000, #c98a10);
+  --p4: light-dark(#a8235c, #c23f74);
+
+  /* Earlier years, the newest first. */
+  --y1: light-dark(#3d5f74, #a9c4d3);
+  --y2: light-dark(#5b7f94, #87a5b5);
+  --y3: light-dark(#7a9db0, #6a8898);
+  --y4: light-dark(#93b2c3, #56727f);
+  --y5: light-dark(#a6c1cf, #475f6b);
+  --y6: light-dark(#b5ccd8, #3d525d);
+
+  /* Price levels of the heatmap: at or below zero, then ever dearer. */
+  --h0: light-dark(#3b7fd0, #4d97ec);
+  --h1: light-dark(#fdeedd, #33251d);
+  --h2: light-dark(#fbd3ae, #5a3320);
+  --h3: light-dark(#f6ac78, #8a4522);
+  --h4: light-dark(#e97f45, #bd5a27);
+  --h5: light-dark(#c9501d, #e87f43);
+  --h6: light-dark(#8f2f12, #f9b588);
+  --h7: light-dark(#4f1609, #ffe6d3);
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }
 
 * {
   box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--plane);
+  color: var(--ink);
+  font: 400 0.9375rem/1.5 var(--font);
+  font-variant-numeric: tabular-nums;
+}
+h1,
+h2,
+h3,
+p,
+ul,
+dl,
+dd,
+figure {
   margin: 0;
   padding: 0;
 }
-
-body {
-  background: var(--paper);
-  color: var(--ink);
-  font: 1rem/1.5 "Bricolage Grotesque Variable", system-ui, sans-serif;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: break-word;
-}
-
-.wrap {
-  max-width: 68rem;
-  margin: 0 auto;
-  padding-inline: clamp(1rem, 4vw, 2rem);
-}
-
 a {
   color: inherit;
+  text-underline-offset: 0.2em;
 }
-
 :focus-visible {
-  outline: 3px solid currentcolor;
-  outline-offset: 3px;
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 3px;
 }
-
 button,
-summary {
+select {
   font: inherit;
   color: inherit;
+}
+button {
   cursor: pointer;
 }
-
 .hidden {
   position: absolute;
   width: 1px;
   height: 1px;
   overflow: hidden;
   clip-path: inset(50%);
+}
+.skip {
+  position: absolute;
+  left: -999px;
+  z-index: 9;
+  padding: 0.6rem 1rem;
+  background: var(--surface);
+}
+.skip:focus {
+  left: 0;
+}
+
+/* The page: navigation in a rail at the left, or in a row at the top of a narrow screen. */
+.rail {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--plane);
+  border-bottom: 1px solid var(--line);
+}
+.name {
+  padding: 0.55rem 0.9rem 0.1rem;
+  font-size: 1.0625rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+nav {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 0.35rem;
+}
+nav a {
+  padding: 0.55rem 0.5rem;
+  font-size: 0.875rem;
+  color: var(--ink-2);
+  text-decoration: none;
+  border-bottom: 3px solid transparent;
+}
+nav a:hover {
+  color: var(--ink);
+}
+nav a[aria-current] {
+  color: var(--ink);
+  font-weight: 620;
+  border-color: var(--mark);
+}
+/* Six views in one row of the narrowest phones. */
+@media (max-width: 23rem) {
+  nav {
+    padding: 0;
+  }
+  nav a {
+    padding-inline: 0.3rem;
+    font-size: 0.8125rem;
+  }
+}
+.foot {
+  padding: 1rem 0.9rem 0;
+  font-size: 0.8125rem;
+  color: var(--ink-2);
+}
+.foot .choices {
+  width: fit-content;
+  color: var(--ink);
+}
+.foot .choices button {
+  font-size: 0.75rem;
+  padding: 0.15rem 0.5rem;
+}
+.foot dl {
+  margin-top: 0.8rem;
+  max-width: 20rem;
+}
+.foot dl div {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.4rem;
   white-space: nowrap;
 }
-
-/* The field: header and the answer. */
-
-header,
-.answer {
-  background: var(--field);
-  color: var(--on-field);
+main {
+  background: var(--surface);
+  outline: none;
+  min-height: 90vh;
+}
+main > #stale:not(:empty),
+.flag {
+  background: var(--flag);
+  padding: 0.55rem 0.9rem;
+}
+footer {
+  padding: 1.5rem 0.9rem 3rem;
+  color: var(--ink-2);
+  font-size: 0.8125rem;
+}
+footer h2 {
+  font-size: inherit;
+  color: var(--ink);
+}
+footer ul {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 1.5rem;
 }
 
-header .wrap {
+/* A view: one line that says what it is for, controls, then charts between hairlines. */
+.view {
+  padding: 0.9rem 0.9rem 2rem;
+}
+.intro {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 0.6rem 2rem;
+  padding-bottom: 0.9rem;
+}
+.intro h1 {
+  font-size: 1.375rem;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+}
+.intro p {
+  color: var(--ink-2);
+  max-width: 70ch;
+}
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+  align-items: center;
+}
+.choices {
+  display: flex;
+  border: 1px solid var(--axis);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.choices button {
+  min-height: 2rem;
+  padding: 0.15rem 0.7rem;
+  border: 0;
+  background: none;
+  font-size: 0.8125rem;
+}
+.choices button + button {
+  border-left: 1px solid var(--axis);
+}
+.choices button:hover {
+  background: var(--hover);
+}
+.choices button[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--surface);
+}
+.choices button:focus-visible {
+  outline-offset: -4px;
+}
+.select {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8125rem;
+  max-width: 100%;
+}
+.select span {
+  color: var(--ink-2);
+}
+.select select {
+  min-height: 2rem;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0 0.4rem;
+  border: 1px solid var(--axis);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+h2.section {
+  margin-top: 1.5rem;
+  padding: 0.6rem 0;
+  border-top: 2px solid var(--axis);
+  font-size: 1.125rem;
+  font-weight: 650;
+}
+.panel {
+  min-width: 0;
+  padding: 1rem 0 0.75rem;
+  border-top: 1px solid var(--line);
+}
+.panel header {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 0.25rem 1rem;
-  padding-block: 1rem 0.75rem;
+  justify-content: space-between;
+  gap: 0.3rem 1.5rem;
+  margin-bottom: 0.25rem;
 }
-
-h1 {
-  font-size: 1.15rem;
-  font-weight: 750;
+.panel h2 {
+  font-size: 1rem;
+  font-weight: 620;
+  line-height: 1.3;
 }
-
-header p,
-.when,
-.small,
-.answer dt,
-.note,
-.legend {
-  color: var(--on-field-soft);
+.panel h2 span {
+  margin-left: 0.25rem;
+  font-size: 0.8125rem;
+  font-weight: 400;
+  color: var(--ink-2);
 }
-
-header p {
-  font-size: 0.875rem;
-}
-
-header #stale:not(:empty) {
-  flex-basis: 100%;
-  padding: 0.35rem 0.75rem;
-  border-radius: 0.5rem;
-  background: var(--flag);
-  color: var(--flag-ink);
-  font-size: 0.85rem;
-}
-
-.answer {
-  padding-bottom: 2rem;
-}
-
-.days {
-  display: flex;
-  gap: 0.3rem;
-  overflow-x: auto;
-  padding: 0.25rem;
-  margin: 0 -0.25rem 1rem;
-}
-
-.days button {
-  flex: 1 0 auto;
-  max-width: 7.5rem;
-  min-width: 3.25rem;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 0.35rem 0.25rem;
-  background: none;
-  border: 1.5px solid var(--field-edge);
-  border-radius: 0.75rem;
-  line-height: 1.25;
-}
-
-.days span,
-.days em {
-  font-size: 0.75rem;
-  font-style: normal;
-}
-
-.days strong {
-  font-size: 0.9rem;
-  white-space: nowrap;
-}
-
-.days button[aria-pressed="true"] {
-  background: var(--on-field);
-  border-color: var(--on-field);
-  color: var(--field);
-}
-
-.when {
-  font-weight: 500;
-}
-
-.answer h2 {
-  font-size: clamp(1.75rem, 1rem + 3.4vw, 3.1rem);
-  font-weight: 750;
-  line-height: 1.08;
-  letter-spacing: -0.015em;
-  margin: 0.25rem 0 1.25rem;
-}
-
-.answer h2 span {
-  display: block;
-}
-
-h2 b {
-  white-space: nowrap;
-  font-weight: inherit;
-}
-
-.flag {
-  display: inline-block;
-  margin-bottom: 1.25rem;
-  padding: 0.5rem 0.85rem;
-  border-radius: 0.5rem;
-  background: var(--flag);
-  color: var(--flag-ink);
-  font-weight: 500;
-}
-
-/* Not made in advance: a dashed outline, unlike the filled box of a fallback day. */
-.afterwards {
-  display: inline-block;
-  margin-bottom: 1.25rem;
-  padding: 0.5rem 0.85rem;
-  border: 1.5px dashed var(--on-field-soft);
-  border-radius: 0.5rem;
-  font-weight: 500;
-}
-
-.days button.later {
-  border-style: dashed;
-}
-
-.figures {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: clamp(0.5rem, 3vw, 2rem);
-  margin-bottom: 1rem;
-}
-
-.figures > div {
-  border-top: 1.5px solid var(--field-line);
-  padding-top: 0.4rem;
-}
-
-.figures dt {
-  font-size: clamp(0.75rem, 0.55rem + 0.9vw, 0.95rem);
-  font-weight: 600;
-}
-
-.figures strong {
-  font-size: clamp(1.7rem, 0.5rem + 6vw, 3rem);
-  font-weight: 700;
-  line-height: 1.05;
-  letter-spacing: -0.02em;
-}
-
-.figures dd span {
-  font-size: 0.8rem;
-  white-space: nowrap;
-}
-
-.note {
-  font-size: 0.8rem;
-}
-
-/* Wide screens: the three figures stand beside the headline, so the chart starts high. */
-@media (min-width: 64rem) {
-  .top {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 2rem;
-  }
-
-  .figures {
-    grid-template-columns: 1fr;
-    gap: 0.5rem;
-    flex: 0 0 19rem;
-    margin-bottom: 0.5rem;
-  }
-
-  .figures > div {
-    display: grid;
-    grid-template-columns: 9rem 1fr;
-    grid-template-rows: auto auto;
-    column-gap: 0.75rem;
-    padding-top: 0.25rem;
-  }
-
-  .figures dt {
-    grid-area: 1 / 2;
-    align-self: end;
-  }
-
-  .figures dd {
-    grid-area: 1 / 1 / span 2 / 2;
-    align-self: center;
-  }
-
-  .figures strong {
-    font-size: 2.5rem;
-  }
-
-  .figures .note {
-    grid-area: 2 / 2;
-    align-self: start;
-  }
-}
-
-.chart {
+.plot {
   position: relative;
+  /* The page scrolls under a finger; two fingers zoom the chart. */
   touch-action: pan-y;
-  cursor: crosshair;
-  user-select: none;
-  min-height: 270px;
 }
-
-.chart svg {
-  display: block;
-  overflow: visible;
-  fill: var(--on-field-soft);
-  font-size: 0.75rem;
+.plot canvas {
+  touch-action: pan-y;
 }
-
-.window {
-  fill: var(--window);
+.note {
+  max-width: 85ch;
+  margin-top: 0.35rem;
+  color: var(--ink-2);
+  font-size: 0.8125rem;
 }
-
-.grid {
-  stroke: var(--field-line);
+.note:empty {
+  display: none;
 }
-
-.zero {
-  stroke: var(--on-field-soft);
-  stroke-width: 1.5;
-}
-
-.band {
-  fill: var(--band);
-}
-
-.forecast,
-.actual {
-  fill: none;
-  stroke-linejoin: round;
-}
-
-.forecast {
-  stroke: var(--on-field);
-  stroke-width: 2.25;
-}
-
-/* Dashed, so the two lines differ by more than colour. */
-.actual {
-  stroke: var(--actual);
-  stroke-width: 1.5;
-  stroke-dasharray: 4 2;
-}
-
-.dot,
-.cursor-dot {
-  fill: var(--on-field);
-  stroke: var(--field);
-  stroke-width: 2;
-}
-
-.chart .extreme {
-  fill: var(--on-field);
-  font-size: 0.95rem;
-  font-weight: 750;
-  stroke: var(--field);
-  stroke-width: 5;
-  stroke-linejoin: round;
-  paint-order: stroke;
-}
-
-.cursor {
-  stroke: var(--on-field);
-  stroke-width: 1;
-}
-
-.cursor,
-.cursor-dot,
-.tip {
-  visibility: hidden;
-}
-
-.chart.active .cursor,
-.chart.active .cursor-dot,
-.chart.active .tip {
-  visibility: visible;
-}
-
-.tip {
-  position: absolute;
-  top: 0;
-  left: 0;
-  display: flex;
-  flex-direction: column;
-  padding: 0.5rem 0.75rem;
-  border-radius: 0.6rem;
-  background: var(--on-field);
-  color: var(--field);
-  font-size: 0.8rem;
-  line-height: 1.35;
-  white-space: nowrap;
-  pointer-events: none;
-}
-
-.tip strong {
-  font-size: 1.35rem;
-}
-
 .legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.15rem 1.25rem;
-  list-style: none;
-  font-size: 0.85rem;
-  margin-top: 0.5rem;
+  gap: 0 0.15rem;
+  margin-left: -0.4rem;
+}
+.legend:empty {
+  display: none;
+}
+.legend button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 1.6rem;
+  padding: 0 0.4rem;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  font-size: 0.8125rem;
+}
+.legend button:hover {
+  background: var(--hover);
+}
+.legend button[aria-pressed="false"] {
+  color: var(--ink-2);
+  text-decoration: line-through;
+}
+.legend button[aria-pressed="false"] i {
+  opacity: 0.35;
+}
+.legend i {
+  width: 1rem;
+  border-top: 2.5px solid currentcolor;
+}
+.legend i.dashed {
+  border-top-style: dashed;
+}
+.legend i.dotted {
+  border-top-style: dotted;
+}
+.legend i.area {
+  height: 0.7rem;
+  width: 0.7rem;
+  border: 0;
+  border-radius: 2px;
+  background: currentcolor;
+}
+/* A filled box for a rise and a hollow one for a fall. */
+.legend i.candle {
+  display: flex;
+  gap: 0.2rem;
+  width: auto;
+  border: 0;
+}
+.legend i.candle::before,
+.legend i.candle::after {
+  content: "";
+  width: 0.55rem;
+  height: 0.75rem;
+  border: 1.5px solid currentcolor;
+}
+.legend i.candle::before {
+  background: currentcolor;
+}
+.legend i.dot {
+  height: 0.6rem;
+  width: 0.6rem;
+  border: 0;
+  border-radius: 50%;
+  background: currentcolor;
 }
 
-.legend li::before {
-  content: "";
+.tip {
+  min-width: 10rem;
+  max-width: 17rem;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--axis);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: 400 0.8125rem/1.4 var(--font);
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+}
+.tip p {
+  color: var(--ink-2);
+  margin-bottom: 0.15rem;
+}
+.tip dl div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.tip dt {
+  color: var(--ink-2);
+}
+.tip dd {
+  font-weight: 620;
+  white-space: nowrap;
+}
+.tip i {
   display: inline-block;
-  width: 1.25rem;
+  width: 0.7rem;
+  height: 3px;
   margin-right: 0.4rem;
   vertical-align: middle;
 }
 
-.key-forecast::before {
-  border-top: 3px solid var(--on-field);
+details {
+  margin-top: 0.3rem;
+  font-size: 0.8125rem;
 }
-
-.key-band::before {
-  height: 0.75rem;
-  background: var(--band);
-}
-
-.key-actual::before {
-  border-top: 2px dashed var(--actual);
-}
-
-.key-window::before {
-  height: 0.75rem;
-  background: var(--window);
-  border-inline: 1px solid var(--field-edge);
-}
-
-.small {
-  font-size: 0.85rem;
-  max-width: 46rem;
-  margin-block: 0.75rem;
-}
-
 summary {
-  padding-block: 0.35rem;
-  font-weight: 600;
+  width: fit-content;
+  padding: 0.2rem 0;
+  color: var(--ink-2);
+  cursor: pointer;
   text-decoration: underline;
+  text-decoration-color: var(--axis);
   text-underline-offset: 0.2em;
 }
-
 .scroll {
+  /* Holds the hidden caption, which would otherwise widen the page. */
+  position: relative;
   max-height: 22rem;
   overflow: auto;
-  margin-top: 0.5rem;
+  margin-top: 0.4rem;
+  border: 1px solid var(--line);
 }
-
 table {
-  width: 100%;
   border-collapse: collapse;
-  font-size: 0.8rem;
+  width: 100%;
+  font-size: 0.8125rem;
 }
-
-caption {
-  text-align: left;
-  padding-bottom: 0.25rem;
-}
-
-/* The caption stays readable while a wide table scrolls sideways on a phone. */
 caption span {
-  display: inline-block;
-  position: sticky;
-  left: 0;
-  max-width: calc(100vw - 4rem);
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
-
 th,
 td {
-  padding: 0.3rem 0.4rem 0.3rem 0;
-  border-bottom: 1px solid var(--rule);
+  padding: 0.25rem 0.7rem;
   text-align: right;
   white-space: nowrap;
+  border-bottom: 1px solid var(--line);
 }
-
-tr > :first-child {
+th {
+  font-weight: 500;
+}
+th:first-child {
   text-align: left;
 }
-
-thead th {
+.scroll thead th {
   position: sticky;
   top: 0;
-  background: var(--paper);
+  background: var(--track);
 }
 
-.answer th,
-.answer td {
-  border-color: var(--field-line);
+/* Days to choose from, each with the shape of its forecast. */
+/* The dates shown: the browser's own fields, whose calendar follows the colour scheme. */
+.dates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
 }
-
-.answer thead th {
-  background: var(--field);
+.dates label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8125rem;
 }
-
-/* The record: paper. */
-
-.record {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
-  align-items: start;
-  gap: 3rem 4rem;
-  padding-block: 3.5rem;
+.dates span {
+  color: var(--ink-2);
 }
-
-.record section {
-  min-width: 0;
+.dates input,
+.toolbar button {
+  min-height: 2rem;
+  padding: 0.1rem 0.6rem;
+  border: 1px solid var(--axis);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.8125rem;
 }
-
-.record h2 {
-  font-size: clamp(1.6rem, 1.2rem + 1.6vw, 2.25rem);
-  line-height: 1.15;
-  margin-bottom: 0.75rem;
+.toolbar button:hover {
+  background: var(--hover);
 }
-
-h3 {
+.toolbar button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.toolbar {
+  padding-bottom: 0.6rem;
+}
+.chosen {
+  padding-top: 1rem;
   font-size: 1rem;
-  margin: 1.75rem 0 0.5rem;
+  font-weight: 620;
+}
+.chosen span {
+  font-size: 0.8125rem;
+  font-weight: 400;
+  color: var(--ink-2);
 }
 
-.lead {
-  font-size: 1.35rem;
-  line-height: 1.35;
-}
-
-.lead b {
-  color: var(--mark);
-}
-
-.record p {
-  margin-bottom: 0.5rem;
-}
-
-.record .range,
-.record details p {
-  color: var(--soft);
-  font-size: 0.85rem;
-  margin-top: 0.4rem;
-}
-
-.record .flag,
-.record details {
-  margin-top: 1rem;
-}
-
-.columns {
-  display: flex;
-  align-items: flex-end;
-  gap: 0.2rem;
-  list-style: none;
-  margin-top: 0.75rem;
-}
-
-.columns li {
-  position: relative;
-  flex: 1 1 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  font-size: 0.75rem;
-}
-
-.columns .track {
-  display: flex;
-  align-items: flex-end;
-  width: 100%;
-  border-bottom: 1.5px solid var(--ink);
-}
-
-.columns i {
-  display: block;
-  width: 100%;
-  border-radius: 0.2rem 0.2rem 0 0;
-  background: var(--accent);
-}
-
-.bars {
-  list-style: none;
-  margin-top: 0.75rem;
-}
-
-.bars li {
+.figures {
   display: grid;
-  grid-template-columns: minmax(0, 12rem) minmax(2rem, 1fr) 5rem;
-  align-items: center;
-  gap: 0.75rem;
-  padding-block: 0.2rem;
-  font-size: 0.9rem;
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  gap: 0.6rem 1.25rem;
+  padding: 0.75rem 0;
+}
+.figures dt {
+  color: var(--ink-2);
+  font-size: 0.8125rem;
+}
+.figures dd {
+  font-size: 1.1875rem;
+  font-weight: 620;
   line-height: 1.25;
+  font-variant-numeric: normal;
 }
-
-.bars em {
-  display: block;
-  font-size: 0.75rem;
-  font-style: normal;
-  font-weight: 700;
-  color: var(--mark);
+.figures dd + dd {
+  font-size: 0.8125rem;
+  font-weight: 400;
+  color: var(--ink-2);
 }
-
-.bars i {
-  display: block;
-  height: 0.9rem;
-  border-radius: 0 0.25rem 0.25rem 0;
-  background: var(--quiet);
+.panel > .scale,
+.panel > .controls {
+  padding: 0.25rem 0;
 }
-
-/* Stripes mean a fallback day and nothing else; the day is also named in words. */
-.columns .marked i {
-  background: repeating-linear-gradient(-45deg, var(--mark) 0 4px, transparent 4px 7px);
-  border: 1.5px solid var(--mark);
-}
-
-/* The model in use: the strong colour, and named in words. */
-.bars .marked i {
-  background: var(--accent);
-}
-
-.bars strong {
-  text-align: right;
-}
-
-/* Data status and attributions, across the width. */
-
-.status {
-  border-top: 1.5px solid var(--rule);
-  padding-block: 1.5rem 2rem;
-  font-size: 0.875rem;
-  color: var(--soft);
-}
-
-.status h2 {
-  font-size: 1rem;
-  color: var(--ink);
-  margin-bottom: 0.5rem;
-}
-
-.status dl {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
-  gap: 0.5rem 1.5rem;
-  margin-bottom: 0.75rem;
-}
-
-.status dd {
-  color: var(--ink);
-  font-weight: 600;
-}
-
-footer {
-  background: var(--foot);
-  color: #e8e2d0;
-  font-size: 0.875rem;
-  padding-block: 2rem;
-}
-
-footer h2 {
-  font-size: 1rem;
-  margin-bottom: 0.5rem;
-}
-
-footer ul {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
-  gap: 0.4rem 2rem;
+.scale {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.9rem;
   list-style: none;
+  font-size: 0.8125rem;
+}
+.scale li {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.scale i {
+  width: 1rem;
+  height: 0.8rem;
+  border-radius: 2px;
+  border: 1px solid var(--axis);
 }
 
-/* Phones: the answer and the whole chart fit the first screen. */
-@media (max-width: 35rem) {
-  header .wrap {
-    padding-block: 0.5rem;
+/* Models to compare: one row that scrolls on a phone and wraps where there is room. */
+.chips {
+  display: flex;
+  gap: 0.35rem;
+  overflow-x: auto;
+  padding: 2px 2px 0.7rem;
+  scrollbar-width: thin;
+}
+.chips button {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2rem;
+  padding: 0.15rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: none;
+  font-size: 0.8125rem;
+}
+.chips button:hover {
+  background: var(--hover);
+}
+.chips button[aria-pressed="true"] {
+  border-color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+.chips i {
+  width: 1rem;
+  border-top: 3px solid;
+}
+.chips i.dashed {
+  border-top-style: dashed;
+}
+.chips i.dotted {
+  border-top-style: dotted;
+}
+.chips button:disabled {
+  opacity: 0.5;
+  cursor: default;
+  background: none;
+}
+.note.why {
+  padding-bottom: 0.6rem;
+}
+.ranking {
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+}
+.ranking h2 {
+  font-size: 1rem;
+  font-weight: 620;
+}
+.ranking .scroll {
+  max-height: none;
+}
+.ranking th:first-child {
+  white-space: normal;
+  min-width: 8rem;
+}
+.ranking th:nth-child(2) {
+  text-align: left;
+}
+.ranking td:nth-child(2) {
+  min-width: 6rem;
+  text-align: left;
+}
+.ranking .bar {
+  display: block;
+  height: 0.6rem;
+  margin-top: 0.15rem;
+  border-radius: 0 3px 3px 0;
+}
+@media (min-width: 60rem) {
+  .chips {
+    flex-wrap: wrap;
   }
-
-  header p:not(#stale) {
-    display: none;
+  .ranking td:nth-child(2) {
+    min-width: 12rem;
   }
-
-  .days {
-    margin-bottom: 0.5rem;
+  body {
+    display: grid;
+    grid-template: "rail main" 1fr "rail footer" auto / 11.5rem minmax(0, 1fr);
   }
-
-  .when {
-    font-size: 0.85rem;
+  .rail {
+    grid-area: rail;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    border: 0;
+    overflow-y: auto;
   }
-
-  /* Two rows: the cheapest hours, then the most expensive. */
-  .answer h2 {
-    font-size: clamp(1.1rem, 6vw, 1.75rem);
-    line-height: 1.25;
-    margin: 0.15rem 0 0.6rem;
+  main {
+    grid-area: main;
   }
-
-  .flag,
-  .afterwards {
-    margin-bottom: 0.6rem;
-    padding: 0.35rem 0.6rem;
-    font-size: 0.8rem;
-    line-height: 1.35;
+  footer {
+    grid-area: footer;
+    padding-inline: 1.75rem;
   }
-
-  .figures {
-    margin-bottom: 0.5rem;
+  .name {
+    padding: 1.1rem 1.1rem 1.2rem;
+    font-size: 1.1875rem;
+    line-height: 1.15;
   }
-
-  .figures strong {
-    font-size: 1.6rem;
+  nav {
+    flex-direction: column;
+    padding: 0;
   }
-
-  .figures dt {
-    line-height: 1.2;
-    min-height: 2.4em;
+  nav a {
+    padding: 0.5rem 1.1rem 0.5rem calc(1.1rem - 4px);
+    font-size: 1rem;
+    border: 0;
+    border-left: 4px solid transparent;
   }
-
-  .figures .note {
+  nav a[aria-current] {
+    background: var(--surface);
+  }
+  .foot {
+    position: fixed;
+    left: 0;
+    bottom: 0;
+    width: 11.5rem;
+    padding: 1.1rem 0.8rem;
     font-size: 0.75rem;
-    line-height: 1.2;
+    z-index: 6;
   }
-
-  .legend {
-    font-size: 0.75rem;
-    column-gap: 0.75rem;
+  .view {
+    padding: 1.25rem 1.75rem 3rem;
   }
-
-  .bars li {
-    grid-template-columns: minmax(0, 8.5rem) minmax(1.5rem, 1fr) 4.75rem;
-    gap: 0.5rem;
-    font-size: 0.8rem;
+  .beside {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 11.5rem;
+    gap: 0 1.75rem;
+  }
+  .beside .figures {
+    grid-template-columns: 1fr;
+    align-content: start;
+    gap: 1rem;
+    padding: 1.1rem 0 0;
+    border-top: 1px solid var(--line);
   }
 }
-
-noscript p {
-  padding: 1rem;
+@media (min-width: 75rem) {
+  .pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 2rem;
+  }
 }

@@ -1,28 +1,50 @@
 import { describe, expect, it } from "vitest";
 
 import { fixtures } from "../scripts/make-fixtures.ts";
-import type { Day, Forecasts, Leaderboard, Score, Scores, Status } from "../src/data.ts";
+import type { Day, Forecasts, Leaderboard, Score, Scores, Status, Values } from "../src/data.ts";
+import { cents, price } from "../src/format.ts";
 import {
   accuracy,
-  athensTime,
-  cents,
-  clock,
+  across,
+  athensLabel,
+  bins,
+  byDayHour,
+  candles,
   closerThanSimpleRule,
-  dayName,
+  clampDates,
+  combine,
+  inPeriod,
+  positions,
+  dailyMiss,
+  delivery,
   extremeWindows,
-  hourTicks,
+  fit,
+  hourMeans,
+  hourProfile,
   isStale,
-  latestFirst,
+  latest,
   modelName,
-  price,
-  QUARTER_MS,
+  oldestFirst,
   recentScores,
-  relativeDay,
   SAME_PRICE,
-  shownRows,
+  signed,
   staleLine,
   times,
+  total,
+  withGaps,
 } from "../src/logic.ts";
+import {
+  athensStamp,
+  athensTime,
+  clock,
+  dayName,
+  dayTicks,
+  QUARTER_MS,
+  relativeDay,
+  startOf,
+  timeTick,
+  timeTicks,
+} from "../src/time.ts";
 
 const forecasts = fixtures()["forecasts.json"] as Forecasts;
 const clockChanges = fixtures()["forecasts-clock-changes.json"] as Forecasts;
@@ -38,7 +60,7 @@ describe("Athens times", () => {
   });
 
   it("skip 03:00 in spring", () => {
-    expect(times(fixtureDay("2026-03-29")).map(athensTime)).not.toContain("03:00");
+    expect(times(fixtureDay("2026-03-29")).map((ms) => athensTime(ms))).not.toContain("03:00");
   });
 
   it("show the offset only for the hour that the clock shows twice", () => {
@@ -46,6 +68,8 @@ describe("Athens times", () => {
     const threes = all.filter((ms) => athensTime(ms) === "03:00");
     expect(threes.map((ms) => clock(all, ms))).toEqual(["03:00 GMT+3", "03:00 GMT+2"]);
     expect(clock(all, all[0] ?? 0)).toBe("01:00");
+    expect(athensStamp(threes[0] ?? 0)).toContain("GMT+3");
+    expect(athensStamp(all[0] ?? 0)).not.toContain("GMT");
   });
 
   it("do not shift a calendar day", () => {
@@ -53,19 +77,122 @@ describe("Athens times", () => {
   });
 
   it.each(["2026-03-29", "2026-10-25"])("give one axis label per hour on %s", (day) => {
-    for (const every of [4, 6]) {
-      const labels = hourTicks(times(fixtureDay(day)), every).map(athensTime);
+    const all = times(fixtureDay(day));
+    for (const room of [4, 30]) {
+      const labels = timeTicks(all[0] ?? 0, all.at(-1) ?? 0, room).map((ms) => timeTick(ms));
+      expect(labels.length).toBeLessThanOrEqual(room);
       expect(new Set(labels).size).toBe(labels.length);
     }
   });
 });
 
-describe("the fixture forecasts", () => {
-  it.each(allDays)("use data up to 10:00 Athens on the day before $day", (day) => {
-    const before = new Date(Date.parse(`${day.day}T00:00:00Z`) - 86_400_000);
-    expect(day.issued_at.slice(0, 10)).toBe(before.toISOString().slice(0, 10));
-    expect(athensTime(day.issued_at)).toBe("10:00");
-    expect(Date.parse(day.made_at)).toBeGreaterThanOrEqual(Date.parse(day.issued_at));
+describe("periods", () => {
+  it("start weeks on Monday", () => {
+    expect(startOf("2026-10-25", "week")).toBe("2026-10-19");
+    expect(startOf("2026-10-25", "quarter")).toBe("2026-10-01");
+  });
+
+  it("label days with what fits", () => {
+    const days = Array.from({ length: 90 }, (_, i) =>
+      new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10),
+    );
+    expect(dayTicks(days, 0, 89, 4).map((i) => days[i])).toEqual([
+      "2026-01-01",
+      "2026-02-01",
+      "2026-03-01",
+    ]);
+  });
+
+  it("bin days into months and summarise their prices", () => {
+    const over = bins(["2026-01-30", "2026-01-31", "2026-02-01"], "month");
+    expect(over).toEqual([
+      { start: "2026-01-01", from: 0, to: 2 },
+      { start: "2026-02-01", from: 2, to: 3 },
+    ]);
+    const price = {
+      open: [1, 2, null],
+      high: [9, 8, null],
+      low: [-1, 0, null],
+      close: [3, 4, null],
+      mean: [2, 4, null],
+      non_positive: [1, 1, null],
+    };
+    expect(candles(price, over)).toEqual([{ open: 1, close: 4, low: -1, high: 9, mean: 3 }, null]);
+    const hours: Values[] = [[1], [3], [null]];
+    expect(hourMeans(hours, over).map((day) => day[0])).toEqual([2, null]);
+  });
+});
+
+describe("delivery days", () => {
+  it("are Brussels days, an hour behind Athens", () => {
+    expect(delivery(Date.parse("2026-10-26T23:00:00Z"))).toEqual({ day: "2026-10-27", hour: 0 });
+    expect(delivery(Date.parse("2026-10-26T22:45:00Z"))).toEqual({ day: "2026-10-26", hour: 23 });
+    expect(athensLabel(23)).toBe("00:00");
+  });
+
+  it.each([
+    ["2026-03-29", 23],
+    ["2026-10-25", 24],
+  ])("give a heatmap column of %s with %i hours of values", (name, filled) => {
+    const day = fixtureDay(name);
+    const { days, cells } = byDayHour(times(day), day.points.map((p) => p.p50));
+    expect(days).toEqual([name]);
+    expect(cells[0]?.filter((v) => v !== null)).toHaveLength(filled);
+  });
+
+  it("average the same Athens hour of several days", () => {
+    const at = ["2026-10-26T23:00:00Z", "2026-10-27T23:00:00Z"].map((ts) => Date.parse(ts));
+    expect(hourProfile(at, [10, 30])[1]).toBe(20);
+  });
+
+  it("average the miss of each day", () => {
+    const at = ["2026-10-26T23:00:00Z", "2026-10-26T23:15:00Z"].map((ts) => Date.parse(ts));
+    expect(dailyMiss(at, [10, 30], [20, 25])).toEqual(new Map([["2026-10-27", 7.5]]));
+    expect(dailyMiss(at, [10, null], [null, 25]).size).toBe(0);
+  });
+});
+
+describe("columns", () => {
+  it("keep a value unknown where it is", () => {
+    expect(combine([5, null], [2, 2], (a, b) => a - b)).toEqual([3, null]);
+    expect(
+      across([
+        [1, null],
+        [3, null],
+      ]),
+    ).toEqual([2, null]);
+    expect(
+      total([
+        [1, null],
+        [3, null],
+      ]),
+    ).toEqual([4, null]);
+  });
+
+  it("split into what is above and below zero", () => {
+    expect(signed([-2, 3, null])).toEqual({ above: [0, 3, null], below: [-2, 0, null] });
+  });
+
+  it("leave an empty position where times are missing", () => {
+    expect(withGaps([0, QUARTER_MS, 5 * QUARTER_MS])).toEqual({
+      at: [0, QUARTER_MS, 2 * QUARTER_MS, 5 * QUARTER_MS],
+      index: [0, 1, undefined, 2],
+    });
+  });
+});
+
+describe("the trend", () => {
+  it("fits a line through the known pairs", () => {
+    const line = fit([1, 2, 3, null], [3, 5, 7, 100]);
+    expect(line?.slope).toBeCloseTo(2);
+    expect(line?.intercept).toBeCloseTo(1);
+    expect(line?.r).toBeCloseTo(1);
+    expect(line?.n).toBe(3);
+  });
+
+  it("is absent for a constant or for too few pairs", () => {
+    expect(fit([1, 1, 1], [1, 2, 3])).toBeUndefined();
+    expect(fit([1, 2], [1, 2])).toBeUndefined();
   });
 });
 
@@ -86,7 +213,7 @@ describe("relative days", () => {
   });
 });
 
-describe("prices", () => {
+describe("numbers", () => {
   it("turn EUR/MWh into cents per kWh", () => {
     expect(cents(100)).toBe("10.0");
   });
@@ -169,29 +296,13 @@ describe("the cheap and the expensive hours", () => {
   });
 });
 
-describe("the leaderboard", () => {
-  it("shows the best five, LEAR and the simple rule", () => {
-    expect(shownRows(rows, "average_full").map((r) => r.model)).toEqual([
-      "average_full",
-      "tabpfn_full",
-      "average",
-      "chronos",
-      "tabpfn",
-      "lear",
-      "epf_naive",
-    ]);
-  });
-
-  it("always shows the model in use", () => {
-    expect(shownRows(rows, "ridge_full").map((r) => r.model)).toContain("ridge_full");
-  });
-
-  it("gives readable names and keeps an unknown one", () => {
+describe("the models", () => {
+  it("have readable names and keep an unknown one", () => {
     expect(modelName("lear")).toBe("LEAR (benchmark)");
     expect(modelName("something_new")).toBe("something_new");
   });
 
-  it("compares with the simple rule only where it can", () => {
+  it("compare with the simple rule only where they can", () => {
     const row = (model: string) => rows.find((r) => r.model === model) as (typeof rows)[number];
     expect(closerThanSimpleRule(rows, row("average_full"))).toBe(43);
     expect(closerThanSimpleRule(rows, row("yesterday"))).toBeUndefined();
@@ -200,8 +311,8 @@ describe("the leaderboard", () => {
 });
 
 describe("ordering and accuracy", () => {
-  it("puts the latest day first", () => {
-    expect(latestFirst(forecasts.days)[0]?.day).toBe("2026-10-28");
+  it("puts the oldest day first", () => {
+    expect(oldestFirst([...forecasts.days].reverse())[0]?.day).toBe("2026-10-21");
   });
 
   it("keeps the scores of the 14 latest days", () => {
@@ -246,5 +357,99 @@ describe("the stale line", () => {
 
   it("treats a missing time as stale", () => {
     expect(isStale(null, now)).toBe(true);
+  });
+});
+
+describe("the latest days", () => {
+  const start = Date.parse("2026-10-20T22:00:00Z");
+  const day = (name: string, offset: number, live: boolean): Day => ({
+    day: name,
+    issued_at: "2026-10-19T07:00:00Z",
+    made_at: "2026-10-19T07:02:00Z",
+    live,
+    fallback: false,
+    points: Array.from({ length: 4 }, (_, i) => ({
+      ts: new Date(start + (offset + i) * QUARTER_MS).toISOString(),
+      p10: 1,
+      p50: 2,
+      p90: 3,
+    })),
+  });
+  const days = [day("2026-10-22", 4, true), day("2026-10-21", 0, false)];
+  const price = {
+    at: Array.from({ length: 6 }, (_, i) => start + i * QUARTER_MS),
+    values: [10, 11, 12, 13, 14, null],
+  };
+
+  it("never have the forecast of a day that was not forecast in advance beside a price", () => {
+    const line = latest(days, price);
+    expect(line.days.map((d) => d.priceOnly)).toEqual([true, false]);
+    for (const values of [line.p10, line.p50, line.p90]) {
+      expect(values.slice(0, 4)).toEqual([null, null, null, null]);
+    }
+    expect(line.p50.slice(4)).toEqual([2, 2, 2, 2]);
+    expect(line.hidden).toEqual([true, true, true, true, false, false, false, false]);
+    expect(line.actual).toEqual([10, 11, 12, 13, 14, null, null, null]);
+  });
+
+  it("have every forecast where there is no price", () => {
+    const line = latest(days);
+    expect(line.p50).toEqual(Array(8).fill(2));
+    expect(line.hidden).not.toContain(true);
+    expect(line.days.map((d) => [d.from, d.to, d.priceOnly])).toEqual([
+      [0, 3, false],
+      [4, 7, false],
+    ]);
+  });
+});
+
+describe("the date fields", () => {
+  const bounds: [string, string] = ["2026-01-01", "2026-03-31"];
+  const before: [string, string] = ["2026-02-01", "2026-02-07"];
+
+  it.each([
+    ["a valid range", ["2026-02-02", "2026-02-03"], 0, ["2026-02-02", "2026-02-03"]],
+    ["days outside the data", ["2025-01-01", "2027-01-01"], 0, ["2026-01-01", "2026-03-31"]],
+    ["an empty field", ["", "2026-02-03"], 0, ["2026-02-01", "2026-02-03"]],
+    ["From set after To", ["2026-03-01", "2026-02-07"], 0, ["2026-03-01", "2026-03-01"]],
+    ["To set before From", ["2026-02-01", "2026-01-15"], 1, ["2026-01-15", "2026-01-15"]],
+  ] as const)("correct %s", (_, asked, edited, expected) => {
+    expect(clampDates([...asked], edited, before, bounds)).toEqual(expected);
+  });
+
+  const days = {
+    starts: ["2026-01-01", "2026-01-01", "2026-01-02", "2026-01-09"],
+    ends: ["2026-01-01", "2026-01-01", "2026-01-02", "2026-01-09"],
+  };
+
+  it("find the positions of a range, and the nearest day where it has none", () => {
+    expect(positions(days, ["2026-01-01", "2026-01-02"])).toEqual([0, 2]);
+    expect(positions(days, ["2026-01-03", "2026-01-04"])).toEqual([2, 2]);
+    expect(positions(days, ["2026-01-07", "2026-01-08"])).toEqual([3, 3]);
+  });
+
+  const periods: [string, string][] = [
+    ["2026-01-01", "2026-06-30"],
+    ["2026-10-31", "2026-12-29"],
+  ];
+
+  it("choose the period of the date that was set", () => {
+    expect(inPeriod(["2026-03-15", "2026-12-29"], 0, periods)).toEqual({
+      period: 0,
+      dates: ["2026-03-15", "2026-06-30"],
+    });
+    expect(inPeriod(["2026-03-15", "2026-11-02"], 1, periods)).toEqual({
+      period: 1,
+      dates: ["2026-10-31", "2026-11-02"],
+    });
+  });
+
+  it("go to the nearest day with data, and say which date has none", () => {
+    expect(inPeriod(["2026-07-05", "2026-07-05"], 1, periods)).toEqual({
+      period: 0,
+      dates: ["2026-06-30", "2026-06-30"],
+      missed: "2026-07-05",
+    });
+    expect(inPeriod(["2026-10-20", "2026-10-20"], 0, periods).dates).toEqual(["2026-10-31", "2026-10-31"]);
   });
 });
