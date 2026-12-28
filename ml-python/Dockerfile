@@ -2,7 +2,7 @@
 # make jobs-build (TORCH=cpu or gpu). It is never pushed to a registry.
 ARG TORCH=cpu
 
-FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
+FROM astral/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
 
 # The scheduler, and a check of the crontab. `make lint-image` builds only this stage.
 FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS schedule

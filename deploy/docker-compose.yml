@@ -22,7 +22,7 @@ services:
       retries: 10
 
   migrate:
-    image: ghcr.io/amacneil/dbmate:2.39.0@sha256:cf738768465232029c7f74bf0512f8e7d3a50e074ee59dcdc36843b5916b46a4
+    image: amacneil/dbmate:2.39.0@sha256:cf738768465232029c7f74bf0512f8e7d3a50e074ee59dcdc36843b5916b46a4
     depends_on:
       db:
         condition: service_healthy

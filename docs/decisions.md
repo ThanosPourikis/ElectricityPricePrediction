@@ -695,3 +695,14 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Alternatives: one file per day (a year of one chart would take 365 requests); keeping `forecasts.json` for the latest days beside the live files (two layouts for the same numbers).
 - Evidence: integration tests of each rule with and without the flag, of days of two years and of both clock changes. A year of one model is 35,040 quarter-hours in at most five arrays, the size of a model file (below 1.5 MB).
 - Revisit when: a live file grows past 1.5 MB, or a model is added to or leaves the daily run, which changes the days that the ranking has in common.
+
+### DEC-065: dbmate and uv images from Docker Hub
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: deploy
+- Context: the images came from ghcr.io. On the home server Docker sends its saved ghcr.io login with every request, and ghcr.io refuses even public images when that login has expired, so the build on Coolify (DEC-054) failed. The login belongs to other projects.
+- Decision: take `amacneil/dbmate` and `astral/uv` from Docker Hub, where the projects publish the same images: the pinned digests did not change. This replaces the registry named in the dbmate decision.
+- Alternatives: renew the login (it expires again, and this project needs no private image); vendoring the binaries (one more thing to update by hand).
+- Evidence: both digests resolve on Docker Hub without a login.
+- Revisit when: a project stops publishing there, or the pull limit of Docker Hub is reached.
