@@ -44,7 +44,7 @@ lint: ## Lint, format check and type check (and shellcheck for the scripts)
 	$(RUN) ruff check .
 	$(RUN) ruff format --check .
 	$(RUN) ty check
-	uvx --from shellcheck-py@0.12.0.1 shellcheck -x deploy/*.sh deploy/backup/*.sh deploy/colab/*.sh
+	uvx --from shellcheck-py@0.12.0.1 shellcheck -x deploy/*.sh deploy/backup/*.sh deploy/colab/*.sh deploy/coolify/*.sh
 
 fmt: ## Apply formatting and autofixes
 	$(RUN) ruff format .

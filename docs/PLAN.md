@@ -75,7 +75,7 @@ scheduler (supercronic) ─► epp ingest | forecast | score | train | export
 - Every job is an `epp` CLI command that runs, writes to Postgres and exits (DEC-013). Nothing listens on a port.
 - Postgres is the only store and the only interface between jobs. Model artifacts are files on a volume, referenced from the model registry table (DEC-015).
 - The site is static: `epp export` writes versioned JSON after each forecast and score, and the frontend reads only that JSON (DEC-014). The database is never reachable from outside the host.
-- The maintainer's home server runs Postgres, the scheduler, a static file server and `cloudflared` with Docker Compose (DEC-019). Only the static site is reachable from the internet, through the Cloudflare Tunnel. A failed or missed job raises an alert.
+- The maintainer's home server runs Postgres, the scheduler, a static file server and `cloudflared` with Docker Compose (DEC-019), deployed by Coolify (DEC-054). Only the static site is reachable from the internet, through the Cloudflare Tunnel. A failed or missed job raises an alert.
 - **Not used:** gRPC, a Go API, a reverse proxy of our own, MLflow, Feast, Redis, Garage, Evidently. Each decision record names when to reconsider.
 
 ## Runtime budget (measured 2026-12-14)
@@ -87,7 +87,7 @@ The jobs share the maintainer's home server with other services, so they must st
 - **Jobs:** one at a time (the scheduler never overlaps them), each capped at 3 GB of RAM and 4 CPU threads, at low CPU priority so the other services keep theirs. Ingest, forecast, score and export take a few hundred MB and exit.
 - **Training:** the weekly retrain runs at night inside the same 3 GB and 4-thread cap. A model that cannot train in that budget within about an hour is not promoted, whatever its accuracy (Phase 4 records each model's training time and peak memory next to its scores).
 - **Disk:** data, the source file cache and model artifacts go on the pool with free space, not the root pool.
-- **Network:** the stack publishes no port on the host; the site goes out only through the Cloudflare Tunnel (Phase 7).
+- **Network:** the stack publishes no port on an outside interface. Until the Cloudflare Tunnel of Phase 7, the web server listens on the loopback interface only and is reached through Tailscale (DEC-054).
 
 ## Forecasting problem (confirmed in Phase 2)
 
@@ -276,6 +276,7 @@ Each phase follows the workflow above, and each has a "done" check that an agent
 - **Network isolation:** two Docker networks. `edge` holds `cloudflared` and the static server; `internal` (with `internal: true`, so no internet route) holds Postgres and the jobs, except that the jobs container also has egress to fetch HEnEx, ADMIE and Open-Meteo. The static server and `cloudflared` cannot reach Postgres. Postgres publishes no port on the host in production.
 - **Static server:** an unprivileged web server image pinned by digest, serving the built site and the export volume, mounted read-only. Read-only root filesystem, non-root user, `cap_drop: [ALL]`, `no-new-privileges`, memory and process limits, only `GET` and `HEAD`, no directory listing. Security headers: CSP (`default-src 'self'`), `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, `frame-ancestors 'none'`; HSTS is set where TLS ends (Cloudflare), not by this server.
 - **Built (the static server, DEC-045):** the `web` service of `deploy/docker-compose.yml` on the `edge` network, published on 127.0.0.1 only. The tunnel, TLS and HSTS are not set up. When `cloudflared` joins `edge`, decide whether the loopback port stays.
+- **Built (the daily run on Coolify, DEC-054):** [deploy/coolify/](../deploy/coolify/README.md). Coolify builds the images on the home server from the public repository, the passwords are Coolify variables, and the web server is on 127.0.0.1:8092 behind Tailscale. Images built by CI, Docker secrets for the owner password, the tunnel and alerts are not built.
 - **Cloudflare settings:** always HTTPS, minimum TLS 1.2, the free managed WAF rules, a rate-limiting rule, Bot Fight Mode, caching of the JSON with a short TTL. A Cloudflare API token, if one is needed, is scoped to that one zone and tunnel.
 - **Jobs and database:** the ml-python image runs as non-root with a read-only root filesystem and only its data, models and logs volumes writable; no Docker socket mounted. Postgres uses `scram-sha-256`; the jobs connect as a role that can read and insert but owns nothing, and migrations run as a separate owner role. Passwords are Docker secrets.
 - **Images and updates:** on merge to `main`, CI builds the ml-python image, scans it (Trivy) and pushes it to GHCR; the host pulls a tagged release by digest. Dependabot or Renovate keeps base images and compose digests current. No image is built on the host.

@@ -39,10 +39,13 @@ RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked
 FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 # libgomp1 for LightGBM and XGBoost. /var/lib/epp takes the data volume and /srv/data the export
 # volume: an empty volume copies this owner. openssh-client is for EPP_FORECAST_ON=desktop, and ssh
-# needs the user in /etc/passwd. /var/lib/colab-login takes the volume of the Colab login.
+# needs the user in /etc/passwd. /var/lib/colab-login takes the volume of the Colab login. The pip of
+# the base image is not used (uv installed the packages) and carries its own libraries, so it is
+# removed.
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends libgomp1 openssh-client tzdata \
     && rm -rf /var/lib/apt/lists/* \
+    && rm -rf /usr/local/lib/python*/site-packages/pip* /usr/local/bin/pip* \
     && groupadd --gid 10001 epp \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /tmp epp \
     && install -d -o 10001 -g 10001 -m 755 /var/lib/epp /srv/data \
@@ -55,8 +58,10 @@ COPY --from=schedule /usr/local/bin/supercronic /usr/local/bin/supercronic
 COPY --from=build /app /app
 COPY schemas /app/schemas
 COPY --from=schedule /app/crontab /app/crontab
-# The commit of the code, which every stored forecast records. The build fails without it.
-ARG GIT_SHA
+# The commit of the code, which every stored forecast records. The build fails without it. The
+# make targets pass GIT_SHA; Coolify passes SOURCE_COMMIT (deploy/coolify/).
+ARG SOURCE_COMMIT
+ARG GIT_SHA=${SOURCE_COMMIT}
 ARG GIT_DIRTY
 RUN test -n "${GIT_SHA}" && test -n "${GIT_DIRTY}"
 ENV PATH="/app/.venv/bin:${PATH}" \
