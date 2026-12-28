@@ -55,6 +55,7 @@ class Database:
 
     url: str
     dbmate: Callable[[str], int]
+    container: str
 
 
 @pytest.fixture(scope="session")
@@ -100,7 +101,8 @@ def database() -> Iterator[Database]:
             assert dbmate("up") == 0
             host = postgres.get_container_host_ip()
             port = postgres.get_exposed_port(5432)
-            yield Database(f"postgresql://epp:{_DB_PASSWORD}@{host}:{port}/epp", dbmate)
+            url = f"postgresql://epp:{_DB_PASSWORD}@{host}:{port}/epp"
+            yield Database(url, dbmate, postgres.get_wrapped_container().id)
 
 
 @pytest.fixture
