@@ -5,7 +5,6 @@ import time as clock
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -41,12 +40,12 @@ from epp.ingest.admie import ATHENS
 from epp.ingest.openmeteo import SERIES_IDS, OpenMeteoClient, series_id
 from epp.ingest.web import make_session
 from epp.models import chronos, ddnn, ddnn_net, tabpfn, trees
+from epp.store.observations import Connection as Conn
 from epp.store.observations import Snapshot, read_as_of, read_known_at_issue, write_issued
 from epp.timegrid import MARKET_TZ, Point, day_bounds, days_between, issue_time
 
 pytestmark = pytest.mark.integration
 
-Conn = psycopg.Connection[tuple[Any, ...]]
 
 PRICE = henex.SERIES_ID
 LOAD = "admie.load_forecast"

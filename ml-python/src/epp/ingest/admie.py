@@ -12,10 +12,11 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from io import BytesIO
-from typing import Any, Final
+from typing import Final
 from zoneinfo import ZoneInfo
 
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 
 from epp.errors import EppError
@@ -54,7 +55,7 @@ class ListedFile:
     published: datetime
 
 
-def fetch_listing(session: LimitedSession, category: str, start: date, end: date) -> list[Any]:
+def fetch_listing(session: LimitedSession, category: str, start: date, end: date) -> list[object]:
     params: dict[str, str | int] = {
         "dateStart": start.isoformat(),
         "dateEnd": end.isoformat(),
@@ -69,7 +70,7 @@ def fetch_listing(session: LimitedSession, category: str, start: date, end: date
         if not isinstance(body, list):
             msg = f"ADMIE listing for {category} is not a list"
             raise AdmieError(msg)
-        return body
+        return list[object](body)
     msg = f"ADMIE answered {LISTING_ATTEMPTS} times without JSON for {category} {start} to {end}"
     raise AdmieError(msg)
 
@@ -85,6 +86,9 @@ def list_files(session: LimitedSession, category: str, start: date, end: date) -
     while chunk_start < end:
         chunk_end = min(chunk_start + CHUNK, end)
         for item in fetch_listing(session, category, chunk_start, chunk_end - timedelta(days=1)):
+            if not isinstance(item, dict):
+                msg = f"unexpected ADMIE listing entry for {category}: {item!r}"
+                raise AdmieError(msg)
             try:
                 day = datetime.strptime(item["file_fromdate"], "%d.%m.%Y").date()  # noqa: DTZ007
                 local = datetime.strptime(item["file_published"], "%d.%m.%Y %H:%M")  # noqa: DTZ007
@@ -323,7 +327,7 @@ def _total_row(sheet: pd.DataFrame, start: int, section: str) -> int:
     return int(ends[0])
 
 
-def _unit_sums(sheet: pd.DataFrame, section: str, day: date) -> np.ndarray[Any, Any]:
+def _unit_sums(sheet: pd.DataFrame, section: str, day: date) -> npt.NDArray[np.float64]:
     """Return, per interval, the sum of the unit rows of a section that ends at "Total System".
 
     A row with neither a unit name nor values is blank and skipped. Some files hold one row of
@@ -341,7 +345,7 @@ def _unit_sums(sheet: pd.DataFrame, section: str, day: date) -> np.ndarray[Any, 
     return numbers.sum(axis=0).to_numpy(dtype=float)
 
 
-def _named_row(sheet: pd.DataFrame, section: str, name: str, day: date) -> np.ndarray[Any, Any]:
+def _named_row(sheet: pd.DataFrame, section: str, name: str, day: date) -> npt.NDArray[np.float64]:
     """Return, per interval, the row ``name`` of a section that ends at "Total System"."""
     start = _section_start(sheet, section)
     count = _check_labels(sheet, start, day, section)
@@ -357,11 +361,11 @@ def _named_row(sheet: pd.DataFrame, section: str, name: str, day: date) -> np.nd
 
 def _reserve_sums(
     sheet: pd.DataFrame, day: date
-) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
     """Return the upward and downward reserve per interval: FCR + aFRR + mFRR of each."""
     start = _section_start(sheet, RESERVE_SECTION)
     count = _check_labels(sheet, start, day, RESERVE_SECTION)
-    found: dict[tuple[str, str], np.ndarray[Any, Any]] = {}
+    found: dict[tuple[str, str], npt.NDArray[np.float64]] = {}
     direction = ""
     for row in range(start + 1, len(sheet)):
         if sheet.iat[row, 0] in ("Up", "Down"):

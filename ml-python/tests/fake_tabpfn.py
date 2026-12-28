@@ -7,7 +7,6 @@ the wrong order on purpose, so the sorting is exercised.
 """
 
 from dataclasses import dataclass
-from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -33,12 +32,14 @@ class FakeRegressor:
         self.calls: list[Call] = []
         self._fitted: tuple[Floats, Floats] | None = None
 
-    def fit(self, x: Any, y: Any) -> FakeRegressor:
+    def fit(self, x: npt.NDArray[np.float32], y: npt.NDArray[np.float32]) -> FakeRegressor:
         """Take the context."""
         self._fitted = (np.array(x, dtype=np.float64), np.array(y, dtype=np.float64))
         return self
 
-    def predict(self, x: Any, *, output_type: str, quantiles: list[float]) -> list[Floats]:
+    def predict(
+        self, x: npt.NDArray[np.float32], *, output_type: str, quantiles: list[float]
+    ) -> list[Floats]:
         """Return one array per quantile, each with a value per row of ``x``."""
         assert self._fitted is not None
         context, price = self._fitted

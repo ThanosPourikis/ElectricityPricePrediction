@@ -6,10 +6,9 @@ Each test stores a history, reads it, then rewrites the future and reads again.
 from collections.abc import Callable, Iterable
 from datetime import date, datetime, timedelta
 from functools import partial
-from typing import Any, LiteralString
+from typing import LiteralString
 
 import pandas as pd
-import psycopg
 import pytest
 from fake_chronos import FakePipeline
 from fake_tabpfn import FakeRegressor
@@ -26,12 +25,12 @@ from epp.ingest import admie, openmeteo
 from epp.ingest.availability import available_at
 from epp.ingest.henex import SERIES_ID as PRICE
 from epp.models import SPECS, chronos, ddnn, ddnn_net, lear, tabpfn, trees
+from epp.store.observations import Connection as Conn
 from epp.store.observations import read_known_at_issue, write_issued
 from epp.timegrid import MARKET_TZ, Point, day_bounds, days_between, issue_time
 
 pytestmark = pytest.mark.integration
 
-Conn = psycopg.Connection[tuple[Any, ...]]
 
 LOAD = "admie.load_forecast"
 # A normal day, both clock changes, and the first day of 15 minute prices.
@@ -179,7 +178,7 @@ def test_later_vintages_change_no_feature_forecast_or_band(
 
 
 def _changed(
-    conn: Conn, day: date, where: LiteralString, params: tuple[Any, ...]
+    conn: Conn, day: date, where: LiteralString, params: tuple[object, ...]
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Return the Chronos-2 forecast of ``day`` before and after a change of the rows ``where``.
 

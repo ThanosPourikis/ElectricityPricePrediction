@@ -8,7 +8,6 @@ rolled back.
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any
 
 import pandas as pd
 import psycopg
@@ -55,7 +54,7 @@ def insert_run(
     record: RunRecord,
     scores: pd.DataFrame,
     intervals: pd.DataFrame,
-    configs: Mapping[str, Mapping[str, Any]],
+    configs: Mapping[str, Mapping[str, object]],
 ) -> int:
     """Insert a run, its scores and its model configs. Returns the run id.
 

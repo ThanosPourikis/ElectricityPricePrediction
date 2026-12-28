@@ -12,7 +12,7 @@ count and the deterministic settings of the libraries.
 
 from dataclasses import dataclass
 from datetime import date
-from typing import Any, Final, Literal
+from typing import Final, Literal, TypedDict
 
 import lightgbm
 import numpy as np
@@ -40,7 +40,39 @@ Library = Literal["xgboost", "lightgbm"]
 Floats = npt.NDArray[np.float64]
 Model = XGBRegressor | LGBMRegressor
 
-XGBOOST: Final[dict[str, Any]] = {
+
+class _XgboostSettings(TypedDict):
+    objective: str
+    eval_metric: str
+    tree_method: Literal["hist"]
+    grow_policy: Literal["lossguide"]
+    max_depth: int
+    max_leaves: int
+    learning_rate: float
+    min_child_weight: float
+    subsample: float
+    colsample_bytree: float
+    random_state: int
+    n_jobs: int
+
+
+class _LightgbmSettings(TypedDict):
+    objective: str
+    metric: str
+    num_leaves: int
+    learning_rate: float
+    min_child_samples: int
+    subsample: float
+    subsample_freq: int
+    colsample_bytree: float
+    random_state: int
+    n_jobs: int
+    deterministic: bool
+    force_row_wise: bool
+    verbose: int
+
+
+XGBOOST: Final[_XgboostSettings] = {
     "objective": "reg:absoluteerror",
     "eval_metric": "mae",
     "tree_method": "hist",
@@ -54,7 +86,7 @@ XGBOOST: Final[dict[str, Any]] = {
     "random_state": SEED,
     "n_jobs": THREADS,
 }
-LIGHTGBM: Final[dict[str, Any]] = {
+LIGHTGBM: Final[_LightgbmSettings] = {
     "objective": "l1",
     "metric": "l1",
     "num_leaves": LEAVES,
@@ -94,7 +126,7 @@ SPECS: Final = {
 }
 
 
-def settings(spec: TreeSpec) -> dict[str, Any]:
+def settings(spec: TreeSpec) -> dict[str, object]:
     """Return every fixed setting of the library of ``spec``, for the record of a run."""
     fixed = XGBOOST if spec.library == "xgboost" else LIGHTGBM
     return {**fixed, "max_trees": MAX_TREES, "patience": PATIENCE}

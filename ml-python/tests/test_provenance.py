@@ -21,6 +21,13 @@ from epp.backtest.provenance import (
 from epp.models import SPECS, ridge
 
 
+def _settings(config: dict[str, object]) -> dict[str, object]:
+    """Return the fixed settings in a model config."""
+    settings = config["settings"]
+    assert isinstance(settings, dict)
+    return {str(key): value for key, value in settings.items()}
+
+
 def _frames() -> dict[str, pd.DataFrame | pd.Series]:
     ts = pd.date_range("2025-06-11", periods=4, freq="15min", tz="UTC")
     inputs = pd.DataFrame(
@@ -144,7 +151,7 @@ def test_the_model_config_of_a_ddnn_has_its_kind_fixed_settings_seeds_and_device
     config = model_config(SPECS["ddnn_long"])
     assert config["kind"] == "ddnn"
     assert config["train_days"] == 1460
-    settings = config["settings"]
+    settings = _settings(config)
     assert settings["seeds"] == [0, 1, 2, 3]
     assert settings["members"] == 4
     assert settings["max_epochs"] == 1500
@@ -156,7 +163,7 @@ def test_the_model_config_of_chronos_has_the_weights_the_context_and_the_device(
     config = model_config(SPECS["chronos"])
     assert config["kind"] == "chronos"
     assert config["groups"] == ("base",)
-    settings = config["settings"]
+    settings = _settings(config)
     assert settings["model"] == "amazon/chronos-2"
     assert settings["revision"] == "95a9710e2596287d08352589f42634fa5abdf0a7"
     assert settings["context_length"] == 8064
@@ -168,10 +175,10 @@ def test_the_model_config_of_tabpfn_has_the_weights_the_context_and_the_device()
     config = model_config(SPECS["tabpfn_full"])
     assert config["kind"] == "tabpfn"
     assert config["groups"] == ridge.SPECS["ridge_full"].groups
-    settings = config["settings"]
+    settings = _settings(config)
     assert settings["model"] == "Prior-Labs/TabPFN-v2-reg"
     assert settings["revision"] == "02a44705ff7790b50cded404bc59adb94da456a1"
-    assert settings["sha256"].startswith("2ab5a07d")
+    assert str(settings["sha256"]).startswith("2ab5a07d")
     assert settings["context_days"] == 365
     assert settings["seed"] == 0
     assert settings["device"] == "cpu"
@@ -190,16 +197,18 @@ def test_the_model_config_of_a_tree_model_has_its_kind_library_and_fixed_setting
     assert config["library"] == "xgboost"
     assert config["groups"] == ("base", "henex")
     assert config["train_days"] == 730
-    assert config["settings"]["objective"] == "reg:absoluteerror"
-    assert config["settings"]["random_state"] == 0
-    assert config["settings"]["max_trees"] == 2000
-    assert config["settings"]["patience"] == 50
+    trees = _settings(config)
+    assert trees["objective"] == "reg:absoluteerror"
+    assert trees["random_state"] == 0
+    assert trees["max_trees"] == 2000
+    assert trees["patience"] == 50
     other = model_config(SPECS["lightgbm"])
     assert (other["kind"], other["library"]) == ("trees", "lightgbm")
-    assert other["settings"]["objective"] == "l1"
-    assert other["settings"]["deterministic"] is True
-    assert other["settings"]["random_state"] == 0
-    assert other["settings"]["n_jobs"] == 4
+    other_trees = _settings(other)
+    assert other_trees["objective"] == "l1"
+    assert other_trees["deterministic"] is True
+    assert other_trees["random_state"] == 0
+    assert other_trees["n_jobs"] == 4
     json.dumps(config)
     json.dumps(other)
 

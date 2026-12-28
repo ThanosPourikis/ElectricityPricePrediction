@@ -7,10 +7,11 @@ order on purpose, so the sorting is exercised.
 """
 
 from dataclasses import dataclass
-from typing import Any
 
 import numpy as np
 import numpy.typing as npt
+
+from epp.models.chronos import Item
 
 Floats = npt.NDArray[np.float64]
 
@@ -35,7 +36,7 @@ class FakePipeline:
 
     def predict_quantiles(
         self,
-        inputs: list[dict[str, Any]],
+        inputs: list[Item],
         prediction_length: int,
         quantile_levels: list[float],
         context_length: int,

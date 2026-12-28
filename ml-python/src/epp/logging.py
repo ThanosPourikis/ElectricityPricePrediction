@@ -5,7 +5,7 @@ import logging
 import logging.handlers
 import sys
 from datetime import UTC, datetime
-from typing import Any, Final, override
+from typing import Final, override
 
 from pydantic import SecretStr
 
@@ -54,7 +54,7 @@ class JsonFormatter(logging.Formatter):
 
     @override
     def format(self, record: logging.LogRecord) -> str:
-        payload: dict[str, Any] = {
+        payload: dict[str, object] = {
             "ts": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
             "level": record.levelname,
             "logger": record.name,

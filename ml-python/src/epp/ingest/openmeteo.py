@@ -8,7 +8,7 @@ import logging
 import math
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Final
+from typing import Final
 
 import requests
 
@@ -129,18 +129,28 @@ def parse_run(document: str | bytes, run: datetime) -> dict[str, list[Point]]:
     return result
 
 
-def _parse_location(city: City, location: Any, run: datetime) -> dict[str, list[Point]]:
-    hourly = location["hourly"]
+def _number(value: object) -> float:
+    if not isinstance(value, int | float | str):
+        raise TypeError
+    return float(value)
+
+
+def _parse_location(city: City, location: object, run: datetime) -> dict[str, list[Point]]:
+    # A wrong type raises TypeError, which the caller reports as a malformed field.
+    if not isinstance(location, dict) or not isinstance(hourly := location["hourly"], dict):
+        raise TypeError
     times = [datetime.fromisoformat(t).replace(tzinfo=UTC) for t in hourly["time"]]
     result: dict[str, list[Point]] = {}
     for variable in VARIABLES:
         values = hourly[variable]
+        if not isinstance(values, list):
+            raise TypeError
         shift = timedelta(hours=1) if variable in PRECEDING_HOUR_MEANS else timedelta()
         if len(values) != len(times):
             msg = f"run {run.isoformat()}: {city.name} {variable} has the wrong length"
             raise OpenMeteoError(msg)
         points = [
-            Point(ts - shift, float(v), 60)
+            Point(ts - shift, _number(v), 60)
             for ts, v in zip(times, values, strict=True)
             if v is not None
         ]

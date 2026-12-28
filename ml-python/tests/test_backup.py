@@ -6,11 +6,11 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
-from typing import Any
 
 import psycopg
 import pytest
 from conftest import REPO_ROOT, Database
+from psycopg.rows import TupleRow
 
 pytestmark = pytest.mark.integration
 
@@ -27,7 +27,7 @@ def _run(script: str, **env: str) -> subprocess.CompletedProcess[str]:
 
 
 @pytest.fixture
-def source(database: Database, conn: psycopg.Connection[tuple[Any, ...]]) -> Database:
+def source(database: Database, conn: psycopg.Connection[TupleRow]) -> Database:
     """The disposable database with a few observations."""
     conn.execute(
         """

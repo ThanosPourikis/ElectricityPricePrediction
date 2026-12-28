@@ -2,7 +2,7 @@
 
 import warnings
 from datetime import date, timedelta
-from typing import Any
+from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -199,11 +199,15 @@ def test_the_shared_work_gives_the_penalties_and_forecasts_of_one_fit_per_slot(
     features, target, slots, days = features[keep], target[keep], slots[keep], days[keep]
     alphas: list[float] = []
 
-    def recording(**settings: Any) -> Any:
-        model = LassoLarsIC(**settings)
+    def recording(
+        *, criterion: Literal["aic"], precompute: np.ndarray, noise_variance: float
+    ) -> LassoLarsIC:
+        model = LassoLarsIC(
+            criterion=criterion, precompute=precompute, noise_variance=noise_variance
+        )
         fit = model.fit
 
-        def fit_and_record(x: np.ndarray, y: np.ndarray) -> Any:
+        def fit_and_record(x: np.ndarray, y: np.ndarray) -> LassoLarsIC:
             alphas.append(float(fit(x, y).alpha_))
             return model
 

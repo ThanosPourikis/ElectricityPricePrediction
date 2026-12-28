@@ -22,7 +22,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from statistics import NormalDist
-from typing import Any, Final
+from typing import Final
 
 import numpy as np
 import numpy.typing as npt
@@ -128,7 +128,7 @@ def require_torch() -> None:
         raise TorchMissingError(msg)
 
 
-def settings() -> dict[str, Any]:
+def settings() -> dict[str, object]:
     """Return every fixed setting and the device of a DDNN, for the record of a run."""
     require_torch()
     from epp.models import ddnn_net  # noqa: PLC0415

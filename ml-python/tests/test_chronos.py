@@ -13,7 +13,7 @@ import sys
 import types
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any, override
+from typing import override
 
 import httpx2
 import numpy as np
@@ -234,8 +234,16 @@ def test_85_days_hold_a_context_whatever_the_clock_changes_and_84_may_not(
 def test_a_forecast_that_is_not_a_number_is_an_error() -> None:
     class Broken(FakePipeline):
         @override
-        def predict_quantiles(self, *args: Any, **kwargs: Any) -> tuple[list[Any], None]:
-            quantiles, _ = super().predict_quantiles(*args, **kwargs)
+        def predict_quantiles(
+            self,
+            inputs: list[chronos.Item],
+            prediction_length: int,
+            quantile_levels: list[float],
+            context_length: int,
+        ) -> tuple[list[chronos.Floats], None]:
+            quantiles, _ = super().predict_quantiles(
+                inputs, prediction_length, quantile_levels, context_length
+            )
             quantiles[0][0, 3, 1] = np.nan
             return quantiles, None
 
@@ -274,11 +282,11 @@ def test_the_loader_downloads_once_pinned_without_a_token_and_then_stays_offline
 ) -> None:
     import torch  # noqa: PLC0415
 
-    seen: list[dict[str, Any]] = []
+    seen: list[dict[str, object]] = []
 
     class Loaded:
         @staticmethod
-        def from_pretrained(name: str, **kwargs: Any) -> str:
+        def from_pretrained(name: str, **kwargs: object) -> str:
             seen.append({"name": name, **kwargs})
             return "pipeline"
 
@@ -286,7 +294,7 @@ def test_the_loader_downloads_once_pinned_without_a_token_and_then_stays_offline
     monkeypatch.setenv("EPP_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HF_HUB_DISABLE_TELEMETRY", "0")
     chronos.load_pipeline.cache_clear()
-    loaded: Any = chronos.load_pipeline()
+    loaded: object = chronos.load_pipeline()
     assert loaded == "pipeline"
     assert os.environ["HF_HUB_DISABLE_TELEMETRY"] == "1"
     assert seen == [
