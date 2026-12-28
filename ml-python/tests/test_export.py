@@ -6,10 +6,11 @@ import stat
 from contextlib import nullcontext
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from epp import cli
-from epp.jobs import export
+from epp.jobs import charts, export
 
 STATUS = {
     "schema_version": 1,
@@ -110,3 +111,35 @@ def test_export_passes_the_directory_and_the_flag(
     assert cli.main(["export", "--output", "site", *flags]) == 0
     assert cli.main(["export", "--output", "site", *flags, *runs]) == 0
     assert calls == [(Path("site"), wanted, []), (Path("site"), wanted, [Path("a"), Path("b")])]
+
+
+def test_numbers_are_rounded_and_whole_ones_have_no_decimals() -> None:
+    values = pd.Series([1.234, 5.0, -0.001, float("nan")])
+    assert json.dumps(charts._numbers(values, 2)) == "[1.23, 5, 0, null]"
+
+
+@pytest.mark.parametrize(
+    ("with_actuals", "all_models", "stale"),
+    [
+        (False, False, {"market-daily", "model-epf_naive", "model-lear"}),
+        (False, True, {"market-daily", "model-epf_naive", "model-lear", "model-ridge"}),
+        (True, False, set()),
+        (True, True, {"model-epf_naive", "model-lear", "model-ridge"}),
+    ],
+)
+def test_the_stale_files(
+    tmp_path: Path, with_actuals: bool, all_models: bool, stale: set[str]
+) -> None:
+    for name, text in {
+        "market-daily": "{}",
+        "model-errors": "{}",
+        "model-epf_naive": "{}",
+        "model-lear": '{"actual":[1]}',
+        "model-ridge": "{}",
+        "model-written": "{}",
+    }.items():
+        (tmp_path / f"{name}.json").write_text(text)
+    found = export._stale(
+        tmp_path, {"model-written": ""}, with_actuals=with_actuals, all_models=all_models
+    )
+    assert {path.stem for path in found} == stale

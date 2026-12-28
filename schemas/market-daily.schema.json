@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "One row per delivery day (Brussels) from 2020-11-01: price in EUR/MWh over its quarter-hours, mean MW of the load, fuels and borders. price_by_hour is [day][Brussels wall-clock hour 0 to 23]: null for the spring hour that does not exist, the mean of both for the autumn hour that occurs twice. Written only with --with-actuals.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "generated_at",
+    "days",
+    "price",
+    "series",
+    "price_by_hour"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "generated_at": {
+      "$ref": "#/$defs/utc"
+    },
+    "days": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "date"
+      }
+    },
+    "price": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "open",
+        "high",
+        "low",
+        "close",
+        "mean",
+        "non_positive"
+      ],
+      "properties": {
+        "open": {
+          "$ref": "#/$defs/values"
+        },
+        "high": {
+          "$ref": "#/$defs/values"
+        },
+        "low": {
+          "$ref": "#/$defs/values"
+        },
+        "close": {
+          "$ref": "#/$defs/values"
+        },
+        "mean": {
+          "$ref": "#/$defs/values"
+        },
+        "non_positive": {
+          "$ref": "#/$defs/values"
+        }
+      }
+    },
+    "series": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "label",
+          "unit",
+          "group",
+          "values"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "group": {
+            "enum": [
+              "load",
+              "mix",
+              "border"
+            ]
+          },
+          "values": {
+            "$ref": "#/$defs/values"
+          }
+        }
+      }
+    },
+    "price_by_hour": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/number"
+        },
+        "minItems": 24,
+        "maxItems": 24
+      }
+    }
+  },
+  "$defs": {
+    "utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "number": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "values": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/number"
+      }
+    }
+  }
+}

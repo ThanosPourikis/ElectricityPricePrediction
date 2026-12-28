@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The market series of the last 60 delivery days with data, every 15 minutes. ts and each values array have the same length. Forecast and weather series are as known at the issue time of their day. Groups price, mix, border and the HEnEx load are there only with --with-actuals.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "generated_at",
+    "ts",
+    "series"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "generated_at": {
+      "$ref": "#/$defs/utc"
+    },
+    "ts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/utc"
+      }
+    },
+    "series": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "label",
+          "unit",
+          "group",
+          "values"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "group": {
+            "enum": [
+              "price",
+              "load",
+              "mix",
+              "border",
+              "forecast",
+              "system",
+              "weather"
+            ]
+          },
+          "values": {
+            "$ref": "#/$defs/values"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "number": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "values": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/number"
+      }
+    }
+  }
+}

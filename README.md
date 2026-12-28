@@ -203,7 +203,15 @@ make export OUTPUT=data/site LEADERBOARD_RUNS="ml-python/data/backtests/RUN_A ml
 
 `forecasts.json` has the last 14 delivery days that the `average_full` model has a forecast for, with the time each was made (`made_at`), the information cut-off (`issued_at`) and whether it was made before the gate closure of its day (`live`). `scores.json` has the live scores of that model, and `status.json` the last time new data arrived per source, the last forecast and the recent fallback days. Each file is checked against its schema in `schemas/` before any file is replaced, and a failing check leaves the old files. Each file is replaced atomically, the set of files is not. An empty database gives valid files with no days.
 
-The actual prices are left out unless `WITH_ACTUALS=1` (`epp export --with-actuals`), because the HEnEx terms prohibit republishing them. A fallback forecast is a copy of earlier prices, so without the flag its day is not in `forecasts.json`. With the flag, the actual prices and fallback days are written only for live days: next to a forecast made afterwards they would be an unofficial look at the holdout, which `make score` refuses too.
+For the charts there are also:
+
+- `market-recent.json`: the market series of the last 60 delivery days with data, every 15 minutes: price, load, volumes by fuel, border flows, forecasts, ISP system requirements and weather. Forecasts and weather are as known at the issue time of their day.
+- `market-daily.json`: one row per delivery day from 2020-11-01, with the open, high, low, close and mean price, the quarter-hours at or below 0, the mean load, fuels and borders, and the price of each hour. It is HEnEx data only, so it is written only with `WITH_ACTUALS=1`.
+- With `LEADERBOARD_RUNS`, one `model-<name>.json` per model of the runs (forecast, band and, with `WITH_ACTUALS=1`, the actual price) and `model-errors.json` (MAE by hour, month and price regime, coverage by hour).
+
+Without `WITH_ACTUALS=1` the price, volume, border and HEnEx load series are not in `market-recent.json`, the `yesterday`, `last_week` and `epf_naive` model files (copies of prices) are not written, the other model files have null `p10`, `p50` and `p90` on their fallback days (a fallback forecast is a copy of earlier prices), and files of an earlier export that hold prices are removed from the directory.
+
+The actual prices are left out unless `WITH_ACTUALS=1` (`epp export --with-actuals`), because the HEnEx terms prohibit republishing them. A fallback forecast is a copy of earlier prices, so without the flag its day is not in `forecasts.json`. With the flag, `forecasts.json` has the actual prices and fallback days only for live days (the market files hold the raw prices of every day, with no forecast next to them): next to a forecast made afterwards they would be an unofficial look at the holdout, which `make score` refuses too.
 
 `leaderboard.json` is written only with `LEADERBOARD_RUNS` (`epp export --leaderboard-run DIR`, repeatable), the folders of recorded `epp backtest` runs, merged as `make report` does: the common days from 2025-11-01, which the pretrained weights cannot have seen. Without it the file is left as it is, because it changes only when a backtest does.
 

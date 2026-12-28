@@ -590,3 +590,13 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Decision: `epp export --leaderboard-run DIR` (repeatable) merges the runs with the code of `epp report` and scores the common days from 2025-11-01, which the pretrained weights cannot have seen. Without the option `leaderboard.json` is left as it is. In Docker it is put on the export volume by hand (`make jobs-leaderboard`), never by the schedule.
 - Evidence: an integration test with two run folders. For the five long runs all 15 rows equal the recorded leaderboard.
 - Revisit when: backtest forecasts are stored in the database, or the scheduler has to refresh the leaderboard.
+
+### DEC-058: The site's charts read their own files of the export
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: data
+- Context: the site is rebuilt around charts, which need the market series, years of daily prices and volumes, and the forecasts and errors of every backtest model.
+- Decision: `epp export` also writes `market-recent.json` (every series, last 60 delivery days with data of a series that is not weather, every 15 minutes), `market-daily.json` (one row per delivery day from 2020-11-01) and, from the backtest runs, one `model-<name>.json` per model and `model-errors.json`. The arrays are columnar, so a file stays small and the site loads one or two models at a time. Forecast and weather series are as known at the issue time of their day. The live-days rule of DEC-056 is about prices next to the forecasts of `forecasts.json`: with the flag the market files hold the raw prices of every day, and the model files those of their backtest days, which end before the holdout. DEC-056 extends to HEnEx volumes and border flows: without `--with-actuals` no `market-daily.json`, price, volume, border or HEnEx load series, actual price, or model that is a copy of prices is written, and files of an earlier export that hold them are removed. Without the flag a model file also has null `p10`, `p50` and `p90` on the model's fallback days, where its forecast is the EPF naive one. A run records only their number, so they are the days on which the model's forecast equals the `epf_naive` column of the same run in every quarter-hour, and a run without that column is refused. An average leaves out the members that fell back, so its forecast is a copy only when all of them did, which the same rule finds.
+- Evidence: integration tests of each point without the flag (the fallback days included), of the removal of the files and of both clock changes. With the flag on the dev database and three runs of 2026 every file was below 1.5 MB.
+- Revisit when: a file grows past 1.5 MB, or the maintainer settles what the public site may show under the HEnEx terms.

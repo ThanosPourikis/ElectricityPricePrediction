@@ -8,7 +8,7 @@ Electricity Price Prediction: forecasting the Greek day-ahead electricity price.
 ml-python/   uv project, package epp in src/epp/, tests in tests/, scripts/record_fixtures.py
   src/epp/   config, logging, cli, timegrid, slots, features, errors; ingest/ (henex, admie,
              openmeteo, web, ratelimit, availability, checks, pipeline); store/ (db, observations, runs, forecasts);
-             models/ (ridge, lear, trees, scaling, ddnn, ddnn_net, chronos, tabpfn); backtest/ (baselines, metrics, bands, walk_forward, provenance, run, leaderboard, regimes); jobs/ (forecast, score, export)
+             models/ (ridge, lear, trees, scaling, ddnn, ddnn_net, chronos, tabpfn); backtest/ (baselines, metrics, bands, walk_forward, provenance, run, leaderboard, regimes); jobs/ (forecast, score, export, charts)
 frontend/    the static website (Vite, TypeScript): src/, tests/, e2e/ (Playwright: the page and the web server),
              scripts/make-fixtures.ts, fixtures/ (invented JSON)
 schemas/     JSON Schemas of the JSON files the website reads
@@ -43,7 +43,7 @@ Develop inside WSL (Ubuntu) with the checkout on the Linux filesystem, not under
 - `make report RUNS="FOLDER ..."`: merge the forecasts of recorded backtest runs (same data cut-off) and write `leaderboard.md` under `EPP_DATA_DIR/leaderboards/`; reads the prices from the database. `uv` runs in `ml-python/`, so give absolute folder paths.
 - `make forecast DAY=YYYY-MM-DD MODEL=NAME`: migrate, then forecast the delivery day with `chronos`, `tabpfn`, `tabpfn_full`, `average` or `average_full` and replace its stored rows
 - `make score DAY=YYYY-MM-DD`: migrate, then score the stored forecasts of the day against its published prices (live forecasts only)
-- `make export OUTPUT=DIR`: migrate, then write `forecasts.json`, `scores.json` and `status.json` of the website to `DIR` (relative to the repo root), each checked against `schemas/`. `WITH_ACTUALS=1` adds the actual prices (HEnEx terms). `LEADERBOARD_RUNS="DIR ..."` (folders of `epp backtest` runs) also writes `leaderboard.json`
+- `make export OUTPUT=DIR`: migrate, then write `forecasts.json`, `scores.json` and `status.json` of the website to `DIR` (relative to the repo root), each checked against `schemas/`. `WITH_ACTUALS=1` adds the actual prices (HEnEx terms). `LEADERBOARD_RUNS="DIR ..."` (folders of `epp backtest` runs) also writes `leaderboard.json`, `model-errors.json` and one `model-<name>.json` per model. `market-recent.json` is written every time and `market-daily.json` only with `WITH_ACTUALS=1`
 - `make up` / `make down`: start or stop the database, the scheduled jobs (`deploy/crontab`) and the web server in Docker (`TORCH=gpu` for an NVIDIA GPU)
 - `make jobs-run JOB=ingest|forecast|score|catch-up`: run a daily job now in the jobs container
 - `make jobs-leaderboard RUNS="DIR ..."`: write `leaderboard.json` to the volume of the web server
@@ -105,8 +105,8 @@ Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-p
 - A daily forecast is the backtest's code path (`compute_forecasts(..., live=True)`): change it there, never in `jobs/`. `live` neither reads the target of the forecast days nor walks the models over the warm-up of the bands, so it only fits models that bring their own band and need no fit.
 - `forecast` rows require `p10 <= p50 <= p90`. Only the EPF naive fallback band is widened to hold its forecast; a model's own unsorted band fails the insert.
 - A run is live if it was stored before the gate closure of its day (`admie.gate_closure`, 13:00 Athens on D-1). Only a live run is scored (holdout, DEC-021), and `replace_forecast` never replaces one with a run that is not. Keep both when changing `forecast_run`, and keep its advisory lock first in the transaction. Use `admie.gate_closure` for every "live" flag, never a second rule.
-- `epp export` without `--with-actuals` must not contain any actual price. A fallback forecast repeats actual prices (its P50 is the EPF naive), so its day is left out of `forecasts.json`. Check every new field against this. With the flag, actual prices and fallback days are written for live days only (holdout, DEC-021, DEC-056).
-- A change to the exported JSON changes `schemas/`, `jobs/export.py` and the site together. All documents of a run are read in one `consistent_read` transaction and checked before any file is replaced.
+- `epp export` without `--with-actuals` must not contain any actual price. A fallback forecast repeats actual prices (its P50 is the EPF naive), so its day is left out of `forecasts.json`. Check every new field against this. With the flag, actual prices and fallback days are written to `forecasts.json` for live days only (holdout, DEC-021, DEC-056); the market files hold the raw series of every day, with no forecast next to them. A fallback day of a backtest model is null in its `model-<name>.json` (found as the days where its forecast equals `epf_naive` in every quarter-hour). HEnEx volumes and border flows are behind the flag too, and a run without it removes files that hold them or prices.
+- A change to the exported JSON changes `schemas/`, `jobs/export.py` (chart files: `jobs/charts.py`) and the site together. All documents of a run are read in one `consistent_read` transaction and checked before any file is replaced.
 - A stored forecast is kept (`LiveForecastError`) against a run made after the gate closure, and against a fallback when it is live and not one.
 - Load pretrained weights from the folder of the pinned commit, never by repository name: chronos looks for an adapter of a name in the main branch.
 - Secrets never reach logs or exceptions: only `SecretStr` settings are masked, so never put a credential in a URL that is logged.
