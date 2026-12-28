@@ -1,6 +1,6 @@
 """The leaderboard of recorded runs, with invented forecasts and values worked out by hand."""
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -265,7 +265,8 @@ def test_the_prices_are_read_at_the_cutoff_of_the_runs(
     monkeypatch.setattr(leaderboard, "actual_prices", fake_actual)
     folder = _folder(tmp_path, "a", _frame(BASE))
     path = write_leaderboard(NO_CONNECTION, [folder], tmp_path / "out")
-    assert calls == [(datetime.fromisoformat(CUTOFF), date(2025, 9, 30), date(2025, 12, 11))]
+    # From 365 days before the first day, for the spike thresholds.
+    assert calls == [(datetime.fromisoformat(CUTOFF), date(2024, 9, 30), date(2025, 12, 11))]
     assert path.name == "leaderboard.md"
     assert "- `a`: Run 1, git 0123456789ab" in path.read_text(encoding="utf-8")
 
@@ -281,3 +282,19 @@ def test_the_holdout_is_refused_before_any_price_is_read(
     with pytest.raises(HoldoutError):
         write_leaderboard(NO_CONNECTION, [folder], tmp_path / "out")
     assert not (tmp_path / "out").exists()
+
+
+def test_the_price_regimes_are_reported_when_the_year_before_is_known(tmp_path: Path) -> None:
+    frame = _frame(BASE, ["2025-12-01"])
+    runs = _runs(tmp_path, frame, frame)
+    before = [str(date(2025, 12, 1) - timedelta(days=back)) for back in range(1, 366)]
+    actual = _actual([*before, "2025-12-01"])
+    text = build_leaderboard(runs, merge_runs(runs), actual)
+    regimes = text.split("## Price regimes")[1]
+    assert "not to select a model" in regimes
+    assert "### Negative or zero prices (price <= 0)\n\nNo interval." in regimes
+    assert "96 intervals on 1 days." in regimes
+    assert _cells(regimes, "lear")[1:3] == ["10.00", "10.00"]
+    assert "## Price regimes" not in build_leaderboard(
+        runs, merge_runs(runs), _actual(["2025-12-01"])
+    )
