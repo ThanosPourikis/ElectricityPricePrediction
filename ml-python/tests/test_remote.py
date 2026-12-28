@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import re
+import signal
 from pathlib import Path
 
 import numpy as np
@@ -102,9 +103,12 @@ def test_a_failed_command_reports_its_status_and_last_lines_only(
 
 
 def test_a_call_that_does_not_end_is_stopped(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, request: pytest.FixtureRequest
 ) -> None:
     stopped = tmp_path / "stopped"
+    # A test run started in the background ignores interrupts, and the call would inherit that.
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    request.addfinalizer(lambda: signal.signal(signal.SIGINT, before))
     # A shell: it starts at once on a busy machine, unlike Python.
     ssh = tmp_path / "ssh"
     ssh.write_text(
