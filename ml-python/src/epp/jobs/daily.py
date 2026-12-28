@@ -3,8 +3,9 @@
 Each step that fetches, forecasts or exports is an ``epp`` command in a process of its own with a
 time limit, so a step that fails, hangs or runs out of memory never stops the ones after it. A
 forecast step that stored nothing is followed by one that stores the EPF naive forecast. With
-``EPP_FORECAST_ON`` not ``local``, the forecast is first made there and, if that fails, on this
-machine. The chain fails (exit status 1) if any step did. One run at a time: the others wait.
+places other than ``local`` in ``EPP_FORECAST_ON``, the forecast is tried on each in order and, if
+they all fail, made on this machine. The chain fails (exit status 1) if any step did. One run at a
+time: the others wait.
 """
 
 import fcntl
@@ -36,14 +37,15 @@ MODEL: Final = "average_full"
 LOOKBACK: Final = timedelta(days=7)
 LOCK_FILE: Final = "daily.lock"
 # Seconds. On the CPU average_full takes about 20 minutes on 4 threads, longer on a slow machine,
-# and the first one also downloads the weights. From 10:00, ingest, a forecast on another machine
-# ("remote"), one on this machine and the EPF naive forecast that replaces a killed one end before
-# the gate closure at 13:00 (a test checks it). The export runs after the forecast is stored: its
-# first run builds the file of every month, which takes about 7 minutes on a fast machine.
+# and the first one also downloads the weights. From 10:00, ingest, a forecast on each of the two
+# other machines ("remote"), one on this machine and the EPF naive forecast that replaces a killed
+# one end before the gate closure at 13:00 (a test checks it). The export runs after the forecast is
+# stored: its first run builds the file of every month, which takes about 7 minutes on a fast
+# machine.
 TIMEOUTS: Final = {
     "ingest": 1200,
     "remote": 900,
-    "forecast": 7200,
+    "forecast": 6300,
     "naive": 600,
     "score": 600,
     "export": 1800,
@@ -98,12 +100,13 @@ def _forecast(settings: Settings, day: date) -> list[str]:
     """Ingest, forecast ``day`` and export. Returns the steps that failed."""
     forecast = ("forecast", "--day", str(day), "--model", MODEL)
     done = {"ingest": _ingest(day)}
-    on = settings.forecast_on
     made = False
-    if on != "local":
+    for on in settings.forecast_on:
+        if made or on == "local":
+            break
         made = run_step(*forecast, "--on", on, limit="remote")
         if not made:
-            logger.warning("the forecast on %s failed, forecasting on this machine", on)
+            logger.warning("the forecast on %s failed, trying the next place", on)
     done["forecast"] = made or run_step(*forecast, "--on", "local")
     # A step that was killed, or ran out of memory, could not store its own fallback.
     if not done["forecast"] and _stored_run(settings, day) is None:

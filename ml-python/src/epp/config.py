@@ -1,14 +1,19 @@
 """Application settings, read from the environment and an optional ``.env`` file."""
 
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field, NonNegativeInt, PositiveInt, SecretStr
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import BeforeValidator, Field, NonNegativeInt, PositiveInt, SecretStr
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # Where the two pretrained models run in the daily job: on this machine, on a desktop over SSH or
 # on a Colab GPU.
 ForecastOn = Literal["local", "desktop", "colab"]
+
+
+def _comma_separated(value: object) -> object:
+    """Split the text of an environment variable, such as ``colab,desktop``."""
+    return tuple(part.strip() for part in value.split(",")) if isinstance(value, str) else value
 
 
 class Settings(BaseSettings):
@@ -44,9 +49,12 @@ class Settings(BaseSettings):
     # a machine without one working.
     pretrained_device: Literal["cpu", "cuda"] = "cpu"
     # Only `epp daily` reads it and passes it as `epp forecast --on`, so no other command goes
-    # remote by accident. If it fails there, the forecast is made on this machine.
-    forecast_on: ForecastOn = "local"
-    # The SSH destination of the desktop (user@host), for forecast_on = desktop.
+    # remote by accident. The places are tried in order, separated by commas, and this machine
+    # is always the last one.
+    forecast_on: Annotated[tuple[ForecastOn, ...], NoDecode, BeforeValidator(_comma_separated)] = (
+        "local",
+    )
+    # The SSH destination of the desktop (user@host), if forecast_on has desktop.
     forecast_ssh_host: str | None = None
 
 

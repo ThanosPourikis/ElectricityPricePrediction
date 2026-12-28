@@ -61,7 +61,7 @@ A redeployment keeps the volumes and runs the migrations and the login step agai
 
 ## Where the forecast runs
 
-The setting is `EPP_FORECAST_ON`: `local` (the default, nothing to set up), `colab` or `desktop` (DEC-053, and the main README for what each sends where). Change it and redeploy:
+The setting is `EPP_FORECAST_ON`: `local` (the default, nothing to set up), `colab` or `desktop` (DEC-053, and the main README for what each sends where), or several of them in the order to try, such as `colab,desktop` (DEC-066). Change it and redeploy:
 
 ```sh
 printf 'EPP_FORECAST_ON=colab\n' > forecast.env

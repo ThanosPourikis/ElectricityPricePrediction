@@ -166,7 +166,7 @@ The daily job can run the two pretrained models on another machine, which has a 
 | `desktop` | on a Linux desktop with an NVIDIA GPU, over SSH |
 | `colab` | on a Colab T4 GPU |
 
-If the remote step fails, the job logs a warning and makes the forecast locally, and the EPF naive forecast if that fails too. Only `epp daily` reads the setting: `epp forecast` runs locally unless you pass `--on desktop` or `--on colab`. The stored run says where it ran and on which GPU.
+Several places, separated by commas, are tried in order: `colab,desktop` uses the desktop only when Colab fails. If every remote step fails, the job makes the forecast locally, and the EPF naive forecast if that fails too. Only `epp daily` reads the setting: `epp forecast` runs locally unless you pass `--on desktop` or `--on colab`. The stored run says where it ran and on which GPU.
 
 ### Colab
 
