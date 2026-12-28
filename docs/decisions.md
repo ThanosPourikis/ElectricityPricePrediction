@@ -561,6 +561,18 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Evidence: the integration tests run the writes of the jobs as `epp_jobs` and check that updating or deleting observations, truncating, creating, altering and dropping are refused.
 - Revisit when: a job needs to write another table, or the web or a tunnel needs its own role.
 
+### DEC-053: The daily job can run the pretrained models on another machine
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: engineering
+- Context: the jobs run on a small laptop. One `average_full` forecast takes 19 minutes on 4 CPU threads of a desktop and 49 seconds on its GPU, and the laptop has no NVIDIA GPU.
+- Decision: one setting, `EPP_FORECAST_ON=local|desktop|colab` (default `local`), says where Chronos-2 and TabPFN-2 run in the daily job. Only `epp daily` reads it, and passes it as `epp forecast --on`. The database, the ingest, the features, the average, the storing and the export stay on the laptop: one standalone file (`models/worker.py`) gets the arrays of one model call and returns its quantiles. `colab` runs `colab run --gpu T4` with a generated script that installs the locked versions of `chronos-forecasting` and `tabpfn`. `desktop` sends the request to a forced SSH command that runs the worker in our GPU image, so the key can do nothing else and no code is sent. A remote failure stores nothing and the forecast is made on the laptop, then the naive one as before. The stored run config has `forecast_on` and the GPU name.
+- Alternatives: exchanging files through Google Drive (a second sign-in and two ends to watch), a CI runner on a GPU machine (a service to run, and it runs code from the repository), SSH to a notebook (Colab does not offer it on the free tier).
+- Consequences: with `colab` the inputs of the forecast, HEnEx prices among them, go to Google, and whether their terms allow that is not confirmed, so it is off by default. A free GPU is not guaranteed, hence the local fallback. The Colab CLI (0.8.1) has no keyring in a container, so its login is a plain file on a volume of its own (`colab-login`), and its 1.0 release changes the login, so it is pinned. A forecast makes two calls, one per model.
+- Evidence: the worker, run through the desktop path on an RTX 4070 Ti on 2026-12-28 with a real day's inputs, gave exactly the quantiles of the local models (difference 0). A prototype ran both models on a Colab T4 in 74 s the same day; the built `colab` path has not been run against Colab.
+- Revisit when: the Colab CLI 1.0 is out, free GPUs are refused often (the warnings of the daily job show it), or the HEnEx terms are settled.
+
 ### DEC-055: The website export: four checked JSON files, one model, replaced file by file
 
 - Status: Accepted

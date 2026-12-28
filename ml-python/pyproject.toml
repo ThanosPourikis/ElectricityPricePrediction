@@ -75,7 +75,13 @@ select = [
     "N", "C4", "RET", "PL", "TRY", "ERA", "PT", "ANN",
 ]
 
+# It runs on the Python of Colab, which is older than ours.
+[tool.ruff.per-file-target-version]
+"src/epp/models/worker.py" = "py312"
+
 [tool.ruff.lint.per-file-ignores]
+# Standalone: its result is a line of stdout, and it imports the model packages when it runs.
+"src/epp/models/worker.py" = ["T201", "PLC0415"]
 "tests/**" = ["S101", "PLR2004"]
 
 [tool.ty.src]

@@ -6,3 +6,7 @@
 !schemas
 **/__pycache__
 !deploy/crontab
+!deploy/colab/pyproject.toml
+!deploy/colab/uv.lock
+!deploy/colab/colab.sh
+!deploy/ssh.conf

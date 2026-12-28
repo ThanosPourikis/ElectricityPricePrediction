@@ -151,8 +151,25 @@ def _by_rows(_features: Floats, _slots: Ints) -> Floats:
     raise TypeError(msg)
 
 
-def _chronos_fitter(
-    name: str, features: Floats, target: Floats, days: Ints, columns: list[str]
+@dataclass(frozen=True)
+class Loaders:
+    """How the two pretrained models are obtained: by default, loaded on this machine."""
+
+    # Looked up when called, so a test can replace the load functions.
+    pipeline: Callable[[], chronos.Pipeline] = lambda: chronos.load_pipeline()  # noqa: PLW0108
+    regressor: Callable[[], tabpfn.Regressor] = lambda: tabpfn.load_regressor()  # noqa: PLW0108
+
+
+LOCAL: Final = Loaders()
+
+
+def _chronos_fitter(  # noqa: PLR0913, PLR0917
+    name: str,
+    features: Floats,
+    target: Floats,
+    days: Ints,
+    columns: list[str],
+    loaders: Loaders,
 ) -> _Fitter:
     """Return the "fit" of Chronos-2: no training, a forecast of each day from the rows before it.
 
@@ -169,7 +186,7 @@ def _chronos_fitter(
                 f"{chronos.CONTEXT} ({chronos.CONTEXT_DAYS} days) are needed"
             )
             raise TooFewTrainingDaysError(msg)
-        pipeline = chronos.load_pipeline()
+        pipeline = loaders.pipeline()
 
         def forecast(rows: Ints) -> tuple[Floats, Floats, Floats]:
             found = np.empty((len(rows), len(chronos.QUANTILES)))
@@ -191,7 +208,9 @@ def _chronos_fitter(
     return fit
 
 
-def _tabpfn_fitter(features: Floats, target: Floats, slots: Ints, days: Ints) -> _Fitter:
+def _tabpfn_fitter(
+    features: Floats, target: Floats, slots: Ints, days: Ints, loaders: Loaders
+) -> _Fitter:
     """Return the "fit" of TabPFN-2: a context of the rows before each day, no training.
 
     ``features`` and ``target`` are those of the whole frame, ``slots`` and ``days`` the slot and
@@ -201,7 +220,7 @@ def _tabpfn_fitter(features: Floats, target: Floats, slots: Ints, days: Ints) ->
     inputs = np.asarray(np.column_stack([features, slots]), dtype=np.float64)
 
     def fit(_x: Floats, _y: Floats, _slots: Ints, _days: Ints, _start: int) -> _Fit:
-        regressor = tabpfn.load_regressor()
+        regressor = loaders.regressor()
 
         def forecast(rows: Ints) -> tuple[Floats, Floats, Floats]:
             found = np.empty((len(rows), len(tabpfn.QUANTILES)))
@@ -221,7 +240,11 @@ def _tabpfn_fitter(features: Floats, target: Floats, slots: Ints, days: Ints) ->
 
 
 def _day_fitter(
-    name: str, spec: Spec, columns: list[str], frame: tuple[Floats, Floats, Ints, Ints]
+    name: str,
+    spec: Spec,
+    columns: list[str],
+    frame: tuple[Floats, Floats, Ints, Ints],
+    loaders: Loaders,
 ) -> _Fitter:
     """Return the "fit" of a model that reads the rows before each day instead of being fitted.
 
@@ -229,8 +252,8 @@ def _day_fitter(
     """
     features, target, slots, days = frame
     if isinstance(spec, tabpfn.TabpfnSpec):
-        return _tabpfn_fitter(features, target, slots, days)
-    return _chronos_fitter(name, features, target, days, columns)
+        return _tabpfn_fitter(features, target, slots, days, loaders)
+    return _chronos_fitter(name, features, target, days, columns, loaders)
 
 
 def _trees_fitter(library: trees.Library) -> _Fitter:
@@ -315,12 +338,13 @@ def _log_progress(name: str, block: tuple[int, int], start: date, began: float) 
     )
 
 
-def walk_forward(
+def walk_forward(  # noqa: PLR0913, PLR0917
     name: str,
     spec: Spec,
     frame: pd.DataFrame,
     first: date,
     end: date,
+    loaders: Loaders = LOCAL,
 ) -> WalkForwardResult:
     """Forecast the days ``[first, end)`` of ``frame`` with the variant ``spec``.
 
@@ -338,7 +362,9 @@ def walk_forward(
     target = frame["target"].to_numpy(dtype=np.float64)
     days = np.array([day.toordinal() for day in frame["day"]], dtype=np.int_)
     slots = frame["slot"].to_numpy(dtype=np.int_)
-    fit_block = plan.fit or _day_fitter(name, spec, plan.columns, (features, target, slots, days))
+    fit_block = plan.fit or _day_fitter(
+        name, spec, plan.columns, (features, target, slots, days), loaders
+    )
     known = ~np.isnan(features).any(axis=1)
     complete = known & ~np.isnan(target)
     # Row flags per day: a day counts only if all its rows do.

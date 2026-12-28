@@ -17,6 +17,10 @@ class WeightsLoadError(EppError):
     """The weights of a pretrained model could not be downloaded, read or loaded."""
 
 
+class RemoteForecastError(EppError):
+    """A model could not run on the other machine. The message never has the inputs."""
+
+
 class MissingSettingError(EppError):
     """A setting the command needs is not set."""
 

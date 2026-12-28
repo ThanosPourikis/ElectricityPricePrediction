@@ -4,6 +4,9 @@ The forecast comes from the code of the backtest (``compute_forecasts``), so for
 is the backtest's. A missing input follows the backtest's rule. If the model itself fails (its
 weights cannot be loaded, or it raises an ``EppError``), the EPF naive forecast is stored instead,
 marked ``fallback``. Any other exception is a programming error and is not caught.
+
+The two pretrained models can run on another machine (``on``). A ``RemoteForecastError`` then
+propagates and nothing is stored, so the daily job can try again on this machine.
 """
 
 import logging
@@ -16,10 +19,13 @@ import pandas as pd
 from epp.backtest.metrics import REFERENCE
 from epp.backtest.provenance import git_state, lock_sha256, model_config
 from epp.backtest.run import compute_forecasts
-from epp.errors import EppError, StoreError
+from epp.backtest.walk_forward import LOCAL, Loaders
+from epp.config import ForecastOn, get_settings
+from epp.errors import EppError, RemoteForecastError, StoreError
 from epp.models import SPECS
 from epp.models.average import AverageSpec
 from epp.models.chronos import ChronosSpec
+from epp.models.remote import Remote
 from epp.models.tabpfn import TabpfnSpec
 from epp.store.forecasts import ForecastRun, replace_forecast
 from epp.store.observations import Connection, Snapshot
@@ -46,7 +52,7 @@ class NoForecastError(EppError):
 
 
 def forecast_values(
-    snapshot: Snapshot, day: date, model: str, *, naive: bool = False
+    snapshot: Snapshot, day: date, model: str, *, naive: bool = False, loaders: Loaders = LOCAL
 ) -> tuple[pd.DataFrame, bool, bool]:
     """Return the forecast of ``day``, whether it is a fallback, and whether the model ran.
 
@@ -57,8 +63,8 @@ def forecast_values(
     result = None
     if not naive:
         try:
-            result = compute_forecasts(snapshot, day, end, [model], live=True)
-        except StoreError:
+            result = compute_forecasts(snapshot, day, end, [model], live=True, loaders=loaders)
+        except StoreError, RemoteForecastError:
             raise
         except EppError:
             logger.exception("%s cannot forecast %s, using the EPF naive forecast", model, day)
@@ -87,12 +93,19 @@ def forecast_values(
     return values, fallback, ran
 
 
-def run_forecast(conn: Connection, day: date, model: str, *, naive: bool = False) -> int:
+def run_forecast(
+    conn: Connection,
+    day: date,
+    model: str,
+    *,
+    naive: bool = False,
+    on: ForecastOn = "local",
+) -> int:
     """Forecast the delivery day ``day`` with ``model`` and store it. Returns the run id.
 
     Only what was known at the issue time of ``day`` is read. A rerun replaces the rows of the
     same model and day. With ``naive`` the model is not run: the EPF naive forecast is stored as
-    its fallback.
+    its fallback. ``on`` is where the pretrained models run.
     """
     if model not in MODELS:
         msg = f"cannot forecast with {model!r}: choose one of {', '.join(MODELS)}"
@@ -102,9 +115,19 @@ def run_forecast(conn: Connection, day: date, model: str, *, naive: bool = False
     if issued > now:
         msg = f"the forecast of {day} is issued at {issued.isoformat()}, which is in the future"
         raise FutureIssueTimeError(msg)
+    remote = None if on == "local" else Remote(on, get_settings().forecast_ssh_host)
+    loaders = LOCAL if remote is None else Loaders(remote.load_pipeline, remote.load_regressor)
     git = git_state()
     lock = lock_sha256()
-    values, fallback, ran = forecast_values(Snapshot(conn, now), day, model, naive=naive)
+    values, fallback, ran = forecast_values(
+        Snapshot(conn, now), day, model, naive=naive, loaders=loaders
+    )
+    # A model that could not run may not even be installed: the stored numbers are a baseline's.
+    config: dict[str, object] = {"kind": "baseline"}
+    if ran:
+        config = {**model_config(SPECS[model]), "forecast_on": on}
+        if remote is not None and remote.gpu is not None:
+            config["gpu"] = remote.gpu
     run = ForecastRun(
         model=model,
         delivery_day=day,
@@ -114,8 +137,7 @@ def run_forecast(conn: Connection, day: date, model: str, *, naive: bool = False
         git_sha=git.sha,
         git_dirty=git.dirty,
         lock_sha256=lock,
-        # A model that could not run may not even be installed: the stored numbers are a baseline's.
-        config=model_config(SPECS[model]) if ran else {"kind": "baseline"},
+        config=config,
     )
     run_id = replace_forecast(conn, run, values)
     logger.info(

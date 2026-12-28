@@ -6,6 +6,10 @@ from typing import Literal
 from pydantic import Field, NonNegativeInt, PositiveInt, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Where the two pretrained models run in the daily job: on this machine, on a desktop over SSH or
+# on a Colab GPU.
+ForecastOn = Literal["local", "desktop", "colab"]
+
 
 class Settings(BaseSettings):
     """Runtime settings. Environment variables use the ``EPP_`` prefix."""
@@ -39,6 +43,11 @@ class Settings(BaseSettings):
     # The pretrained models (Chronos-2, TabPFN-2) are much faster on the GPU, but the default keeps
     # a machine without one working.
     pretrained_device: Literal["cpu", "cuda"] = "cpu"
+    # Only `epp daily` reads it and passes it as `epp forecast --on`, so no other command goes
+    # remote by accident. If it fails there, the forecast is made on this machine.
+    forecast_on: ForecastOn = "local"
+    # The SSH destination of the desktop (user@host), for forecast_on = desktop.
+    forecast_ssh_host: str | None = None
 
 
 def get_settings() -> Settings:

@@ -31,7 +31,7 @@ endif
 .PHONY: help setup lint fmt test test-integration test-live audit lint-workflows verify migrate ingest backtest report forecast score export site-setup site-lint site-test site-build \
 	site-smoke site-audit site-serve site-serve-down web-up web-down \
 	backup restore-check \
-	jobs-build jobs-role jobs-run jobs-leaderboard up down lint-image
+	jobs-build jobs-role jobs-run jobs-leaderboard colab-login colab-logout up down lint-image
 
 help: ## List the recipes
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -44,7 +44,7 @@ lint: ## Lint, format check and type check (and shellcheck for the scripts)
 	$(RUN) ruff check .
 	$(RUN) ruff format --check .
 	$(RUN) ty check
-	uvx --from shellcheck-py@0.12.0.1 shellcheck -x deploy/*.sh deploy/backup/*.sh
+	uvx --from shellcheck-py@0.12.0.1 shellcheck -x deploy/*.sh deploy/backup/*.sh deploy/colab/*.sh
 
 fmt: ## Apply formatting and autofixes
 	$(RUN) ruff format .
@@ -68,6 +68,7 @@ AUDIT_IGNORE := --ignore-until-fixed GHSA-fhjh-xqqj-cjf5 \
 
 audit: ## Audit the locked dependencies for known vulnerabilities (uv audit is a preview feature)
 	$(UV) audit --locked --preview-features audit-command $(AUDIT_IGNORE)
+	uv --directory deploy/colab audit --locked --preview-features audit-command
 
 lint-workflows: ## Lint the GitHub Actions workflows (actionlint) and audit them (zizmor)
 	uvx --from actionlint-py@1.7.12.25 actionlint
@@ -146,6 +147,12 @@ jobs-leaderboard: ## Add leaderboard.json to the site's volume: make jobs-leader
 	@test -n "$(RUNS)" || { echo "RUNS is required: the folders of backtest runs"; exit 1; }
 	$(STACK) run --rm $(foreach run,$(RUNS),-v "$(abspath $(run)):/runs/$(notdir $(run)):ro") jobs \
 		epp export --output /srv/data $(foreach run,$(RUNS),--leaderboard-run /runs/$(notdir $(run)))
+
+colab-login: ## Sign the jobs in to Google for EPP_FORECAST_ON=colab, interactively (after `make up`)
+	$(STACK) run --rm --no-deps jobs colab sessions
+
+colab-logout: ## Remove the Google login of the jobs
+	$(STACK) run --rm --no-deps jobs colab logout
 
 migrate: ## Start the dev database and apply the migrations (needs deploy/.env)
 	$(COMPOSE) run --rm migrate
