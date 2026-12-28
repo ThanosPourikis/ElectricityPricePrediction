@@ -46,6 +46,8 @@ MODEL: Final = "amazon/chronos-2"
 # the same: this one is pinned so a change of the repository can never change a result.
 REVISION: Final = "95a9710e2596287d08352589f42634fa5abdf0a7"
 LICENCE: Final = "Apache-2.0"
+# The files of the pinned commit that are downloaded and loaded.
+FILES: Final = ["config.json", "model.safetensors"]
 WEIGHTS_PUBLISHED: Final = date(2025, 10, 30)
 PACKAGE: Final = "chronos-forecasting"
 # Quarter-hours of context: 84 days, a multiple of the 96 quarter-hours of a day, and less than
@@ -174,7 +176,8 @@ def load_pipeline() -> Pipeline:
             "(make setup TORCH=gpu)"
         )
         raise DeviceError(msg)
-    local = weights_file().exists()
+    snapshot = weights_file().parent
+    local = all((snapshot / name).exists() for name in FILES)
     logger.info(
         "loading Chronos-2 %s on %s (%s)",
         REVISION[:12],
@@ -183,14 +186,16 @@ def load_pipeline() -> Pipeline:
         extra={"device": device},
     )
     try:
+        if not local:
+            from huggingface_hub import snapshot_download  # noqa: PLC0415
+
+            snapshot_download(
+                MODEL, revision=REVISION, allow_patterns=FILES, cache_dir=cache_dir(), token=False
+            )
+        # A folder, never the name of the repository: chronos looks for a `peft` adapter of a name
+        # in the main branch, not in the pinned commit, and would load what is added there.
         pipeline: Pipeline = Chronos2Pipeline.from_pretrained(
-            MODEL,
-            revision=REVISION,
-            cache_dir=cache_dir(),
-            local_files_only=local,
-            token=False,
-            device_map=device,
-            dtype=torch.float32,
+            snapshot, local_files_only=True, device_map=device, dtype=torch.float32
         )
     except (OSError, RuntimeError, SafetensorError, httpx2.HTTPError) as exc:
         msg = f"cannot load Chronos-2: {type(exc).__name__}: {exc}"

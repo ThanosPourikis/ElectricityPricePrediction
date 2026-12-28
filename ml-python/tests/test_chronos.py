@@ -277,54 +277,56 @@ def _stub_the_package(monkeypatch: pytest.MonkeyPatch, pipeline: type) -> None:
     monkeypatch.setattr(chronos, "require_chronos", lambda: None)
 
 
-def test_the_loader_downloads_once_pinned_without_a_token_and_then_stays_offline(
+def test_the_loader_downloads_once_pinned_without_a_token_and_loads_only_that_folder(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    import huggingface_hub  # noqa: PLC0415
     import torch  # noqa: PLC0415
 
-    seen: list[dict[str, object]] = []
+    loaded_from: list[dict[str, object]] = []
+    downloads: list[dict[str, object]] = []
 
     class Loaded:
         @staticmethod
-        def from_pretrained(name: str, **kwargs: object) -> str:
-            seen.append({"name": name, **kwargs})
+        def from_pretrained(folder: Path, **kwargs: object) -> str:
+            loaded_from.append({"folder": folder, **kwargs})
             return "pipeline"
 
+    def download(repo: str, **kwargs: object) -> None:
+        downloads.append({"repo": repo, **kwargs})
+        folder = chronos.weights_file().parent
+        folder.mkdir(parents=True)
+        for name in chronos.FILES:
+            (folder / name).touch()
+
     _stub_the_package(monkeypatch, Loaded)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
     monkeypatch.setenv("EPP_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HF_HUB_DISABLE_TELEMETRY", "0")
+    for _ in range(2):
+        chronos.load_pipeline.cache_clear()
+        loaded: object = chronos.load_pipeline()
+        assert loaded == "pipeline"
     chronos.load_pipeline.cache_clear()
-    loaded: object = chronos.load_pipeline()
-    assert loaded == "pipeline"
     assert os.environ["HF_HUB_DISABLE_TELEMETRY"] == "1"
-    assert seen == [
+    assert downloads == [
         {
-            "name": "amazon/chronos-2",
+            "repo": "amazon/chronos-2",
             "revision": chronos.REVISION,
+            "allow_patterns": ["config.json", "model.safetensors"],
             "cache_dir": tmp_path / "huggingface",
-            "local_files_only": False,
             "token": False,
-            "device_map": "cpu",
-            "dtype": torch.float32,
         }
     ]
-    # With the weights in the cache the hub is not asked at all.
-    weights = chronos.weights_file()
-    assert (
-        weights
-        == tmp_path
-        / "huggingface"
-        / "models--amazon--chronos-2"
-        / "snapshots"
-        / (chronos.REVISION)
-        / "model.safetensors"
-    )
-    weights.parent.mkdir(parents=True)
-    weights.touch()
-    chronos.load_pipeline.cache_clear()
-    chronos.load_pipeline()
-    assert seen[1]["local_files_only"] is True
-    chronos.load_pipeline.cache_clear()
+    folder = tmp_path / "huggingface" / "models--amazon--chronos-2" / "snapshots" / chronos.REVISION
+    # A folder on disk: nothing of the repository's main branch can be looked up for it.
+    expected = {
+        "folder": folder,
+        "local_files_only": True,
+        "device_map": "cpu",
+        "dtype": torch.float32,
+    }
+    assert loaded_from == [expected, expected]
 
 
 @pytest.mark.parametrize(
@@ -342,6 +344,10 @@ def test_weights_that_cannot_be_loaded_are_an_epp_error(
 
     _stub_the_package(monkeypatch, Broken)
     monkeypatch.setenv("EPP_DATA_DIR", str(tmp_path))
+    folder = chronos.weights_file().parent
+    folder.mkdir(parents=True)
+    for name in chronos.FILES:
+        (folder / name).touch()
     chronos.load_pipeline.cache_clear()
     expected = f"cannot load Chronos-2: {type(error).__name__}: {error}"
     with pytest.raises(WeightsLoadError, match=expected):

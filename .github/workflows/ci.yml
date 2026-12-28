@@ -44,6 +44,8 @@ jobs:
           cache-dependency-glob: ml-python/uv.lock
       - run: uv --directory ml-python sync --locked
       - run: make test-integration
+      # The jobs image itself is not built: with torch it takes several minutes.
+      - run: make lint-image
 
   audit:
     runs-on: ubuntu-latest

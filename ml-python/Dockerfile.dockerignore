@@ -1,0 +1,8 @@
+# Only what the image needs.
+**
+!ml-python/pyproject.toml
+!ml-python/uv.lock
+!ml-python/src
+!schemas
+**/__pycache__
+!deploy/crontab

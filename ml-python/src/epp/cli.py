@@ -16,6 +16,8 @@ from epp.ingest.openmeteo import OpenMeteoClient
 from epp.ingest.pipeline import ingest_admie, ingest_henex, ingest_openmeteo
 from epp.ingest.ratelimit import HostLimits, RateBudgetExhaustedError
 from epp.ingest.web import make_session
+from epp.jobs.daily import JOBS as DAILY_JOBS
+from epp.jobs.daily import run_daily
 from epp.jobs.export import run_export
 from epp.jobs.forecast import MODELS as FORECAST_MODELS
 from epp.jobs.forecast import run_forecast
@@ -88,6 +90,11 @@ def _build_parser() -> argparse.ArgumentParser:
     forecast = subparsers.add_parser("forecast", help="forecast a delivery day and store it")
     forecast.add_argument("--day", type=_iso_date, required=True, help="delivery day")
     forecast.add_argument("--model", choices=FORECAST_MODELS, required=True)
+    forecast.add_argument(
+        "--naive",
+        action="store_true",
+        help="do not run the model: store the EPF naive forecast as its fallback",
+    )
     score = subparsers.add_parser("score", help="score the stored forecasts of a delivery day")
     score.add_argument("--day", type=_iso_date, required=True, help="delivery day")
     export = subparsers.add_parser("export", help="write the JSON files of the website")
@@ -104,6 +111,9 @@ def _build_parser() -> argparse.ArgumentParser:
         default=[],
         help="folder of an epp backtest run for leaderboard.json (repeatable)",
     )
+
+    daily = subparsers.add_parser("daily", help="run a job of the daily schedule for today")
+    daily.add_argument("job", choices=DAILY_JOBS)
     return parser
 
 
@@ -164,18 +174,31 @@ def _run_job(settings: Settings, args: argparse.Namespace) -> int:
     try:
         with connect(settings) as conn:
             if args.command == "forecast":
-                run_forecast(conn, args.day, args.model)
+                run_forecast(conn, args.day, args.model, naive=args.naive)
             elif args.command == "score":
                 run_score(conn, args.day)
             else:
                 run_export(
                     conn,
                     args.output,
-                    with_actuals=args.with_actuals,
+                    with_actuals=args.with_actuals or settings.export_with_actuals,
                     leaderboard_runs=args.leaderboard_run,
                 )
     except EppError:
         logger.exception("%s failed", args.command)
+        return 1
+    return 0
+
+
+def _run_daily(settings: Settings, job: str) -> int:
+    """Run a job of the daily schedule. Returns the exit code."""
+    try:
+        failed = run_daily(settings, job)
+    except EppError:
+        logger.exception("daily %s failed", job)
+        return 1
+    if failed:
+        logger.error("daily %s: failed steps: %s", job, ", ".join(failed))
         return 1
     return 0
 
@@ -218,6 +241,9 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911 (one return
 
     if args.command in ("forecast", "score", "export"):
         return _run_job(settings, args)
+
+    if args.command == "daily":
+        return _run_daily(settings, args.job)
 
     parser.print_help()
     return 0

@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import NonNegativeInt, PositiveInt, SecretStr
+from pydantic import Field, NonNegativeInt, PositiveInt, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -24,6 +24,16 @@ class Settings(BaseSettings):
     log_backup_count: NonNegativeInt = 5
     data_dir: Path = Path("data")
     database_url: SecretStr | None = None
+    # A file that holds the password, for a database URL without one (a container secret).
+    database_password_file: Path | None = None
+    # The commit of the code and whether its tree had changes, for an install without a repository
+    # (the jobs image records them at build time). Without them git is asked.
+    git_sha: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
+    git_dirty: bool | None = None
+    # Where `epp daily` writes the export that the web server reads.
+    export_dir: Path = Path("data/export")
+    # Every export writes the actual prices too. Off by default: the HEnEx terms (DEC-056).
+    export_with_actuals: bool = False
     # The DDNN is faster on the CPU than on the GPU (DEC-029); cuda needs the GPU build of torch.
     ddnn_device: Literal["cpu", "cuda"] = "cpu"
     # The pretrained models (Chronos-2, TabPFN-2) are much faster on the GPU, but the default keeps

@@ -1,0 +1,13 @@
+# The daily schedule, run by supercronic in the jobs container (DEC-050). One line never overlaps
+# itself, and `epp daily` runs one job at a time.
+CRON_TZ=Europe/Athens
+
+# The ADMIE files of tomorrow are out by about 09:40.
+45 9 * * * epp daily ingest
+# Ingest again, forecast tomorrow and export.
+0 10 * * * epp daily forecast
+# Forecast tomorrow if 10:00 was missed (machine off or asleep, or the job failed).
+15,45 10-23 * * * epp daily catch-up
+# The prices of tomorrow are out in the afternoon: ingest them, score and export.
+30 14,16 * * * epp daily score
+0 20 * * * epp daily score
