@@ -63,6 +63,8 @@ ORDER BY w.day, o.series_id, o.ts_utc, o.available_at DESC
 """
 _KNOWN_COLUMNS = ["day", "series_id", "ts_utc", "value", "resolution_minutes", "available_at"]
 
+_SELECT_NEWEST = "SELECT max(ts_utc) FROM observation WHERE series_id = ANY(%s)"
+
 _SELECT_VERSIONS = """
 SELECT DISTINCT (ts_utc AT TIME ZONE %s)::date, issued_at
 FROM observation
@@ -182,6 +184,15 @@ def last_retrieved(conn: Connection) -> dict[str, datetime]:
     with _store_errors("last_retrieved", "all series"), conn.cursor() as cursor:
         cursor.execute(_SELECT_LAST_RETRIEVED)
         return {str(source): retrieved for source, retrieved in cursor.fetchall()}
+
+
+def newest_timestamp(conn: Connection, series_ids: Sequence[str]) -> datetime | None:
+    """Return the newest ``ts_utc`` of any of ``series_ids``, or None when none has a row."""
+    with _store_errors("newest_timestamp", ", ".join(series_ids)), conn.cursor() as cursor:
+        cursor.execute(_SELECT_NEWEST, (list(series_ids),))
+        row = cursor.fetchone()
+        newest = None if row is None else row[0]
+        return newest if isinstance(newest, datetime) else None
 
 
 def read_known_at_issue(

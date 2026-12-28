@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The errors of each backtest model on the days of the leaderboard: MAE in EUR/MWh and P10-P90 coverage in percent, by Athens hour of day, by month of the delivery day and by price regime, in the order of hours, months and regimes.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "generated_at",
+    "window",
+    "hours",
+    "months",
+    "regimes",
+    "models"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "generated_at": {
+      "$ref": "#/$defs/utc"
+    },
+    "window": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "end",
+        "days"
+      ],
+      "properties": {
+        "start": {
+          "type": "string",
+          "format": "date"
+        },
+        "end": {
+          "type": "string",
+          "format": "date"
+        },
+        "days": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "hours": {
+      "type": "array",
+      "items": {
+        "type": "integer"
+      },
+      "minItems": 24,
+      "maxItems": 24
+    },
+    "months": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^\\d{4}-\\d{2}$"
+      }
+    },
+    "regimes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "models": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "mae_by_hour",
+          "coverage_by_hour",
+          "mae_by_month",
+          "mae_by_regime"
+        ],
+        "properties": {
+          "mae_by_hour": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "minItems": 24,
+            "maxItems": 24
+          },
+          "coverage_by_hour": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "minItems": 24,
+            "maxItems": 24
+          },
+          "mae_by_month": {
+            "$ref": "#/$defs/values"
+          },
+          "mae_by_regime": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "number": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "values": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/number"
+      }
+    }
+  }
+}

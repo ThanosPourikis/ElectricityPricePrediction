@@ -10,6 +10,7 @@ A fallback day that is not live is left out for the same reason.
 import json
 import logging
 import os
+import re
 import tempfile
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
@@ -26,10 +27,11 @@ from epp.backtest.leaderboard import (
     recorded_actuals,
     score_table,
 )
-from epp.backtest.metrics import UNSEEN_START, daily_abs_errors
+from epp.backtest.metrics import UNSEEN_START, daily_abs_errors, model_names
 from epp.backtest.run import NoScoredDaysError, actual_prices
 from epp.errors import EppError
 from epp.ingest import admie
+from epp.jobs import charts
 from epp.slots import intervals
 from epp.store.db import consistent_read
 from epp.store.forecasts import (
@@ -51,6 +53,8 @@ _SCHEMA_VERSION = 1
 # Readable by the web server, which runs as another user.
 _FILE_MODE = 0o644
 _DIRECTORY_MODE = 0o755
+# A model name becomes a file name. "errors" is taken by model-errors.json.
+_MODEL_NAME = re.compile(r"(?!errors$)[a-z0-9_]+")
 
 
 class ExportError(EppError):
@@ -242,9 +246,10 @@ def _status(
     }
 
 
-def _leaderboard(conn: Connection, runs: Sequence[RecordedRun], now: datetime) -> Leaderboard:
+def _leaderboard(
+    conn: Connection, runs: Sequence[RecordedRun], forecasts: pd.DataFrame, now: datetime
+) -> Leaderboard:
     """Return the scores of the runs on the days that the pretrained weights cannot know."""
-    forecasts = merge_runs(runs)
     forecasts = forecasts[pd.to_datetime(forecasts["day"]) >= UNSEEN_START]
     if forecasts.empty:
         msg = f"the runs have no common day from {UNSEEN_START:%Y-%m-%d} on"
@@ -287,11 +292,15 @@ def _check_days(name: str, days: Sequence[str]) -> None:
         raise ExportError(msg)
 
 
-def _serialise(name: str, document: Mapping[str, object]) -> str:
-    """Return ``document`` as JSON text after checking it against the schema of ``name``."""
+def _serialise(name: str, document: Mapping[str, object], schema_name: str | None = None) -> str:
+    """Return ``document`` as JSON text after checking it against its schema.
+
+    The schema is that of ``schema_name``, by default ``name``, the name of the file.
+    """
     try:
         text = json.dumps(document, allow_nan=False, separators=(",", ":"))
-        schema: object = json.loads((SCHEMAS_DIR / f"{name}.schema.json").read_text("utf-8"))
+        path = SCHEMAS_DIR / f"{schema_name or name}.schema.json"
+        schema: object = json.loads(path.read_text("utf-8"))
     except (OSError, ValueError) as exc:
         msg = f"{name}.json cannot be made: {exc}"
         raise ExportError(msg) from exc
@@ -304,6 +313,26 @@ def _serialise(name: str, document: Mapping[str, object]) -> str:
         msg = f"{name}.json does not fit its schema at {error.json_path}: {error.message[:300]}"
         raise ExportError(msg)
     return text + "\n"
+
+
+def _stale(
+    directory: Path, written: Mapping[str, str], *, with_actuals: bool, all_models: bool
+) -> list[Path]:
+    """Return the files of earlier runs in ``directory`` that must not stay.
+
+    Without ``with_actuals``: every file with prices that this run does not replace. With
+    ``all_models`` (the models of this run are known): every other model file.
+    """
+    stale = [] if with_actuals else [directory / "market-daily.json"]
+    for path in sorted(directory.glob("model-*.json")):
+        if path.stem in written or path.stem == "model-errors":
+            continue
+        copy = path.stem.removeprefix("model-") in charts.PRICE_COPIES
+        if all_models or (
+            not with_actuals and (copy or '"actual":' in path.read_text("utf-8", "replace"))
+        ):
+            stale.append(path)
+    return stale
 
 
 def _write(directory: Path, documents: Mapping[str, str]) -> None:
@@ -351,25 +380,43 @@ def run_export(
     with_actuals: bool = False,
     leaderboard_runs: Sequence[Path] = (),
 ) -> None:
-    """Write ``forecasts.json``, ``scores.json`` and ``status.json`` to ``directory``.
+    """Write ``forecasts``, ``scores``, ``status`` and the market files to ``directory``.
 
-    With ``leaderboard_runs``, the folders of recorded backtest runs, ``leaderboard.json`` too.
-    Without them an existing one is left alone: it changes only when a backtest does.
-    Every document is read in one transaction and checked before the first file is written.
+    With ``leaderboard_runs``, the folders of recorded backtest runs, ``leaderboard.json``,
+    ``model-errors.json`` and one ``model-<name>.json`` per model too. Without them existing ones
+    are left alone: they change only when a backtest does. ``market-daily.json`` is written only
+    with ``with_actuals``; without it, files of an earlier run that hold prices are removed.
+    Every document is read in one transaction and checked before a file is removed or written.
     """
     if with_actuals:
         logger.warning(
             "the export includes actual HEnEx prices: publish it only if the terms of use allow it"
         )
     now = datetime.now(UTC)
+    generated_at = _utc(now)
     recorded = [load_run(folder) for folder in leaderboard_runs]
+    merged = merge_runs(recorded) if recorded else None
+    if merged is not None:
+        unfit = [name for name in model_names(merged) if not _MODEL_NAME.fullmatch(name)]
+        if unfit:
+            msg = f"no file can be named after the model {', '.join(map(repr, unfit))}"
+            raise ExportError(msg)
+    leaderboard = errors = None
+    models: list[charts.ModelForecasts] = []
     with consistent_read(conn):
         runs = read_runs(conn, SITE_MODEL)
         recent = runs[-RECENT_DAYS:]
         forecasts = _forecasts(conn, recent, now, with_actuals=with_actuals)
         scores = _scores(conn, now)
         status = _status(conn, runs, recent, now)
-        leaderboard = _leaderboard(conn, recorded, now) if recorded else None
+        recent_market = charts.market_recent(conn, now, generated_at, with_actuals=with_actuals)
+        daily_market = charts.market_daily(conn, now, generated_at) if with_actuals else None
+        if merged is not None:
+            leaderboard = _leaderboard(conn, recorded, merged, now)
+            errors = charts.model_errors(conn, recorded, merged, generated_at)
+            models = charts.model_files(
+                conn, recorded, merged, generated_at, with_actuals=with_actuals
+            )
     _check_days("forecasts.json", [day["day"] for day in forecasts["days"]])
     _check_days("scores.json", [score["day"] for score in scores["scores"]])
     _check_days("status.json", status["fallback_days"])
@@ -378,8 +425,23 @@ def run_export(
         "scores": _serialise("scores", scores),
         "status": _serialise("status", status),
     }
-    if leaderboard is not None:
+    documents["market-recent"] = _serialise("market-recent", recent_market)
+    if daily_market is not None:
+        documents["market-daily"] = _serialise("market-daily", daily_market)
+    if leaderboard is not None and errors is not None:
         documents["leaderboard"] = _serialise("leaderboard", leaderboard)
+        documents["model-errors"] = _serialise("model-errors", errors)
+    for document in models:
+        name = f"model-{document['model']}"
+        documents[name] = _serialise(name, document, "model")
+    try:
+        for path in _stale(
+            directory, documents, with_actuals=with_actuals, all_models=merged is not None
+        ):
+            path.unlink(missing_ok=True)
+    except OSError as exc:
+        msg = f"cannot remove an old file in {directory}: {exc}"
+        raise ExportError(msg) from exc
     _write(directory, documents)
     logger.info(
         "exported %d forecast days and %d scores of %s to %s",

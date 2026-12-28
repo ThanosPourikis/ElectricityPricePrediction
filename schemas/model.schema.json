@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The forecasts of one model of the backtest runs, in EUR/MWh, every 15 minutes. All arrays have the length of ts. actual is there only with --with-actuals. Without it, p10, p50 and p90 are null on the fallback days of the model, whose forecast is a copy of earlier prices.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "generated_at",
+    "model",
+    "ts",
+    "p10",
+    "p50",
+    "p90"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "generated_at": {
+      "$ref": "#/$defs/utc"
+    },
+    "model": {
+      "type": "string",
+      "pattern": "^[a-z0-9_]+$"
+    },
+    "ts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/utc"
+      }
+    },
+    "p10": {
+      "$ref": "#/$defs/values"
+    },
+    "p50": {
+      "$ref": "#/$defs/values"
+    },
+    "p90": {
+      "$ref": "#/$defs/values"
+    },
+    "actual": {
+      "$ref": "#/$defs/values"
+    }
+  },
+  "$defs": {
+    "utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "number": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "values": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/number"
+      }
+    }
+  }
+}

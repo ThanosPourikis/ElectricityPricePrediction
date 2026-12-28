@@ -281,7 +281,8 @@ def test_the_leaderboard_scores_the_unseen_days_of_the_runs(conn: Conn, tmp_path
         rows = history(day, day + timedelta(days=1), only=(PRICE,))
         store(conn, ((r[0], r[1], r[2], price, *r[4:]) for r in rows))
     a = _recorded_run(tmp_path / "a", first, 3, {"epf_naive": 8.0, "lear": 2.0})
-    b = _recorded_run(tmp_path / "b", first, 3, {"chronos": 4.0})
+    # Every backtest run has the baselines: without the flag they show which days fell back.
+    b = _recorded_run(tmp_path / "b", first, 3, {"epf_naive": 8.0, "chronos": 4.0})
     site = tmp_path / "site"
     run_export(conn, site, leaderboard_runs=[a, b])
     found = json.loads((site / "leaderboard.json").read_text())
