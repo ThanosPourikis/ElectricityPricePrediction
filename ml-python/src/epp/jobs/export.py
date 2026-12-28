@@ -5,6 +5,10 @@ The contract is the JSON schemas in ``schemas/``. Actual prices are left out unl
 the prices of an earlier day. Even when asked for, they are written for live days only: next to a
 forecast made afterwards they would be a look at the holdout (DEC-021), as ``score`` refuses it.
 A fallback day that is not live is left out for the same reason.
+
+Every stored forecast of every model is written, one file per model and delivery year. The simple
+rules (``yesterday``, ``last_week``, ``epf_naive``) are copies of prices, so without the actual
+prices they have no file.
 """
 
 import json
@@ -15,7 +19,7 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import NotRequired, TypedDict
+from typing import Final, NotRequired, TypedDict
 
 import pandas as pd
 from jsonschema import Draft202012Validator
@@ -36,18 +40,22 @@ from epp.slots import intervals
 from epp.store.db import consistent_read
 from epp.store.forecasts import (
     StoredRun,
-    read_forecasts,
+    read_model_forecasts,
+    read_models,
     read_runs,
     read_scores,
 )
 from epp.store.observations import Connection, Snapshot, last_retrieved
+from epp.timegrid import MARKET_TZ, day_bounds
 
 logger = logging.getLogger(__name__)
 
-# The model the website shows, provisional until Phase 4 ends.
+# The model the status is about, and the site's first choice, provisional until Phase 4 ends.
 SITE_MODEL = "average_full"
-# The delivery days with a forecast that the site shows.
-RECENT_DAYS = 14
+# The delivery days with a forecast that the status looks at for fallbacks.
+STATUS_DAYS = 14
+_STEP_MINUTES: Final = 15
+_PRICE_DECIMALS = 2
 SCHEMAS_DIR = Path(__file__).resolve().parents[4] / "schemas"
 _SCHEMA_VERSION = 1
 # Readable by the web server, which runs as another user.
@@ -62,28 +70,38 @@ class ExportError(EppError):
     """A document is wrong, or cannot be written (the message names the replaced files)."""
 
 
-class Point(TypedDict):
-    ts: str
-    p10: float
-    p50: float
-    p90: float
-    actual: NotRequired[float]
-
-
-class Day(TypedDict):
+class LiveDay(TypedDict):
     day: str
     issued_at: str
     made_at: str
     live: bool
     fallback: bool
-    points: list[Point]
 
 
-class Forecasts(TypedDict):
+class Live(TypedDict):
     schema_version: int
     generated_at: str
     model: str
-    days: list[Day]
+    year: int
+    start: str
+    step_minutes: int
+    days: list[LiveDay]
+    p10: list[float | None]
+    p50: list[float | None]
+    p90: list[float | None]
+    actual: NotRequired[list[float | None]]
+
+
+class LiveEntry(TypedDict):
+    first_day: str
+    last_day: str
+    years: list[int]
+
+
+class LiveIndex(TypedDict):
+    schema_version: int
+    generated_at: str
+    models: dict[str, LiveEntry]
 
 
 class DayScore(TypedDict):
@@ -148,80 +166,150 @@ def _utc(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
-def _points(conn: Connection, run: StoredRun, actual: pd.Series | None) -> list[Point]:
-    """Return the checked points of ``run``, with the actual prices of ``actual`` if given."""
-    frame = read_forecasts(conn, run.delivery_day)
-    frame = frame[frame["run_id"] == run.run_id]
-    stamps = pd.DatetimeIndex(frame["ts_utc"])
+def _numbers(values: pd.Series) -> list[float | None]:
+    """Return ``values`` rounded, with null where one is missing."""
+    return [None if pd.isna(v) else round(float(v), _PRICE_DECIMALS) for v in values]
+
+
+def _checked(frame: pd.DataFrame, run: StoredRun, model: str) -> pd.DataFrame:
+    """Return the values of ``run``, indexed by time, after checking the day."""
+    values = frame[frame["run_id"] == run.run_id].set_index("ts_utc")
+    stamps = pd.DatetimeIndex(values.index)
     expected = intervals(run.delivery_day)
     if not stamps.equals(expected):
         msg = (
-            f"the forecast of {run.delivery_day} has {len(stamps)} intervals, not the "
+            f"the {model} forecast of {run.delivery_day} has {len(stamps)} intervals, not the "
             f"{len(expected)} quarter-hours of the day"
         )
         raise ExportError(msg)
-    ordered = (frame["p10"] <= frame["p50"]) & (frame["p50"] <= frame["p90"])
+    ordered = (values["p10"] <= values["p50"]) & (values["p50"] <= values["p90"])
     if not ordered.all():
-        msg = f"the forecast of {run.delivery_day} does not have p10 <= p50 <= p90 everywhere"
+        msg = (
+            f"the {model} forecast of {run.delivery_day} does not have p10 <= p50 <= p90 everywhere"
+        )
         raise ExportError(msg)
-    points: list[Point] = []
-    for ts, p10, p50, p90 in zip(stamps, frame["p10"], frame["p50"], frame["p90"], strict=True):
-        point: Point = {"ts": _utc(ts), "p10": float(p10), "p50": float(p50), "p90": float(p90)}
-        if actual is not None and ts in actual.index:
-            point["actual"] = float(actual[ts])
-        points.append(point)
-    return points
+    return values[["p10", "p50", "p90"]]
 
 
-def _forecasts(
-    conn: Connection, runs: Sequence[StoredRun], now: datetime, *, with_actuals: bool
-) -> Forecasts:
-    actual = None
-    if with_actuals and runs:
-        first, last = runs[0].delivery_day, runs[-1].delivery_day
-        actual = actual_prices(Snapshot(conn, now), first, last + timedelta(days=1))
-    days: list[Day] = []
-    for run in runs:
+def _live_year(
+    model: str,
+    days: Sequence[tuple[StoredRun, pd.DataFrame]],
+    actual: pd.Series | None,
+    now: datetime,
+) -> Live:
+    """Return the file of the forecasts of ``model`` for the runs of one delivery year.
+
+    One value per quarter-hour from the start of the first day to the end of the last, null where
+    no day is written. ``actual``, if given, is written for the live days only.
+    """
+    first, last = days[0][0].delivery_day, days[-1][0].delivery_day
+    stamps = pd.date_range(
+        day_bounds(first, MARKET_TZ)[0],
+        day_bounds(last, MARKET_TZ)[1],
+        freq=f"{_STEP_MINUTES}min",
+        inclusive="left",
+    ).tz_convert(UTC)
+    values = pd.concat([frame for _, frame in days]).reindex(stamps)
+    written: list[LiveDay] = []
+    live_stamps = pd.DatetimeIndex([], tz=UTC)
+    for run, frame in days:
         live = run.created_at < admie.gate_closure(run.delivery_day)
-        if run.fallback and not (with_actuals and live):
-            logger.warning(
-                "%s is left out of the forecasts: a fallback forecast repeats actual prices",
-                run.delivery_day,
-            )
-            continue
-        days.append(
+        if live:
+            live_stamps = live_stamps.append(pd.DatetimeIndex(frame.index))
+        written.append(
             {
                 "day": run.delivery_day.isoformat(),
                 "issued_at": _utc(run.issue_time),
                 "made_at": _utc(run.created_at),
                 "live": live,
                 "fallback": run.fallback,
-                "points": _points(conn, run, actual if live else None),
             }
         )
-    return {
+    document: Live = {
         "schema_version": _SCHEMA_VERSION,
         "generated_at": _utc(now),
-        "model": SITE_MODEL,
-        "days": days,
+        "model": model,
+        "year": first.year,
+        "start": _utc(stamps[0]),
+        "step_minutes": _STEP_MINUTES,
+        "days": written,
+        "p10": _numbers(values["p10"]),
+        "p50": _numbers(values["p50"]),
+        "p90": _numbers(values["p90"]),
     }
+    if actual is not None:
+        document["actual"] = _numbers(actual.reindex(live_stamps).reindex(stamps))
+    return document
+
+
+def _live(
+    conn: Connection, now: datetime, *, with_actuals: bool
+) -> tuple[LiveIndex, dict[str, Live]]:
+    """Return the index and the ``live-<model>-<year>`` files of every stored forecast."""
+    stored: dict[str, list[StoredRun]] = {}
+    for model in read_models(conn):
+        if model in charts.PRICE_COPIES and not with_actuals:
+            continue
+        if not _MODEL_NAME.fullmatch(model):
+            msg = f"no file can be named after the model {model!r}"
+            raise ExportError(msg)
+        kept: list[StoredRun] = []
+        for run in read_runs(conn, model):
+            live = run.created_at < admie.gate_closure(run.delivery_day)
+            if run.fallback and not (with_actuals and live):
+                logger.warning(
+                    "%s of %s is left out of the forecasts: a fallback forecast repeats actual "
+                    "prices",
+                    run.delivery_day,
+                    model,
+                )
+                continue
+            kept.append(run)
+        if kept:
+            stored[model] = kept
+    actual = None
+    every = [run.delivery_day for runs in stored.values() for run in runs]
+    if with_actuals and every:
+        actual = actual_prices(Snapshot(conn, now), min(every), max(every) + timedelta(days=1))
+    models: dict[str, LiveEntry] = {}
+    documents: dict[str, Live] = {}
+    for model, runs in stored.items():
+        frame = read_model_forecasts(conn, model)
+        years: dict[int, list[tuple[StoredRun, pd.DataFrame]]] = {}
+        for run in runs:
+            years.setdefault(run.delivery_day.year, []).append((run, _checked(frame, run, model)))
+        for year, days in years.items():
+            documents[f"live-{model}-{year}"] = _live_year(model, days, actual, now)
+        models[model] = {
+            "first_day": runs[0].delivery_day.isoformat(),
+            "last_day": runs[-1].delivery_day.isoformat(),
+            "years": sorted(years),
+        }
+    index: LiveIndex = {
+        "schema_version": _SCHEMA_VERSION,
+        "generated_at": _utc(now),
+        "models": models,
+    }
+    return index, documents
 
 
 def _scores(conn: Connection, now: datetime) -> Scores:
+    """Return every stored score of every model, the earliest day first."""
+    found = [(stored, model) for model in read_models(conn) for stored in read_scores(conn, model)]
     return {
         "schema_version": _SCHEMA_VERSION,
         "generated_at": _utc(now),
         "scores": [
             {
                 "day": stored.delivery_day.isoformat(),
-                "model": SITE_MODEL,
+                "model": model,
                 "mae": stored.score.mae,
                 "rmae": stored.score.rmae,
                 "pinball_loss": stored.score.pinball_loss,
                 "coverage": stored.score.coverage,
                 "fallback": stored.fallback,
             }
-            for stored in read_scores(conn, SITE_MODEL)
+            for stored, model in sorted(found, key=lambda item: (item[0].delivery_day, item[1]))
         ],
     }
 
@@ -341,9 +429,12 @@ def _stale(
 
     Month files that are not in ``months``. Without ``with_actuals``: every file with prices that
     this run does not replace. With ``all_models`` (the models of this run are known): every other
-    model file. Model files without a year are of an older layout and always go.
+    model file. Model files without a year and ``forecasts.json`` are of an older layout and
+    always go. The live files are all written every time, so any other one goes.
     """
-    stale = [] if with_actuals else [directory / "market-daily.json"]
+    stale = [directory / "forecasts.json"]
+    stale += [] if with_actuals else [directory / "market-daily.json"]
+    stale += [p for p in sorted(directory.glob("live-*.json")) if p.stem not in written]
     wanted = {f"market-{month}" for month in months}
     stale += [
         path
@@ -440,7 +531,7 @@ def run_export(  # noqa: PLR0913 (one parameter per option of the command)
     history_runs: Sequence[Path] = (),
     all_months: bool = False,
 ) -> None:
-    """Write ``forecasts``, ``scores``, ``status`` and the market files to ``directory``.
+    """Write the live forecasts, ``scores``, ``status`` and the market files to ``directory``.
 
     With ``leaderboard_runs``, the folders of recorded backtest runs, ``leaderboard.json``,
     ``model-errors.json``, ``models-index.json`` and one ``model-<name>-<year>.json`` per model
@@ -463,10 +554,9 @@ def run_export(  # noqa: PLR0913 (one parameter per option of the command)
     models: dict[str, charts.ModelForecasts] = {}
     with consistent_read(conn):
         runs = read_runs(conn, SITE_MODEL)
-        recent = runs[-RECENT_DAYS:]
-        forecasts = _forecasts(conn, recent, now, with_actuals=with_actuals)
+        live_index, live = _live(conn, now, with_actuals=with_actuals)
         scores = _scores(conn, now)
-        status = _status(conn, runs, recent, now)
+        status = _status(conn, runs, runs[-STATUS_DAYS:], now)
         recent_market = charts.market_recent(conn, now, generated_at, with_actuals=with_actuals)
         daily_market = charts.market_daily(conn, now, generated_at) if with_actuals else None
         plants = charts.plants(conn, now, generated_at)
@@ -484,14 +574,18 @@ def run_export(  # noqa: PLR0913 (one parameter per option of the command)
             index, models = charts.model_files(
                 conn, recorded, history, generated_at, with_actuals=with_actuals
             )
-    _check_days("forecasts.json", [day["day"] for day in forecasts["days"]])
-    _check_days("scores.json", [score["day"] for score in scores["scores"]])
+    for name, document in live.items():
+        _check_days(f"{name}.json", [day["day"] for day in document["days"]])
+    for model in {score["model"] for score in scores["scores"]}:
+        _check_days("scores.json", [s["day"] for s in scores["scores"] if s["model"] == model])
     _check_days("status.json", status["fallback_days"])
     documents = {
-        "forecasts": _serialise("forecasts", forecasts),
+        "live-index": _serialise("live-index", live_index),
         "scores": _serialise("scores", scores),
         "status": _serialise("status", status),
     }
+    for name, document in live.items():
+        documents[name] = _serialise(name, document, "live")
     documents["market-recent"] = _serialise("market-recent", recent_market)
     documents["plants"] = _serialise("plants", plants)
     if daily_market is not None:
@@ -520,9 +614,9 @@ def run_export(  # noqa: PLR0913 (one parameter per option of the command)
         raise ExportError(msg) from exc
     _write(directory, documents)
     logger.info(
-        "exported %d forecast days and %d scores of %s to %s",
-        len(forecasts["days"]),
+        "exported %d forecast days of %d models and %d scores to %s",
+        sum(len(document["days"]) for document in live.values()),
+        len(live_index["models"]),
         len(scores["scores"]),
-        SITE_MODEL,
         directory,
     )

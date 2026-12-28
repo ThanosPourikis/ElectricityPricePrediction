@@ -17,7 +17,7 @@ from epp.backtest.leaderboard import LeaderboardError
 from epp.config import Settings
 from epp.errors import StoreError
 from epp.ingest import admie
-from epp.jobs.export import ExportError, Forecasts, Scores, Status, run_export
+from epp.jobs.export import ExportError, Live, LiveIndex, Scores, Status, run_export
 from epp.slots import intervals
 from epp.store.db import connect, consistent_read
 from epp.store.forecasts import ForecastRun, Score, replace_forecast, upsert_scores
@@ -30,10 +30,12 @@ AUTUMN = date(2025, 10, 26)  # 100 quarter-hours
 NORMAL = date(2025, 11, 12)
 FALLBACK = date(2025, 11, 13)
 SPRING = date(2026, 3, 29)  # 92 quarter-hours
+SECOND = timedelta(seconds=1)
 
 
 class Documents(TypedDict):
-    forecasts: Forecasts
+    index: LiveIndex
+    live: dict[str, Live]
     scores: Scores
     status: Status
 
@@ -92,7 +94,12 @@ def _score(mae: float = 3.25) -> Score:
 def _export(conn: Conn, directory: Path, *, with_actuals: bool = False) -> Documents:
     run_export(conn, directory, with_actuals=with_actuals)
     return {
-        "forecasts": json.loads((directory / "forecasts.json").read_text()),
+        "index": json.loads((directory / "live-index.json").read_text()),
+        "live": {
+            path.stem.removeprefix("live-"): json.loads(path.read_text())
+            for path in sorted(directory.glob("live-*.json"))
+            if path.stem != "live-index"
+        },
         "scores": json.loads((directory / "scores.json").read_text()),
         "status": json.loads((directory / "status.json").read_text()),
     }
@@ -109,80 +116,135 @@ def _numbers(value: object) -> Iterator[float]:
         yield value
 
 
-def test_every_day_has_its_quarter_hours_and_only_the_site_model(
-    conn: Conn, tmp_path: Path
-) -> None:
-    _prices(conn, AUTUMN, NORMAL, SPRING)
+def _day(found: Documents, name: str, day: date) -> list[float | None]:
+    """The p50 of one delivery day of a live file."""
+    document = found["live"][name]
+    first = (intervals(day)[0] - datetime.fromisoformat(document["start"])) // timedelta(minutes=15)
+    return document["p50"][first : first + len(intervals(day))]
+
+
+def test_every_day_of_every_model_is_in_the_file_of_its_year(conn: Conn, tmp_path: Path) -> None:
     for day in (SPRING, AUTUMN, NORMAL):
         _run(conn, day)
     _run(conn, NORMAL, model="chronos")
-    _run(conn, NORMAL + timedelta(days=1), model="chronos")
-    found = _export(conn, tmp_path)["forecasts"]
-    assert found["model"] == "average_full"
-    assert [d["day"] for d in found["days"]] == ["2025-10-26", "2025-11-12", "2026-03-29"]
-    assert [len(d["points"]) for d in found["days"]] == [100, 96, 92]
-    assert found["days"][0]["points"][0]["ts"] == "2025-10-25T22:00:00Z"
-    assert found["days"][1]["points"][0]["p50"] == 1000.0
+    found = _export(conn, tmp_path)
+    assert sorted(found["live"]) == [
+        "average_full-2025",
+        "average_full-2026",
+        "chronos-2025",
+    ]
+    assert found["index"]["models"]["average_full"] == {
+        "first_day": "2025-10-26",
+        "last_day": "2026-03-29",
+        "years": [2025, 2026],
+    }
+    autumn = found["live"]["average_full-2025"]
+    assert autumn["start"] == "2025-10-25T22:00:00Z"
+    assert [d["day"] for d in autumn["days"]] == ["2025-10-26", "2025-11-12"]
+    assert _day(found, "average_full-2025", NORMAL)[:2] == [1000.0, 1001.0]
+    assert len([v for v in autumn["p50"] if v is not None]) == 100 + 96
+    # The days between have no forecast.
+    assert (
+        len(autumn["p50"])
+        == (intervals(NORMAL)[-1] - intervals(AUTUMN)[0]) // timedelta(minutes=15) + 1
+    )
+    assert len(found["live"]["average_full-2026"]["p50"]) == 92
 
 
 def test_without_the_flag_no_actual_price_is_anywhere(
     conn: Conn, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     _prices(conn, NORMAL, FALLBACK)
-    normal = _run(conn, NORMAL)
-    # A fallback forecast is the EPF naive: the prices of the day before, copied.
+    # A fallback forecast and the simple rules are copies of the prices of the day before.
     rows = conn.execute(
         "SELECT value FROM observation WHERE ts_utc >= %s AND ts_utc < %s ORDER BY ts_utc",
         (intervals(NORMAL)[0], intervals(FALLBACK)[0]),
     ).fetchall()
-    fallback = _run(conn, FALLBACK, fallback=True, p50=np.array([row[0] for row in rows]))
-    upsert_scores(conn, {normal: _score(), fallback: _score(4.75)})
-    for run_id, day in ((normal, NORMAL), (fallback, FALLBACK)):
-        _made_at(conn, run_id, issue_time(day))
-    prices = _price_values(conn)
+    copies = np.array([row[0] for row in rows])
+    scored = {}
+    for model in ("average_full", "chronos"):
+        normal = _run(conn, NORMAL, model=model)
+        fallback = _run(conn, FALLBACK, model=model, fallback=True, p50=copies)
+        _made_at(conn, normal, issue_time(NORMAL))
+        _made_at(conn, fallback, issue_time(FALLBACK))
+        scored |= {normal: _score(), fallback: _score(4.75)}
+    for model in ("epf_naive", "yesterday", "last_week"):
+        run_id = _run(conn, FALLBACK, model=model, p50=copies)
+        _made_at(conn, run_id, issue_time(FALLBACK))
+        scored[run_id] = _score(5.5)
+    upsert_scores(conn, scored)
+    # The export rounds to cents.
+    prices = {round(value, 2) for value in _price_values(conn)}
 
     found = _export(conn, tmp_path)
-    assert [d["day"] for d in found["forecasts"]["days"]] == [NORMAL.isoformat()]
-    assert not prices & set(_numbers(found))
+    assert sorted(found["live"]) == ["average_full-2025", "chronos-2025"]
+    assert sorted(found["index"]["models"]) == ["average_full", "chronos"]
+    for document in found["live"].values():
+        assert [d["day"] for d in document["days"]] == [NORMAL.isoformat()]
+    # Not the scores: a coverage can equal a price by chance.
+    assert not prices & set(_numbers(found["live"]))
     assert '"actual"' not in "".join(p.read_text() for p in tmp_path.iterdir())
     assert found["status"]["fallback_days"] == [FALLBACK.isoformat()]
-    assert [(s["day"], s["fallback"]) for s in found["scores"]["scores"]] == [
-        (NORMAL.isoformat(), False),
-        (FALLBACK.isoformat(), True),
+    # The scores are of every model and day: they hold no price.
+    assert [(s["day"], s["model"], s["fallback"]) for s in found["scores"]["scores"]] == [
+        (NORMAL.isoformat(), "average_full", False),
+        (NORMAL.isoformat(), "chronos", False),
+        (FALLBACK.isoformat(), "average_full", True),
+        (FALLBACK.isoformat(), "chronos", True),
+        (FALLBACK.isoformat(), "epf_naive", False),
+        (FALLBACK.isoformat(), "last_week", False),
+        (FALLBACK.isoformat(), "yesterday", False),
     ]
     assert any(
         "a fallback forecast repeats actual prices" in r.getMessage() for r in caplog.records
     )
 
     found = _export(conn, tmp_path, with_actuals=True)
-    days = found["forecasts"]["days"]
-    assert [d["fallback"] for d in days] == [False, True]
-    assert all(point["actual"] in prices for d in days for point in d["points"])
+    assert sorted(found["index"]["models"]) == [
+        "average_full",
+        "chronos",
+        "epf_naive",
+        "last_week",
+        "yesterday",
+    ]
+    average = found["live"]["average_full-2025"]
+    assert [d["fallback"] for d in average["days"]] == [False, True]
+    assert all(value in prices for value in average["actual"])
     assert any("includes actual HEnEx prices" in r.getMessage() for r in caplog.records)
+
+    # Back without the flag, nothing with prices stays.
+    found = _export(conn, tmp_path)
+    assert sorted(found["live"]) == ["average_full-2025", "chronos-2025"]
+    assert not prices & set(_numbers(found["live"]))
 
 
 def test_a_day_without_prices_or_score_has_neither(conn: Conn, tmp_path: Path) -> None:
     _run(conn, NORMAL)
-    for with_actuals in (False, True):
-        found = _export(conn, tmp_path, with_actuals=with_actuals)
-        assert "actual" not in found["forecasts"]["days"][0]["points"][0]
-        assert found["scores"]["scores"] == []
+    found = _export(conn, tmp_path)
+    assert "actual" not in found["live"]["average_full-2025"]
+    assert found["scores"]["scores"] == []
+    found = _export(conn, tmp_path, with_actuals=True)
+    assert set(found["live"]["average_full-2025"]["actual"]) == {None}
 
 
 def test_a_forecast_made_afterwards_gets_no_actual_prices(conn: Conn, tmp_path: Path) -> None:
     _prices(conn, NORMAL, FALLBACK)
-    _made_at(conn, _run(conn, NORMAL), admie.gate_closure(NORMAL) - timedelta(seconds=1))
-    _made_at(conn, _run(conn, FALLBACK), admie.gate_closure(FALLBACK))
-    live, late = _export(conn, tmp_path, with_actuals=True)["forecasts"]["days"]
-    assert (live["live"], late["live"]) == (True, False)
-    assert all("actual" in point for point in live["points"])
-    assert not any("actual" in point for point in late["points"])
+    for model in ("average_full", "epf_naive"):
+        _made_at(conn, _run(conn, NORMAL, model=model), admie.gate_closure(NORMAL) - SECOND)
+        _made_at(conn, _run(conn, FALLBACK, model=model), admie.gate_closure(FALLBACK))
+    found = _export(conn, tmp_path, with_actuals=True)
+    for name in ("average_full-2025", "epf_naive-2025"):
+        document = found["live"][name]
+        assert [d["live"] for d in document["days"]] == [True, False]
+        assert all(v is not None for v in document["actual"][:96])
+        assert set(document["actual"][96:]) == {None}
 
 
 def test_a_fallback_made_afterwards_is_not_exported(conn: Conn, tmp_path: Path) -> None:
     _made_at(conn, _run(conn, FALLBACK, fallback=True), admie.gate_closure(FALLBACK))
     found = _export(conn, tmp_path, with_actuals=True)
-    assert found["forecasts"]["days"] == []
+    assert found["live"] == {}
+    assert found["index"]["models"] == {}
     assert found["status"]["fallback_days"] == [FALLBACK.isoformat()]
 
 
@@ -191,17 +253,17 @@ def test_made_at_and_live_follow_the_gate_closure(conn: Conn, tmp_path: Path) ->
     closure = admie.gate_closure(NORMAL)
     for made, live in ((closure - timedelta(microseconds=1), True), (closure, False)):
         _made_at(conn, run_id, made)
-        day = _export(conn, tmp_path)["forecasts"]["days"][0]
+        day = _export(conn, tmp_path)["live"]["average_full-2025"]["days"][0]
         assert (day["live"], datetime.fromisoformat(day["made_at"])) == (live, made)
         assert datetime.fromisoformat(day["issued_at"]) == issue_time(NORMAL)
 
 
-def test_only_the_recent_days_are_exported(conn: Conn, tmp_path: Path) -> None:
+def test_the_status_is_of_the_site_model_and_its_recent_days(conn: Conn, tmp_path: Path) -> None:
     for back in range(16):
-        _run(conn, NORMAL - timedelta(days=back), fallback=back == 15)
-    found = _export(conn, tmp_path, with_actuals=True)
-    assert len(found["forecasts"]["days"]) == 14
-    assert found["status"]["fallback_days"] == []
+        _run(conn, NORMAL + timedelta(days=back), fallback=back < 3)
+    _run(conn, NORMAL + timedelta(days=20), model="chronos", fallback=True)
+    status = _export(conn, tmp_path)["status"]
+    assert status["fallback_days"] == [(NORMAL + timedelta(days=2)).isoformat()]
 
 
 def test_the_status_has_the_last_retrieval_and_forecast(conn: Conn, tmp_path: Path) -> None:
@@ -221,7 +283,8 @@ def test_the_status_has_the_last_retrieval_and_forecast(conn: Conn, tmp_path: Pa
 
 def test_an_empty_database_gives_empty_documents(conn: Conn, tmp_path: Path) -> None:
     found = _export(conn, tmp_path, with_actuals=True)
-    assert found["forecasts"]["days"] == []
+    assert found["live"] == {}
+    assert found["index"]["models"] == {}
     assert found["scores"]["scores"] == []
     assert found["status"]["last_forecast_at"] is None
     assert found["status"]["fallback_days"] == []

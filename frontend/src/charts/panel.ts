@@ -312,11 +312,13 @@ export function panel(first: Spec, ...extras: HTMLElement[]): Panel {
       // An axis of days can be zoomed to one day.
       ...(axis?.type === "time" ? { minValueSpan: 3_600_000 } : {}),
     };
+    // Under the plot, also where a chart makes more room for the names on its left.
+    const left = (own.grid as { left?: number } | undefined)?.left ?? LEFT;
     const slider = {
       type: "slider",
       height: SLIDER,
       bottom: 2,
-      left: LEFT,
+      left,
       right: RIGHT,
       filterMode: "filter",
       brushSelect: false,

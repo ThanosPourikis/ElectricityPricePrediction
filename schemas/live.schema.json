@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The stored day-ahead forecasts of one model in the delivery days of one year, in EUR/MWh. Value i of each array is for the interval that starts step_minutes times i after start; the arrays have the same length, and null is no forecast. days says of each day with a forecast when and how it was made. actual is there only with --with-actuals, and only on the days made in advance. Without it, the fallback days, whose forecast is a copy of earlier prices, and the simple rules are left out.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "generated_at",
+    "model",
+    "year",
+    "start",
+    "step_minutes",
+    "days",
+    "p10",
+    "p50",
+    "p90"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "generated_at": {
+      "$ref": "#/$defs/utc"
+    },
+    "model": {
+      "type": "string",
+      "pattern": "^[a-z0-9_]+$"
+    },
+    "year": {
+      "type": "integer"
+    },
+    "start": {
+      "$ref": "#/$defs/utc"
+    },
+    "step_minutes": {
+      "const": 15
+    },
+    "days": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "day",
+          "issued_at",
+          "made_at",
+          "live",
+          "fallback"
+        ],
+        "properties": {
+          "day": {
+            "type": "string",
+            "format": "date"
+          },
+          "issued_at": {
+            "description": "The information cut-off: only data known at this time was used",
+            "$ref": "#/$defs/utc"
+          },
+          "made_at": {
+            "description": "When the forecast was stored",
+            "$ref": "#/$defs/utc"
+          },
+          "live": {
+            "description": "True when it was stored before the prices of the day were published",
+            "type": "boolean"
+          },
+          "fallback": {
+            "description": "True when the model could not run and a simple rule made the forecast",
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "p10": {
+      "$ref": "#/$defs/values"
+    },
+    "p50": {
+      "$ref": "#/$defs/values"
+    },
+    "p90": {
+      "$ref": "#/$defs/values"
+    },
+    "actual": {
+      "$ref": "#/$defs/values"
+    }
+  },
+  "$defs": {
+    "utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "values": {
+      "type": "array",
+      "items": {
+        "type": [
+          "number",
+          "null"
+        ]
+      }
+    }
+  }
+}

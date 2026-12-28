@@ -76,7 +76,7 @@ test("finds no unknown path and lists no directory", async ({ request }) => {
 test("caches hashed assets for good and revalidates the rest", async ({ request }) => {
   const script = await asset(request);
   expect((await request.get(script)).headers()["cache-control"]).toBe(IMMUTABLE);
-  for (const path of ["/", "/data/forecasts.json", "/favicon.svg"]) {
+  for (const path of ["/", "/data/live-index.json", "/favicon.svg"]) {
     const first = await request.get(path);
     expect(first.headers()["cache-control"], path).toBe("no-cache");
     const etag = first.headers().etag ?? "";
@@ -91,7 +91,7 @@ test("caches hashed assets for good and revalidates the rest", async ({ request 
 });
 
 test("sends gzip to a client that accepts it", async ({ request }) => {
-  for (const path of ["/", await asset(request), "/data/forecasts.json"]) {
+  for (const path of ["/", await asset(request), "/data/live-index.json"]) {
     const packed = await request.get(path, { headers: { "Accept-Encoding": "gzip" } });
     expect(packed.headers()["content-encoding"], path).toBe("gzip");
     expect(packed.headers().vary).toBe("Accept-Encoding");

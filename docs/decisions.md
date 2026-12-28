@@ -684,3 +684,14 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 
   A slowed CPU stands for a phone, which was not measured itself. 92 days keeps a change of dates near a second on the desktop and under five seconds slowed.
 - Revisit when: the files get a coarser resolution or a daily file of the inputs, or a phone measures slower than this.
+
+### DEC-064: Every model's stored forecasts and live scores are on the site
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: data
+- Context: the daily run stores six models (DEC-062), but the export wrote only the last 14 days of `average_full` (DEC-055), so the others could not be seen, and older forecasts were lost to the reader.
+- Decision: `epp export` writes every stored forecast of every model to `live-<name>-<year>.json`, in the columnar layout of the backtest's model files with one record per day (`issued_at`, `made_at`, `live`, `fallback`), listed by `live-index.json`; `scores.json` has every score of every model; `forecasts.json` is gone. Prices are rounded to cents. The rules of DEC-056 are unchanged: without `--with-actuals` there is no actual price, fallback day or simple rule in a live file; with it, actual prices stand only next to days made in advance. The scores are written either way: they are errors, not prices. The status and the stale line stay about `average_full`. The site compares the models on live days in the forecast view, apart from the backtest ranking: a ranking over the days on which every scored model has a score, which says how many those are.
+- Alternatives: one file per day (a year of one chart would take 365 requests); keeping `forecasts.json` for the latest days beside the live files (two layouts for the same numbers).
+- Evidence: integration tests of each rule with and without the flag, of days of two years and of both clock changes. A year of one model is 35,040 quarter-hours in at most five arrays, the size of a model file (below 1.5 MB).
+- Revisit when: a live file grows past 1.5 MB, or a model is added to or leaves the daily run, which changes the days that the ranking has in common.

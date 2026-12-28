@@ -1,5 +1,5 @@
 // The forecast: the real price and the forecasts of the chosen models in one chart, over any range
-// of days, and below it, for the latest days, the inputs that shape them and the score of each day.
+// of days, and below it the inputs that shape them and the scores of the models on live days.
 //
 // The holdout rule (DEC-021): from 2026-07-01 only live forecasts are drawn, and a forecast made
 // after the prices of its day were known is never drawn next to the real price.
@@ -8,22 +8,24 @@ import { max, mean, min } from "d3-array";
 import { color, dayAxis, panel, timeAxis, type Panel, type Row, type Spec } from "../charts/panel.ts";
 import {
   load,
+  loadLive,
   loadModel,
-  type Forecasts,
+  type Day,
+  type LiveForecasts,
+  type LiveIndex,
   type Loaded,
   type MarketDaily,
-  type ModelForecasts,
   type ModelsIndex,
   type Scores,
   type Values,
 } from "../data.ts";
-import { h } from "../dom.ts";
+import { h, table } from "../dom.ts";
 import { cents, number, price } from "../format.ts";
 import {
-  accuracy,
   addDays,
   byMae,
   clampDates,
+  DAILY_MODEL,
   dayCount,
   dayForecasts,
   daysBetween,
@@ -33,10 +35,12 @@ import {
   fileTimes,
   HOLDOUT,
   history,
+  liveDays,
+  liveRanking,
   meanMiss,
   modelName,
+  modelStyle,
   positions,
-  SIMPLE_RULE,
   whyEmpty,
   WINDOW_POINTS,
   yearsFor,
@@ -50,7 +54,6 @@ import {
   athensStamp,
   clock,
   dayLong,
-  dayName,
   dayShort,
   dayWeekday,
   QUARTER_MS,
@@ -62,8 +65,6 @@ import { figures, flag, intro, notShown, points, type Figure } from "./parts.ts"
 import { market, monthsOf, type Market, type Stretch } from "./stretch.ts";
 
 const GROUP = "forecast";
-/** The model that makes the daily forecast, where the file of the forecasts is not there to say. */
-const DEFAULT_MODEL = "average_full";
 const LATEST_DAYS = 7;
 /** The days that the slider of the chart can reach without loading more. */
 const AROUND_DAYS = 60;
@@ -78,7 +79,6 @@ interface Quarters {
   detail: true;
   history: History;
   hasPrice: boolean;
-  files: Map<string, ModelForecasts[]>;
 }
 
 /** The same, one value per day, for a range that is too long for 15 minutes. */
@@ -155,13 +155,20 @@ function heading([from, to]: Dates, notes: (string | undefined)[]): HTMLElement 
   );
 }
 
+/** How one stored forecast of a day was made. */
+function madeText({ made_at, issued_at, live, fallback }: Day, model: string): string {
+  const when = live
+    ? `Made ${athensMoment(made_at)}, before the prices of the day were known, `
+    : `Made afterwards, on ${athensMoment(made_at)}, with the data known at ${athensMoment(issued_at)}, `;
+  return when + (fallback ? `by a simple rule, because ${modelName(model)} could not run.` : `by ${modelName(model)}.`);
+}
+
 /** What is said about the chosen day or days, and their figures. */
 function chosenDays(
   [from, to]: Dates,
   data: Quarters,
-  live: Forecasts | undefined,
   now: number,
-): { side: HTMLElement[]; text: string } {
+): { side: HTMLElement[]; text: string[] } {
   const line = data.history;
   const [start, end] = positions(daysOf(line.at), [from, to]);
   const complete = line.lines.find((l) => known(l.p50.slice(start, end + 1)).length === end - start + 1);
@@ -170,38 +177,41 @@ function chosenDays(
     const list = rangeFigures(line.actual.slice(start, end + 1), first?.p50.slice(start, end + 1) ?? [], false);
     return {
       side: [heading([from, to], []), figures(list)],
-      text: "Choose one day to see its cheapest and most expensive hours.",
+      text: ["Choose one day to see its cheapest and most expensive hours."],
     };
   }
-  const found = line.days.find((d) => d.day.day === from);
-  // A day of the daily forecasts speaks for the model that makes them, the others for the first line.
-  const liveLine = found && !found.priceOnly ? line.lines.find((l) => l.model === live?.model) : undefined;
-  const main = liveLine ?? complete;
+  const stored = line.lines.flatMap((l) => {
+    const day = l.days.find((d) => d.day.day === from);
+    return day ? [{ line: l, ...day }] : [];
+  });
+  const drawn = stored.filter((s) => !s.priceOnly);
+  // The figures speak for the model of the daily run, or the first with a forecast of the day.
+  const own = drawn.find((s) => s.line.model === DAILY_MODEL) ?? drawn[0];
+  const main = own?.line ?? complete;
   const notes = [relativeDay(from, now)];
-  let text: string;
-  if (found && !found.priceOnly && liveLine) {
-    const { day } = found;
-    notes.push(day.live ? "live forecast" : "made later", day.fallback ? "fallback" : undefined);
+  const [left] = stored;
+  let text: string[];
+  if (own) {
+    notes.push(own.day.live ? "live forecast" : "made later", own.day.fallback ? "fallback" : undefined);
     const published = known(line.actual.slice(start, end + 1)).length > 0;
-    text =
-      (day.live
-        ? `Made ${athensMoment(day.made_at)}, before the prices of the day were known, `
-        : `Made afterwards, on ${athensMoment(day.made_at)}, with the data known at ${athensMoment(day.issued_at)}, `) +
-      (day.fallback ? "by a simple rule, because the model could not run." : `by ${modelName(liveLine.model)}.`) +
-      (data.hasPrice && !published ? " The real price is not published yet." : "");
+    text = drawn.map((s) => madeText(s.day, s.line.model));
+    if (drawn.length > 1) text.push(`The figures of the day are of ${modelName(own.line.model)}.`);
+    if (data.hasPrice && !published) text.push("The real price is not published yet.");
   } else if (main && from < HOLDOUT) {
     notes.push("backtest, not a live forecast");
-    text =
+    text = [
       `The figures are of the backtest forecast by ${modelName(main.model)}: computed afterwards on past data ` +
-      "to compare the models, not a forecast that was made at the time.";
-  } else if (found?.priceOnly) {
+        "to compare the models, not a forecast that was made at the time.",
+    ];
+  } else if (left) {
     notes.push("real price only");
-    text =
-      `Real price only. The forecast of this day was made afterwards, on ${athensMoment(found.day.made_at)}, ` +
-      "when its prices were already known, so it is not drawn.";
+    text = [
+      `Real price only. The forecast of this day was made afterwards, on ${athensMoment(left.day.made_at)}, ` +
+        "when its prices were already known, so it is not drawn.",
+    ];
   } else {
     notes.push("real price only");
-    text = "No forecast of this day is drawn here. Real price only.";
+    text = ["No forecast of this day is drawn here. Real price only."];
   }
   return { side: [heading([from, to], notes), figures(dayFigures(from, line, main))], text };
 }
@@ -334,45 +344,85 @@ function dailySpec({ days, actual, lines }: Daily, shade: Shade | undefined): Sp
   };
 }
 
-function scoreSpec(scores: Scores, model: string): Spec | undefined {
-  const record = accuracy(scores.scores, model);
-  if (!record) return undefined;
-  const days = [...record.days].reverse();
+/** The average miss of the chosen models on each day that was scored. */
+function missSpec(scores: Scores, models: string[]): Spec | undefined {
+  const scored = models
+    .map((model) => ({ ...styled(model), days: new Map(scores.scores.filter((s) => s.model === model).map((s) => [s.day, s])) }))
+    .filter((m) => m.days.size > 0);
+  const days = [...new Set(scored.flatMap((m) => [...m.days.keys()]))].sort();
+  if (days.length === 0) return undefined;
   return {
-    title: "Average miss of each past day",
+    title: "Live scores: average miss of each day",
     unit: "EUR/MWh",
     note:
-      `Forecasts made in advance by ${modelName(record.model)}, ${price(record.mae)} on average. The real price fell ` +
-      `in the likely range ${number(record.coverage)}% of the time; the aim is 80%.`,
-    height: 200,
-    axis: dayAxis(
-      days.map((d) => d.day),
-      (i) => {
-        const score = days[i];
-        return {
-          title: score ? dayName(score.day) : "",
-          rows: [
-            { name: "Average miss", value: price(score?.mae), color: "--forecast" },
-            { name: "Inside the range", value: `${number(score?.coverage)}%` },
-            ...(score?.fallback ? [{ name: "Made by", value: "fallback rule" }] : []),
-          ],
-        };
-      },
-    ),
+      "Only forecasts made before the prices of their day were known, scored once the prices were published. " +
+      "Lower is better.",
+    height: 260,
+    slider: days.length > 60,
+    zoom: [0, days.length - 1],
+    keys: keys(scored),
+    axis: dayAxis(days, (i) => ({
+      title: dayLong(days[i] ?? ""),
+      rows: scored.map((m) => {
+        const score = m.days.get(days[i] ?? "");
+        const name = score?.fallback ? `${m.name} (fallback rule)` : m.name;
+        return { name, value: price(score?.mae), color: m.color };
+      }),
+    })),
     option: () => ({
-      series: [
-        {
-          type: "bar",
-          name: "Average miss",
-          barMaxWidth: 24,
-          data: days.map((d) => ({
-            value: d.mae,
-            itemStyle: { color: color(d.fallback ? "--other" : "--forecast"), borderRadius: [3, 3, 0, 0] },
-          })),
-        },
-      ],
+      series: scored.map((m) => ({
+        type: "line" as const,
+        name: m.name,
+        // A dot per day while there are few, so that one day alone is there.
+        symbol: days.length > 31 ? "none" : "circle",
+        symbolSize: 9,
+        itemStyle: { color: color(m.color) },
+        data: days.map((day) => m.days.get(day)?.mae ?? null),
+        lineStyle: lineStyle(m, 1.5),
+      })),
     }),
   };
+}
+
+/** Every model with a live score, over the days that all of them have. */
+function liveTable(scores: Scores): HTMLElement {
+  const { days, rows } = liveRanking(scores.scores);
+  const first = days[0] ?? "";
+  const last = days.at(-1) ?? "";
+  const over =
+    days.length === 0
+      ? "No day has a score of every model yet, so there is no ranking."
+      : `Over the ${days.length === 1 ? "1 day" : `${number(days.length)} days`} on which all ${rows.length} models ` +
+        `were scored (${first === last ? dayLong(first) : `${dayLong(first)} to ${dayLong(last)}`}).` +
+        (days.length === 1 ? " One day proves nothing: the next one can turn this order round." : "");
+  return h(
+    "section",
+    { class: "ranking live-ranking" },
+    h("h2", {}, "Live scores, the closest first"),
+    h("p", { class: "note" }, over),
+    ...(rows.length > 0
+      ? [
+          table(
+            "Table: models on live days",
+            ["Model", "Average miss, EUR/MWh", "Pinball loss", "In the likely range", "Days by the fallback rule"],
+            rows.map((row) => [
+              modelStyle(row.model).name,
+              price(row.mae),
+              number(row.pinball_loss, 2),
+              `${number(row.coverage)}%`,
+              number(row.fallbacks),
+            ]),
+          ),
+        ]
+      : []),
+    h(
+      "p",
+      { class: "note" },
+      "This is not the backtest ranking of the ",
+      h("a", { href: "#/models" }, "Models page"),
+      ": these are the forecasts made in advance, on far fewer days.",
+    ),
+  );
 }
 
 /** The range and the chosen day of the address, `#/forecast/<from>/<to>`, that other views link to. */
@@ -387,24 +437,24 @@ export async function forecast(root: HTMLElement): Promise<void> {
     "Forecast",
     "The day-ahead price of electricity in Greece, forecast the morning before. Athens time.",
   );
-  const [forecasts, prices, daily, board, index] = await Promise.all([
-    load("forecasts"),
+  const [liveIndex, prices, daily, board, index] = await Promise.all([
+    load("live-index"),
     market(),
     load("market-daily"),
     load("leaderboard"),
     load("models-index"),
   ]);
-  const live = forecasts.ok && forecasts.data.days.length > 0 ? forecasts.data : undefined;
+  const live = liveIndex.ok ? liveIndex.data.models : {};
+  const liveEntries = Object.values(live).flatMap((e) => (e ? [e] : []));
   const models = index.ok ? index.data : undefined;
-  const liveModel = live?.model ?? DEFAULT_MODEL;
-  const liveDays = (live?.days ?? []).map((d) => d.day).sort();
   const entries = Object.values(models?.models ?? {}).flatMap((e) => (e ? [e] : []));
 
-  const firsts = [...(prices.ok ? [prices.data.days[0]] : []), ...entries.map((e) => e.first_day), ...liveDays];
-  const lasts = [...(prices.ok ? [prices.data.days[1]] : []), ...entries.map((e) => e.last_day), ...liveDays];
+  const all = [...entries, ...liveEntries];
+  const firsts = [...(prices.ok ? [prices.data.days[0]] : []), ...all.map((e) => e.first_day)];
+  const lasts = [...(prices.ok ? [prices.data.days[1]] : []), ...all.map((e) => e.last_day)];
   const [first, last] = [firsts.sort()[0], lasts.sort().at(-1)];
   // A file that is left out on purpose is not an error.
-  const problems = [forecasts, prices, board, index, daily].flatMap((l: Loaded<unknown>) =>
+  const problems = [liveIndex, prices, board, index, daily].flatMap((l: Loaded<unknown>) =>
     l.ok || l.absent ? [] : [flag(l.message)],
   );
   if (first === undefined || last === undefined) {
@@ -413,8 +463,7 @@ export async function forecast(root: HTMLElement): Promise<void> {
   }
   draw(root, head, problems, {
     live,
-    liveModel,
-    liveDays,
+    newest: live[DAILY_MODEL]?.last_day ?? liveEntries.map((e) => e.last_day).sort().at(-1),
     models,
     board: board.ok ? byMae(board.data.rows).map((r) => r.model) : [],
     prices: prices.ok ? prices.data : undefined,
@@ -424,9 +473,9 @@ export async function forecast(root: HTMLElement): Promise<void> {
 }
 
 interface Sources {
-  live: Forecasts | undefined;
-  liveModel: string;
-  liveDays: string[];
+  live: LiveIndex["models"];
+  /** The last day of the daily forecast. */
+  newest: string | undefined;
   models: ModelsIndex | undefined;
   /** The models of the leaderboard, the closest first. */
   board: string[];
@@ -436,15 +485,22 @@ interface Sources {
 }
 
 function draw(root: HTMLElement, head: HTMLElement, problems: HTMLElement[], sources: Sources): void {
-  const { live, liveModel, liveDays, models, prices, bounds } = sources;
+  const { live, models, prices, bounds } = sources;
   const [first, last] = bounds;
-  const newest = liveDays.at(-1) ?? last;
+  const newest = sources.newest ?? last;
   const fit = ([from, to]: Dates): Dates => [from < first ? first : from, to > last ? last : to];
   const latestDays = fit([addDays(newest, 1 - LATEST_DAYS), newest]);
 
-  const names = [...new Set([...(live ? [liveModel] : []), ...sources.board, ...Object.keys(models?.models ?? {})])];
-  const published = names.filter((m) => models?.models[m] !== undefined || (live && m === liveModel));
-  const chosen = new Set([published.includes(liveModel) ? liveModel : (published[0] ?? liveModel)]);
+  const names = [
+    ...new Set([
+      ...(live[DAILY_MODEL] ? [DAILY_MODEL] : []),
+      ...sources.board,
+      ...Object.keys(models?.models ?? {}),
+      ...Object.keys(live),
+    ]),
+  ];
+  const published = names.filter((m) => models?.models[m] !== undefined || live[m] !== undefined);
+  const chosen = new Set([published.includes(DAILY_MODEL) ? DAILY_MODEL : (published[0] ?? DAILY_MODEL)]);
 
   const given = addressed(bounds);
   /** The days asked for, and those that the figures beside the chart are about. */
@@ -457,7 +513,7 @@ function draw(root: HTMLElement, head: HTMLElement, problems: HTMLElement[], sou
   let asked = 0;
 
   const side = h("div");
-  const made = h("p", { class: "note", id: "made" });
+  const made = h("div", { id: "made" });
   const holder = h("div");
   const below = h("div");
   const notes = h("div");
@@ -497,22 +553,27 @@ function draw(root: HTMLElement, head: HTMLElement, problems: HTMLElement[], sou
     void update();
   }
 
-  /** The files of the chosen models for the years of a stretch of days. */
-  async function filesOf([from, to]: Dates, picked: string[]) {
+  /** The backtest and live files of the chosen models for the years of a stretch of days. */
+  async function filesOf(dates: Dates, picked: string[]) {
     const messages: string[] = [];
+    const read = <T,>(loaded: Loaded<T>[]): T[] => {
+      messages.push(...loaded.flatMap((l) => (l.ok ? [] : [l.message])));
+      return loaded.flatMap((l) => (l.ok ? [l.data] : []));
+    };
     const found = await Promise.all(
       picked.map(async (model) => {
-        const years = yearsFor(models?.models[model], [from, to]);
-        const loaded = await Promise.all(years.map((year) => loadModel(model, year)));
-        messages.push(...loaded.flatMap((l) => (l.ok ? [] : [l.message])));
-        return [model, loaded.flatMap((l) => (l.ok ? [l.data] : []))] as const;
+        const [backtest, stored] = await Promise.all([
+          Promise.all(yearsFor(models?.models[model], dates).map((year) => loadModel(model, year))),
+          Promise.all(yearsFor(live[model], dates).map((year) => loadLive(model, year))),
+        ]);
+        return { model, files: read(backtest), live: liveDays(read<LiveForecasts>(stored), dates) };
       }),
     );
-    return { files: new Map(found), messages };
+    return { models: found, messages };
   }
 
   async function quarters(window: Dates, picked: string[]) {
-    const [{ files, messages }, stretch] = await Promise.all([
+    const [{ models: found, messages }, stretch] = await Promise.all([
       filesOf(window, picked),
       prices ? prices.read(window) : Promise.resolve({ at: [], series: {}, messages: [] } as Stretch),
     ]);
@@ -523,28 +584,21 @@ function draw(root: HTMLElement, head: HTMLElement, problems: HTMLElement[], sou
     const at =
       stretch.at.length > 0
         ? stretch.at
-        : [...new Set([...files.values()].flat().flatMap(fileTimes))].sort((a, b) => a - b).filter(inside);
+        : [...new Set(found.flatMap((m) => m.files).flatMap(fileTimes))].sort((a, b) => a - b).filter(inside);
     const real = stretch.series[PRICE]?.values;
-    const days = (live?.days ?? []).filter((d) => d.day >= window[0] && d.day <= window[1]);
-    const data = history(
-      at,
-      real,
-      { model: liveModel, days },
-      picked.map((model) => ({ model, files: files.get(model) ?? [] })),
-    );
-    const drawnQuarters: Quarters = { detail: true, history: data, hasPrice: real !== undefined, files };
+    const data = history(at, real, found);
+    const drawnQuarters: Quarters = { detail: true, history: data, hasPrice: real !== undefined };
     return { data: drawnQuarters, stretch, messages: [...messages, ...stretch.messages] };
   }
 
   async function days(dates: Dates, picked: string[]) {
-    const { files, messages } = await filesOf(dates, picked);
+    const { models: found, messages } = await filesOf(dates, picked);
     const list = daysBetween(dates);
     const price = sources.daily;
     const real = new Map(price?.days.map((day, i) => [day, price.price.mean[i] ?? null]));
-    const lines = picked.map((model) => {
-      const own = model === liveModel ? (live?.days ?? []) : [];
-      const found = dayForecasts(files.get(model) ?? [], own, price !== undefined);
-      return { model, values: list.map((day) => found.get(day) ?? null) };
+    const lines = found.map(({ model, files, live: stored }) => {
+      const means = dayForecasts(files, stored, price !== undefined);
+      return { model, values: list.map((day) => means.get(day) ?? null) };
     });
     const data: Daily = { detail: false, days: list, actual: price && list.map((d) => real.get(d) ?? null), lines };
     return { data, messages };
@@ -562,7 +616,7 @@ function draw(root: HTMLElement, head: HTMLElement, problems: HTMLElement[], sou
             h(
               "p",
               { class: "note why" },
-              `${modelName(model)}: ${whyEmpty(range, models?.models[model], live !== undefined && model === liveModel, liveModel)}`,
+              `${modelName(model)}: ${whyEmpty(range, models?.models[model], live[model])}`,
             ),
           ];
     });
@@ -573,15 +627,15 @@ function draw(root: HTMLElement, head: HTMLElement, problems: HTMLElement[], sou
     if (!drawn) return;
     if (drawn.detail && drawn.history.at.length === 0) {
       side.replaceChildren();
-      made.textContent = "";
+      made.replaceChildren();
     } else if (drawn.detail) {
-      const { side: list, text } = chosenDays(focus, drawn, live, Date.now());
+      const { side: list, text } = chosenDays(focus, drawn, Date.now());
       side.replaceChildren(...list);
-      made.textContent = text;
+      made.replaceChildren(...text.map((line) => h("p", { class: "note" }, line)));
     } else {
       const forecast = drawn.lines.find((l) => known(l.values).length > 0)?.values ?? [];
       side.replaceChildren(heading(range, []), figures(rangeFigures(drawn.actual ?? [], forecast, true)));
-      made.textContent = "Choose one day to see its cheapest and most expensive hours.";
+      made.replaceChildren(h("p", { class: "note" }, "Choose one day to see its cheapest and most expensive hours."));
     }
     previous.disabled = focus[1] <= first;
     next.disabled = focus[1] >= last;
@@ -622,16 +676,16 @@ function draw(root: HTMLElement, head: HTMLElement, problems: HTMLElement[], sou
       const tag = (i: number): string | undefined => {
         const { day } = delivery(data.at[i] ?? 0);
         if (day < HOLDOUT) return lines.some((l) => (l.p50[i] ?? null) !== null) ? "backtest" : undefined;
-        const own = data.days.find((d) => d.day.day === day);
-        if (!own || own.priceOnly) return undefined;
-        return own.day.live ? "live forecast" : "made later";
+        const drawnDays = data.lines.flatMap((l) => l.days.filter((d) => d.day.day === day && !d.priceOnly));
+        if (drawnDays.length === 0) return undefined;
+        return drawnDays.some((d) => d.day.live) ? "live forecast" : "made later";
       };
       spec = data.at.length === 0 ? undefined : priceSpec({
         at: data.at,
         actual: loaded.data.hasPrice ? data.actual : undefined,
         lines,
         tag,
-        boundaries: dayCount(window) > 62 ? [] : data.days.slice(1).map(({ from }) => data.at[from] ?? 0),
+        boundaries: dayCount(window) > 62 ? [] : data.starts.slice(1),
         shade: marked && {
           ...marked.shade,
           from: data.at[marked.shade.from] ?? 0,
@@ -685,12 +739,41 @@ function draw(root: HTMLElement, head: HTMLElement, problems: HTMLElement[], sou
       }
     }
     figuresOfDays();
+    showScores();
+  }
+
+  let scores: Scores | undefined;
+  let missChart: Panel | undefined;
+  const missHolder = h("div");
+  const ranked = h("div");
+  /** The live scores: the chart follows the chips, the ranking is of every model. */
+  function showScores(): void {
+    if (!scores) return;
+    if (scores.scores.length === 0) {
+      ranked.replaceChildren(
+        h("p", { class: "note" }, "Live scores start after the first scored day. The Models page shows how the models did on past days."),
+      );
+      return;
+    }
+    const spec = missSpec(scores, published.filter((m) => chosen.has(m)));
+    missHolder.hidden = !spec;
+    if (spec) {
+      if (missChart) missChart.update(spec);
+      else {
+        missChart = panel(spec);
+        missHolder.append(missChart.element);
+      }
+    }
+    ranked.replaceChildren(
+      ...(spec ? [] : [h("p", { class: "note" }, "None of the chosen models has a live score yet.")]),
+      liveTable(scores),
+    );
   }
 
   const chips = modelChips(names, chosen, () => void update());
   const unpublished = names.filter((m) => !published.includes(m));
   for (const model of unpublished) chips.disable(model);
-  const record = h("div");
+  const record = h("div", {}, missHolder, ranked);
   root.replaceChildren(
     head,
     h("div", { class: "toolbar" }, h("div", { class: "controls" }, picker.element, previous, next, whole, latestButton)),
@@ -708,23 +791,13 @@ function draw(root: HTMLElement, head: HTMLElement, problems: HTMLElement[], sou
   );
   void update();
 
-  if (live) {
-    void load("scores").then((scores) => {
-      if (!record.isConnected) return;
-      if (!scores.ok) {
-        record.append(flag(scores.message));
-        return;
-      }
-      const spec = scoreSpec(scores.data, liveModel);
-      record.append(
-        spec
-          ? panel(spec).element
-          : h(
-              "p",
-              { class: "note" },
-              `Live scores start after the first scored day. The Models page shows how the models, ${modelName(SIMPLE_RULE)} among them, did on past days.`,
-            ),
-      );
-    });
-  }
+  void load("scores").then((loaded) => {
+    if (!record.isConnected) return;
+    if (!loaded.ok) {
+      ranked.replaceChildren(flag(loaded.message));
+      return;
+    }
+    scores = loaded.data;
+    showScores();
+  });
 }

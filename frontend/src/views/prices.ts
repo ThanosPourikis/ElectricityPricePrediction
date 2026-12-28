@@ -19,6 +19,7 @@ import {
 import { athensHour, dayLong, dayShort, monthName } from "../time.ts";
 import { linkedDates } from "./dates.ts";
 import { heatmapSpec, HOURS, levelKey, type Level } from "./heatmap.ts";
+import { storedDays } from "./stretch.ts";
 import { flag, intro, narrow, notShown, pair } from "./parts.ts";
 
 const GROUP = "prices";
@@ -226,9 +227,8 @@ function zeroSpec(data: MarketDaily): Spec {
 
 /** Without market prices: the hours of our own forecasts, which are ours to show. */
 async function own(root: HTMLElement): Promise<void> {
-  const loaded = await load("forecasts");
-  if (!loaded.ok || loaded.data.days.length === 0) return;
-  const days = oldestFirst(loaded.data.days);
+  const days = oldestFirst(await storedDays());
+  if (days.length === 0) return;
   const cells = days.map((day) => {
     const at = times(day);
     return range(24).map((k) =>

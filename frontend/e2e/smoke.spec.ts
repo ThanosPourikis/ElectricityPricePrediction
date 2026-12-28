@@ -55,6 +55,17 @@ async function pickDay(page: Page, day: string): Promise<void> {
   await expect(to(page)).toHaveValue(day);
 }
 
+interface Live {
+  days: { day: string; live: boolean }[];
+  start: string;
+  p10: (number | null)[];
+  p50: (number | null)[];
+  p90: (number | null)[];
+  actual?: (number | null)[];
+}
+
+const priced = (name: string): Live => fixture(name) as Live;
+
 /** An export without the data of the power exchange: no prices, volumes, borders or actuals. */
 async function withoutMarket(page: Page): Promise<void> {
   await page.route("**/data/market-daily.json", (route) => route.fulfill({ status: 404 }));
@@ -70,9 +81,15 @@ async function withoutMarket(page: Page): Promise<void> {
     delete rest.actual;
     return route.fulfill({ json: rest });
   });
-  await page.route("**/data/forecasts.json", (route) => {
-    const file = (fixture("forecasts") as { days: { points: Record<string, unknown>[] }[] });
-    for (const day of file.days) for (const point of day.points) delete point.actual;
+  // Without the prices there are no actual prices, no fallback days and no simple rules.
+  await page.route("**/data/live-index.json", (route) => {
+    const index = fixture("live-index") as { models: Record<string, unknown> };
+    delete index.models.epf_naive;
+    return route.fulfill({ json: index });
+  });
+  await page.route(/data\/live-\w+-\d{4}\.json$/, (route) => {
+    const file = priced(/live-\w+-\d+/.exec(route.request().url())?.[0] ?? "");
+    delete file.actual;
     return route.fulfill({ json: file });
   });
 }
@@ -139,14 +156,17 @@ for (const { view, charts, says } of PUBLIC) {
 }
 
 // The holdout rule (DEC-021): a forecast made afterwards is never drawn next to the real price.
-type Exported = { days: { live: boolean; points: Record<string, number>[] }[] };
 
 /** Every day that was not forecast in advance gets a forecast that no price comes near. */
 async function marked(page: Page): Promise<void> {
-  await page.route("**/data/forecasts.json", (route) => {
-    const file = fixture("forecasts") as Exported;
-    for (const day of file.days) {
-      if (!day.live) for (const point of day.points) Object.assign(point, { p10: 7777, p50: 8888, p90: 9999 });
+  await page.route("**/data/live-average_full-2026.json", (route) => {
+    const file = priced("live-average_full-2026");
+    const made = new Set(file.days.filter((d) => d.live).map((d) => d.day));
+    // A delivery day starts at 22:00 or 23:00 UTC of the day before.
+    const dayOf = (i: number) => new Date(Date.parse(file.start) + i * 900_000 + 2 * 3_600_000).toISOString().slice(0, 10);
+    for (const [i, value] of file.p50.entries()) {
+      if (value === null || made.has(dayOf(i))) continue;
+      [file.p10[i], file.p50[i], file.p90[i]] = [7777, 8888, 9999];
     }
     return route.fulfill({ json: file });
   });
@@ -214,7 +234,7 @@ async function pickRange(page: Page, first: string, last: string): Promise<void>
 test("starts with the latest days and the model of the daily forecast, and loads no other file", async ({ page }) => {
   const files: string[] = [];
   page.on("request", (request) => {
-    const name = /data\/(model-\w+-\d+|market-\d{4}-\d{2})\.json/.exec(request.url())?.[1];
+    const name = /data\/(model-\w+-\d+|live-\w+-\d+|market-\d{4}-\d{2})\.json/.exec(request.url())?.[1];
     if (name) files.push(name);
   });
   await open(page, "forecast", 3);
@@ -222,7 +242,7 @@ test("starts with the latest days and the model of the daily forecast, and loads
   await expect(to(page)).toHaveValue("2026-10-28");
   await expect(page.locator(".chosen")).toContainText("live forecast");
   // The last month says where the data ends.
-  expect(files).toEqual(["market-2026-10"]);
+  expect(files.sort()).toEqual(["live-average_full-2026", "market-2026-10"]);
 });
 
 test("loads the months and model years that a range needs", async ({ page }) => {
@@ -267,7 +287,7 @@ test("says why a chosen model has nothing, and marks what a model may have seen"
   await chip(page, "Chronos-2").click();
   await expect(page.locator(".view")).toContainText("Chronos-2 may have seen those prices in training");
   await pickDay(page, "2026-10-22");
-  await expect(page.locator(".view")).toContainText("Chronos-2: the backtest ends on 30 June 2026");
+  await expect(page.locator(".view")).toContainText("Chronos-2: from 1 July 2026 only live forecasts are drawn");
   await expect(page.locator(".view")).not.toContainText("may have seen those prices");
   // The fixtures have no market data of August, so the chart moves to the nearest day that has.
   await pickRange(page, "2026-08-15", "2026-08-15");
@@ -290,6 +310,47 @@ test("draws daily values where a range is too long for 15 minutes", async ({ pag
   await expect(page.locator(".panel:visible")).toHaveCount(3);
   await expect(chart.locator(".note").first()).not.toContainText("more than the 92");
   expect(found).toEqual([]);
+});
+
+test("draws every model's live forecast, each with its own range and its own words", async ({ page }) => {
+  const found = problems(page);
+  await open(page, "forecast", 3);
+  await pickDay(page, "2026-10-26");
+  const made = page.locator("#made");
+  await expect(made).toContainText(`by a simple rule, because ${AVERAGE} could not run`);
+  await chip(page, "Chronos-2").click();
+  await expect(made).toContainText("by Chronos-2.");
+  await expect(made).toContainText(`The figures of the day are of ${AVERAGE}.`);
+  await expect(page.locator(".legend").first()).toContainText("Chronos-2");
+  await chip(page, AVERAGE).click();
+  await expect(page.locator(".legend").first()).toContainText("Likely range");
+  await expect(made).not.toContainText(AVERAGE);
+  await expect(page.locator(".chosen")).toContainText("live forecast");
+  await chip(page, "Simple rule (EPF naive)").click();
+  await pickDay(page, "2026-10-22");
+  await expect(page.locator(".note.why")).toContainText(["Chronos-2: from 1 July 2026 only live forecasts are drawn"]);
+  expect(found).toEqual([]);
+});
+
+test("compares the models on the live days that all of them were scored on", async ({ page }) => {
+  await open(page, "forecast", 3);
+  const chart = page.locator(".panel").filter({ hasText: "Live scores" });
+  await expect(chart.locator(".legend")).toContainText(AVERAGE);
+  await chip(page, "Chronos-2").click();
+  await expect(chart.locator(".legend")).toContainText("Chronos-2");
+  const ranking = page.locator(".live-ranking");
+  await expect(ranking).toContainText("Over the 2 days on which all 4 models were scored");
+  await expect(ranking.locator("tbody tr")).toHaveCount(4);
+  await expect(ranking.locator("tbody tr").first()).toContainText("Chronos-2");
+  await expect(ranking).not.toContainText("proves nothing");
+  await expect(ranking).toContainText("not the backtest ranking");
+  await page.route("**/data/scores.json", (route) => {
+    const file = fixture("scores") as { scores: { day: string }[] };
+    return route.fulfill({ json: { ...file, scores: file.scores.filter((s) => s.day === "2026-10-27") } });
+  });
+  await page.reload();
+  await expect(ranking).toContainText("Over the 1 day");
+  await expect(ranking).toContainText("One day proves nothing");
 });
 
 test("leads from the models to their forecasts over the same days", async ({ page }) => {
@@ -325,10 +386,10 @@ test("shows a plant's day without data as such, not as zero", async ({ page }) =
 test("documents every data file with its fields and schema", async ({ page, request }) => {
   const found = problems(page);
   await page.goto("/#/api");
-  await expect(page.locator(".file")).toHaveCount(12);
-  const forecasts = page.locator(".file").filter({ hasText: "forecasts.json" }).first();
-  await forecasts.locator("summary").click();
-  await expect(forecasts.locator("tbody")).toContainText("days[].points[].p50");
+  await expect(page.locator(".file")).toHaveCount(13);
+  const live = page.locator(".file").filter({ has: page.getByRole("heading", { name: "live-<name>-<year>.json" }) });
+  await live.locator("summary").click();
+  await expect(live.locator("tbody")).toContainText("days[].fallback");
   for (const link of await page.getByRole("link", { name: /^JSON Schema of/ }).all()) {
     const answer = await request.get(new URL((await link.getAttribute("href")) ?? "", page.url()).href);
     expect(answer.status()).toBe(200);
@@ -353,7 +414,7 @@ for (const scheme of ["light", "dark"] as const) {
       expect(await noSidewaysScroll(page)).toBe(true);
     };
     await page.goto("/#/api");
-    await expect(page.locator(".file")).toHaveCount(12);
+    await expect(page.locator(".file")).toHaveCount(13);
     await page.locator(".file summary").first().click();
     await scan();
     await page.goto("/#/forecast/2025-10-01/2026-06-30");
@@ -431,19 +492,20 @@ test("changes what the controls choose", async ({ page }) => {
 
 test("draws the clock-change days", async ({ page }) => {
   const found = problems(page);
-  await page.route("**/data/forecasts.json", (route) =>
-    route.fulfill({ path: "fixtures/forecasts-clock-changes.json" }),
-  );
   await open(page, "forecast", 3);
   const chart = page.locator(".panel").first();
   await chart.locator("summary").click();
-  for (const [day, rows] of [
-    ["2026-03-29", 92],
-    ["2026-10-25", 100],
-  ] as const) {
-    await pickDay(page, day);
-    await expect(chart.locator("tbody tr")).toHaveCount(rows);
-  }
+  await pickDay(page, "2026-10-25");
+  await expect(chart.locator("tbody tr")).toHaveCount(100);
+  await page.route("**/data/live-average_full-2026.json", (route) => route.fulfill({ path: "fixtures/live-spring.json" }));
+  await page.route("**/data/live-index.json", (route) => {
+    const entry = { first_day: "2026-03-29", last_day: "2026-03-29", years: [2026] };
+    return route.fulfill({ json: { ...(fixture("live-index") as object), models: { average_full: entry } } });
+  });
+  await page.reload();
+  await pickDay(page, "2026-03-29");
+  await chart.locator("summary").click();
+  await expect(chart.locator("tbody tr")).toHaveCount(92);
   expect(found).toEqual([]);
 });
 

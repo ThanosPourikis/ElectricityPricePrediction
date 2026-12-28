@@ -382,6 +382,7 @@ def test_a_clock_change_day_has_every_real_quarter_hour(conn: Conn, day: date, c
 
 
 _ALL = {"average_full", "chronos", "tabpfn_full", "epf_naive", "yesterday", "last_week"}
+_BASELINES = {"yesterday", "last_week", "epf_naive"}
 
 
 def test_every_model_of_one_computation_is_stored(
@@ -471,7 +472,7 @@ def test_a_kept_run_does_not_stop_the_others(conn: Conn, caplog: pytest.LogCaptu
     assert {m for m in _ALL if third[m] == second[m]} == {"chronos", "average_full"}
 
 
-def test_every_stored_model_of_a_day_is_scored_and_only_the_site_one_is_exported(
+def test_every_stored_model_of_a_day_is_scored_and_exported_without_the_price_copies(
     conn: Conn, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _open_gate(monkeypatch)
@@ -485,14 +486,16 @@ def test_every_stored_model_of_a_day_is_scored_and_only_the_site_one_is_exported
     assert dict(scored)["epf_naive"] == 1.0
     run_export(conn, tmp_path, with_actuals=False)
     files = {p.name: p.read_text() for p in tmp_path.iterdir()}
-    forecasts = json.loads(files["forecasts.json"])
-    assert forecasts["model"] == "average_full"
-    (day,) = forecasts["days"]
-    assert [point["p50"] for point in day["points"]] == list(_stored(conn, run_id)["p50"])
-    assert [s["model"] for s in json.loads(files["scores.json"])["scores"]] == ["average_full"]
+    exported = _ALL - _BASELINES
+    assert set(json.loads(files["live-index.json"])["models"]) == exported
+    live = json.loads(files[f"live-average_full-{DAY.year}.json"])
+    assert [d["day"] for d in live["days"]] == [DAY.isoformat()]
+    stored = [round(float(v), 2) for v in _stored(conn, run_id)["p50"]]
+    assert [v for v in live["p50"] if v is not None] == stored
+    assert {s["model"] for s in json.loads(files["scores.json"])["scores"]} == _ALL
     assert json.loads(files["status.json"])["fallback_days"] == []
-    for name in _ALL - {"average_full"}:
-        assert not any(f'"{name}"' in text for text in files.values())
+    for name in _BASELINES:
+        assert f"live-{name}-{DAY.year}.json" not in files
 
 
 def _constant(

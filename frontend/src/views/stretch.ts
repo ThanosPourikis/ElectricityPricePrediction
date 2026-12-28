@@ -1,7 +1,7 @@
 // The market series of any stretch of days, from the month files. Only the months that a range
 // needs are loaded.
-import { load, loadMonth, type Loaded, type SeriesMap } from "../data.ts";
-import { delivery, joined, monthsBetween, wholeMonths, type Dates } from "../logic.ts";
+import { load, loadLive, loadMonth, type Day, type Loaded, type SeriesMap } from "../data.ts";
+import { DAILY_MODEL, delivery, joined, liveDays, monthsBetween, wholeMonths, type Dates } from "../logic.ts";
 
 export interface Stretch {
   /** The quarter-hours of the whole months that hold the range. */
@@ -59,3 +59,14 @@ export const monthsOf = (range: Dates, [first, last]: Dates): Dates => {
   const [from, to] = wholeMonths(range);
   return [from < first ? first : from, to > last ? last : to];
 };
+
+/** Every stored day of the forecasts of the daily run, where market prices are not shown. */
+export async function storedDays(): Promise<Day[]> {
+  const index = await load("live-index");
+  const years = index.ok ? (index.data.models[DAILY_MODEL]?.years ?? []) : [];
+  const files = await Promise.all(years.map((year) => loadLive(DAILY_MODEL, year)));
+  return liveDays(
+    files.flatMap((f) => (f.ok ? [f.data] : [])),
+    ["0000", "9999"],
+  );
+}

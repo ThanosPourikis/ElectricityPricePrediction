@@ -48,10 +48,16 @@ const DAYS: DaySpec[] = [
   { day: "2026-10-28", start: "2026-10-27T23:00:00Z", count: 96, level: -2, unpublished: true },
 ];
 
-// For the tests only: the days of both clock changes, the spring one with negative prices.
-const CLOCK_CHANGE_DAYS: DaySpec[] = [
-  { day: "2026-03-29", start: "2026-03-28T23:00:00Z", count: 92, level: -20 },
-  autumnDay,
+// For the tests only: the spring clock change, with negative prices. The autumn one is in DAYS.
+const SPRING_DAY: DaySpec = { day: "2026-03-29", start: "2026-03-28T23:00:00Z", count: 92, level: -20 };
+
+// The other models of the daily run have the latest days, a little above or below the average. A
+// model falls back on its own, so none of these days is a fallback.
+const latest = (count: number) => DAYS.slice(-count).map((day) => ({ ...day, fallback: false }));
+const OTHERS = [
+  { model: "chronos", shift: 8, days: latest(3) },
+  { model: "tabpfn_full", shift: -6, days: latest(3) },
+  { model: "epf_naive", shift: 15, days: latest(2) },
 ];
 
 // The 14 days that end on the last day with actual prices.
@@ -102,6 +108,52 @@ function forecastDay(spec: DaySpec) {
   };
 }
 
+/** The stored forecasts of one model: one array per quantile from the first day to the last. */
+function liveFile(model: string, specs: DaySpec[], shift = 0) {
+  const found = specs.map(forecastDay);
+  const start = Date.parse(specs[0]?.start ?? "");
+  const last = specs.at(-1);
+  const count = (Date.parse(last?.start ?? "") - start) / QUARTER_MS + (last?.count ?? 0);
+  const blank = (): (number | null)[] => Array.from({ length: count }, () => null);
+  const [p10, p50, p90, actual] = [blank(), blank(), blank(), blank()];
+  for (const day of found) {
+    for (const point of day.points) {
+      const i = (Date.parse(point.ts) - start) / QUARTER_MS;
+      [p10[i], p50[i], p90[i]] = [round(point.p10 + shift), round(point.p50 + shift), round(point.p90 + shift)];
+      // Prices stand next to the forecasts made in advance only.
+      if (day.live) actual[i] = point.actual ?? null;
+    }
+  }
+  return {
+    model,
+    year: Number(specs[0]?.day.slice(0, 4)),
+    start: utc(start),
+    step_minutes: 15,
+    days: found.map(({ day, issued_at, made_at, live, fallback }) => ({ day, issued_at, made_at, live, fallback })),
+    p10,
+    p50,
+    p90,
+    actual,
+  };
+}
+
+/** Scores of one model on the given days, about `level` EUR/MWh. */
+function scoresOf(model: string, days: string[], level: number) {
+  return days.map((day, i) => {
+    const fallback = model === MODEL && DAYS.some((d) => d.day === day && d.fallback === true);
+    const mae = level + 5 * Math.sin(i * 1.7) + (fallback ? 9 : 0);
+    return {
+      day,
+      model,
+      mae: round(mae),
+      rmae: fallback ? null : Math.round(mae * 4) / 100,
+      pinball_loss: round(mae / 3),
+      coverage: Math.round(80 + 8 * Math.sin(i * 2.3)),
+      fallback,
+    };
+  });
+}
+
 export function fixtures(): Record<string, unknown> {
   const head = { schema_version: 1, generated_at: GENERATED_AT };
   const row = (model: string, mae: number, rmae: number, pinball_loss: number, coverage: number) => ({
@@ -114,7 +166,7 @@ export function fixtures(): Record<string, unknown> {
     pinball_loss,
     coverage,
   });
-  const forecasts = (days: DaySpec[]) => ({ ...head, model: MODEL, days: days.map(forecastDay) });
+  const stored = [{ model: MODEL, shift: 0, days: DAYS }, ...OTHERS];
   const rows = [
     row("yesterday", 27.9, 1.13, 10.4, 71),
     row("epf_naive", 24.6, 1, 9.2, 73),
@@ -144,23 +196,27 @@ export function fixtures(): Record<string, unknown> {
     ),
     "models-index.json": { ...head, ...modelsIndex(rows.map((r) => r.model)) },
     "plants.json": { ...head, ...plants() },
-    "forecasts.json": forecasts(DAYS),
-    "forecasts-clock-changes.json": forecasts(CLOCK_CHANGE_DAYS),
+    ...Object.fromEntries(
+      stored.map(({ model, shift, days }) => [`live-${model}-2026.json`, { ...head, ...liveFile(model, days, shift) }]),
+    ),
+    "live-spring.json": { ...head, ...liveFile(MODEL, [SPRING_DAY]) },
+    "live-index.json": {
+      ...head,
+      models: Object.fromEntries(
+        stored.map(({ model, days }) => [
+          model,
+          { first_day: days[0]?.day, last_day: days.at(-1)?.day, years: [2026] },
+        ]),
+      ),
+    },
     "scores.json": {
       ...head,
-      scores: SCORED_DAYS.map((day, i) => {
-        const fallback = DAYS.some((d) => d.day === day && d.fallback === true);
-        const mae = 14 + 5 * Math.sin(i * 1.7) + (fallback ? 9 : 0);
-        return {
-          day,
-          model: MODEL,
-          mae: round(mae),
-          rmae: fallback ? null : Math.round(mae * 4) / 100,
-          pinball_loss: round(mae / 3),
-          coverage: Math.round(80 + 8 * Math.sin(i * 2.3)),
-          fallback,
-        };
-      }),
+      scores: [
+        ...scoresOf(MODEL, SCORED_DAYS, 14),
+        ...scoresOf("chronos", SCORED_DAYS.slice(-2), 12),
+        ...scoresOf("tabpfn_full", SCORED_DAYS.slice(-2), 16),
+        ...scoresOf("epf_naive", SCORED_DAYS.slice(-2), 24),
+      ],
     },
     "leaderboard.json": {
       ...head,

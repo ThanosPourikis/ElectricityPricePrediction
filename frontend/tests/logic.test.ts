@@ -1,11 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import { fixtures } from "../scripts/make-fixtures.ts";
-import type { Day, Forecasts, Leaderboard, ModelForecasts, Score, Scores, Status, Values } from "../src/data.ts";
+import type { Day, Leaderboard, LiveForecasts, ModelForecasts, Score, Scores, Status, Values } from "../src/data.ts";
 import { fieldsOf } from "../src/fields.ts";
 import { cents, price } from "../src/format.ts";
 import {
-  accuracy,
   across,
   athensLabel,
   bins,
@@ -32,7 +31,8 @@ import {
   yearsFor,
   modelName,
   oldestFirst,
-  recentScores,
+  liveDays,
+  liveRanking,
   SAME_PRICE,
   signed,
   staleLine,
@@ -53,12 +53,15 @@ import {
   timeTicks,
 } from "../src/time.ts";
 
-const forecasts = fixtures()["forecasts.json"] as Forecasts;
-const clockChanges = fixtures()["forecasts-clock-changes.json"] as Forecasts;
+const stored = fixtures()["live-average_full-2026.json"] as LiveForecasts;
+const spring = fixtures()["live-spring.json"] as LiveForecasts;
+const ALL: [string, string] = ["0000", "9999"];
+const forecasts = { days: liveDays([stored], ALL) };
 const rows = (fixtures()["leaderboard.json"] as Leaderboard).rows;
 const status = fixtures()["status.json"] as Status;
 const scores = (fixtures()["scores.json"] as Scores).scores;
-const allDays = [...clockChanges.days, ...forecasts.days];
+const autumn = forecasts.days.find((d) => d.day === "2026-10-25") as Day;
+const allDays = [...liveDays([spring], ALL), ...forecasts.days];
 const fixtureDay = (name: string): Day => allDays.find((d) => d.day === name) as Day;
 
 describe("Athens times", () => {
@@ -272,9 +275,9 @@ describe("the cheap and the expensive hours", () => {
     ["2026-03-29", "11:45 to 17:00", "20:30 to 22:00"],
     ["2026-10-25", "09:45 to 15:00", "18:30 to 20:15"],
   ])("are on %s: cheapest %s, most expensive %s", (name, low, high) => {
-    const day = name === "2026-10-25" ? clockChanges.days[1] : fixtureDay(name);
-    expect(span(day as Day, "low")).toBe(low);
-    expect(span(day as Day, "high")).toBe(high);
+    const day = name === "2026-10-25" ? autumn : fixtureDay(name);
+    expect(span(day, "low")).toBe(low);
+    expect(span(day, "high")).toBe(high);
   });
 
   it("stay short on a V-shaped day of 3.2 c/kWh an hour", () => {
@@ -317,35 +320,42 @@ describe("the models", () => {
   });
 });
 
-describe("ordering and accuracy", () => {
+describe("the stored forecasts", () => {
   it("puts the oldest day first", () => {
     expect(oldestFirst([...forecasts.days].reverse())[0]?.day).toBe("2026-10-21");
   });
 
-  it("keeps the scores of the 14 latest days", () => {
-    const many = Array.from({ length: 20 }, (_, i) => ({
-      day: `2026-01-${String(i + 1).padStart(2, "0")}`,
-      model: "m",
-    })) as Score[];
-    const recent = recentScores(many);
-    expect(recent).toHaveLength(14);
-    expect(recent[0]?.day).toBe("2026-01-20");
-    expect(recent.at(-1)?.day).toBe("2026-01-07");
+  it("reads the days of the live files back, gaps left out", () => {
+    expect(forecasts.days.map((d) => d.points.length)).toEqual([96, 96, 96, 96, 100, 96, 96, 96]);
+    expect(liveDays([stored], ["2026-10-25", "2026-10-25"]).map((d) => d.day)).toEqual(["2026-10-25"]);
+    expect(liveDays([spring], ALL)[0]?.points).toHaveLength(92);
   });
 
-  it("averages the record of the model that made the forecast only", () => {
-    const rows = [
-      { day: "2026-01-01", model: "a", mae: 10, coverage: 70 },
-      { day: "2026-01-02", model: "a", mae: 20, coverage: 90 },
-      { day: "2026-01-02", model: "b", mae: 99, coverage: 0 },
-    ] as Score[];
-    expect(accuracy(rows, "a")).toMatchObject({ model: "a", mae: 15, coverage: 80 });
-    expect(accuracy(rows, "gone")?.model).toBe("a");
-    expect(accuracy([], "a")).toBeUndefined();
-  });
-
-  it("has two weeks of fixture scores", () => {
-    expect(accuracy(scores)?.days).toHaveLength(14);
+  it("ranks the models over the days that all of them were scored on", () => {
+    const score = (model: string, day: string, mae: number, fallback = false): Score => ({
+      model,
+      day,
+      mae,
+      rmae: 1,
+      pinball_loss: mae / 2,
+      coverage: 80,
+      fallback,
+    });
+    const found = liveRanking([
+      score("a", "2026-10-01", 100),
+      score("a", "2026-10-02", 10),
+      score("a", "2026-10-03", 20, true),
+      score("b", "2026-10-02", 30),
+      score("b", "2026-10-03", 2),
+      score("b", "2026-10-04", 100),
+    ]);
+    expect(found.days).toEqual(["2026-10-02", "2026-10-03"]);
+    expect(found.rows.map((r) => [r.model, r.mae, r.fallbacks])).toEqual([
+      ["a", 15, 1],
+      ["b", 16, 0],
+    ]);
+    expect(liveRanking([score("a", "2026-10-01", 1), score("b", "2026-10-02", 1)])).toEqual({ days: [], rows: [] });
+    expect(liveRanking(scores).days).toEqual(["2026-10-26", "2026-10-27"]);
   });
 });
 
@@ -401,27 +411,33 @@ describe("the history", () => {
   const days = [shortDay(start, "2026-10-21", 4, true), shortDay(start, "2026-10-21", 0, false)];
   const at = Array.from({ length: 6 }, (_, i) => start + i * QUARTER_MS);
   const actual = [10, 11, 12, 13, 14, null];
-  const live = { model: "average_full", days };
-  const own = [{ model: "average_full", files: [] }];
+  const own = [{ model: "average_full", files: [], live: days }];
 
   it("never has a forecast that was not made in advance beside a price", () => {
-    const [line] = history(at, actual, live, own).lines;
+    const [line] = history(at, actual, own).lines;
     expect(line?.p50).toEqual([null, null, null, null, 2, 2, 2, 2]);
     expect(line?.hidden).toEqual([true, true, true, true, false, false, false, false]);
-    expect(history(at, actual, live, own).actual).toEqual([10, 11, 12, 13, 14, null, null, null]);
+    expect(history(at, actual, own).actual).toEqual([10, 11, 12, 13, 14, null, null, null]);
   });
 
-  it("has every daily forecast where there is no price", () => {
-    const found = history([], undefined, live, own);
+  it("has every stored forecast where there is no price", () => {
+    const found = history([], undefined, own);
     expect(found.lines[0]?.p50).toEqual(Array(8).fill(2));
     expect(found.lines[0]?.hidden).not.toContain(true);
+  });
+
+  it("gives each model its own stored days", () => {
+    const two = [...own, { model: "chronos", files: [], live: [days[0] as Day] }];
+    const found = history(at, actual, two);
+    expect(found.lines.map((l) => l.days.map((d) => d.priceOnly))).toEqual([[false, true], [false]]);
+    expect(found.starts).toEqual([start, start + 4 * QUARTER_MS]);
   });
 
   it("draws no backtest forecast from 1 July 2026", () => {
     // The last quarter-hour of 30 June and the first of 1 July, which starts at 22:00 UTC.
     const from = "2026-06-30T21:45:00Z";
     const times = [Date.parse(from), Date.parse(from) + QUARTER_MS];
-    const found = history(times, undefined, undefined, [{ model: "lear", files: [modelFile(from, [5, 6])] }]);
+    const found = history(times, undefined, [{ model: "lear", files: [modelFile(from, [5, 6])], live: [] }]);
     expect(found.lines[0]?.p50).toEqual([5, null]);
   });
 
@@ -474,15 +490,17 @@ describe("the years of a model", () => {
 
 describe("why a model has no line", () => {
   const entry = { first_day: "2024-01-01", last_day: "2026-06-30" };
+  const live = { first_day: "2026-12-29" };
 
   it.each([
-    ["2023-01-01", entry, false, "start on"],
-    ["2026-08-01", entry, false, "the backtest ends on 30 June 2026"],
-    ["2026-08-01", entry, true, "only live forecasts"],
-    ["2025-01-01", undefined, false, "no forecasts of it are published"],
-    ["2025-01-01", entry, false, "no forecast of these days"],
-  ] as const)("says it for %s", (day, found, live, words) => {
-    expect(whyEmpty([day, day], found, live, "average_full")).toContain(words);
+    ["2023-01-01", entry, undefined, "start on"],
+    ["2026-08-01", entry, undefined, "the backtest ends on 30 June 2026"],
+    ["2027-01-05", entry, live, "none of these days has one"],
+    ["2026-08-01", undefined, live, "start on"],
+    ["2025-01-01", undefined, undefined, "no forecasts of it are published"],
+    ["2025-01-01", entry, undefined, "no forecast of these days"],
+  ] as const)("says it for %s", (day, found, stored, words) => {
+    expect(whyEmpty([day, day], found, stored)).toContain(words);
   });
 });
 
