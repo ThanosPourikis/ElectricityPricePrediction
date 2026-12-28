@@ -35,8 +35,8 @@ import numpy as np
 import numpy.typing as npt
 
 from epp.config import get_settings
-from epp.errors import EppError
-from epp.models.ddnn import DeviceError
+from epp.errors import EppError, WeightsLoadError
+from epp.models.ddnn import DeviceError, device_memory_errors
 
 logger = logging.getLogger(__name__)
 
@@ -146,14 +146,17 @@ def load_pipeline() -> Pipeline:
     """Return the Chronos-2 pipeline on ``EPP_PRETRAINED_DEVICE``, loaded once per process.
 
     The weights are downloaded to ``cache_dir()`` if they are not there yet. If they are, nothing
-    is requested from the network. Raises ``ChronosMissingError`` without the package and
-    ``DeviceError`` for ``cuda`` if torch sees no GPU, for example with the CPU build.
+    is requested from the network. Raises ``ChronosMissingError`` without the package,
+    ``DeviceError`` for ``cuda`` if torch sees no GPU, for example with the CPU build, and
+    ``WeightsLoadError`` if the weights cannot be downloaded or loaded.
     """
     require_chronos()
     # Before the hub is imported, which reads it once.
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+    import httpx2  # noqa: PLC0415 (the HTTP client of the hub, installed with the torch groups)
     import torch  # noqa: PLC0415
     from chronos import Chronos2Pipeline  # noqa: PLC0415
+    from safetensors import SafetensorError  # noqa: PLC0415
 
     device = get_settings().pretrained_device
     if device == "cuda" and not torch.cuda.is_available():
@@ -170,15 +173,19 @@ def load_pipeline() -> Pipeline:
         "from the cache" if local else "downloading the weights",
         extra={"device": device},
     )
-    pipeline: Pipeline = Chronos2Pipeline.from_pretrained(
-        MODEL,
-        revision=REVISION,
-        cache_dir=cache_dir(),
-        local_files_only=local,
-        token=False,
-        device_map=device,
-        dtype=torch.float32,
-    )
+    try:
+        pipeline: Pipeline = Chronos2Pipeline.from_pretrained(
+            MODEL,
+            revision=REVISION,
+            cache_dir=cache_dir(),
+            local_files_only=local,
+            token=False,
+            device_map=device,
+            dtype=torch.float32,
+        )
+    except (OSError, RuntimeError, SafetensorError, httpx2.HTTPError) as exc:
+        msg = f"cannot load Chronos-2: {type(exc).__name__}: {exc}"
+        raise WeightsLoadError(msg) from exc
     return pipeline
 
 
@@ -198,9 +205,10 @@ def forecast_day(
         "past_covariates": {name: past[:, k].astype(np.float32) for k, name in enumerate(names)},
         "future_covariates": {name: known[:, k].astype(np.float32) for k, name in enumerate(names)},
     }
-    quantiles, _ = pipeline.predict_quantiles(
-        [item], prediction_length=steps, quantile_levels=QUANTILES, context_length=CONTEXT
-    )
+    with device_memory_errors("Chronos-2"):
+        quantiles, _ = pipeline.predict_quantiles(
+            [item], prediction_length=steps, quantile_levels=QUANTILES, context_length=CONTEXT
+        )
     found = np.sort(np.asarray(quantiles[0], dtype=np.float64).reshape(steps, len(QUANTILES)), 1)
     if not np.isfinite(found).all():
         msg = "a Chronos-2 forecast is not a finite number"

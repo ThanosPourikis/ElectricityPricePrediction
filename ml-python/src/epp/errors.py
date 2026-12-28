@@ -1,4 +1,4 @@
-"""Base exceptions shared by the ingest and store packages."""
+"""Base exceptions shared across the package."""
 
 
 class EppError(Exception):
@@ -11,6 +11,10 @@ class DatabaseConnectionError(EppError):
 
 class StoreError(EppError):
     """A database operation failed. The connection is open, so the message holds no URL."""
+
+
+class WeightsLoadError(EppError):
+    """The weights of a pretrained model could not be downloaded, read or loaded."""
 
 
 class MissingSettingError(EppError):

@@ -400,6 +400,66 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Evidence: WCAG 2.2 (w3.org/TR/WCAG22), criteria 1.4.3, 1.4.10 and 1.4.11. The smoke test finds no axe violation for the WCAG A and AA rules, with every disclosure open, at desktop and phone width, and checks the chart by keyboard and the page at 320 px. No screen reader was used.
 - Revisit when: before the site goes public: check the page with a screen reader.
 
+### DEC-037: The daily forecast reuses the backtest code, for models that need no fit
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: ml
+- Context: the daily forecast must be the number the backtest measured, and the production candidates need no training (DEC-030, DEC-031, DEC-032).
+- Decision: `epp forecast` calls `compute_forecasts(..., live=True)` and supports `chronos`, `tabpfn`, `tabpfn_full`, `average` and `average_full`, named on the command line. There is no training job, artifact store, model registry or `promote`.
+- Evidence: for all five models with stand-in weights, an integration test finds the stored values of a past day exactly equal to those of a backtest window.
+- Revisit when: a fitted model is a production candidate.
+
+### DEC-038: A model that fails gives the EPF naive forecast, a programming error does not
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: ml
+- Context: a day must not be left without a forecast because weights cannot be loaded or a device runs out of memory, and a bug must not be hidden.
+- Decision: an `EppError` from the model (unloadable weights and a full device included, `StoreError` excluded) stores the EPF naive forecast with `fallback` true and the config `{"kind": "baseline"}`, and logs an error. A weights loader also turns the base error of the HTTP client of the hub (`httpx2.HTTPError`) into an `EppError`, because an interrupted download raises `RemoteProtocolError`, which is neither an `OSError` nor a `RuntimeError`. At prediction only the out-of-memory errors of torch and TabPFN become an `EppError`; everything else propagates. Without an EPF naive forecast nothing is stored. A missing input follows DEC-024 and DEC-032.
+- Evidence: tests for unloadable weights, out of memory, a `TypeError` and missing reference prices. `tabpfn` 10.4.0 turns `torch.OutOfMemoryError` into `TabPFNOutOfMemoryError` (`tabpfn/errors.py`, `handle_oom_errors`), and the HTTP and cache errors of `huggingface_hub` derive from `OSError` (https://huggingface.co/docs/huggingface_hub/package_reference/utilities and the installed classes), while the errors of `httpx2` 2.18.1 derive from `httpx2.HTTPError`; tests with a fake hub that raises each.
+- Revisit when: the scheduler exists and fallbacks need an alert, or a retry on the CPU is worth it.
+
+### DEC-039: The live fallback band is widened to hold its forecast
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: ml
+- Context: the fallback band is the naive forecast plus quantiles of its past errors (DEC-024). Errors of one sign put the forecast outside its band, and the table requires `p10 <= p50 <= p90`.
+- Decision: for a fallback only, P10 is `min(p10, p50)` and P90 is `max(p90, p50)`. An unsorted band of a model's own still fails the insert. On such a day the live band, pinball loss and coverage can differ from the backtest.
+- Evidence: integration tests with rising prices and with an unsorted band of a model.
+- Revisit when: the band method of DEC-024 changes.
+
+### DEC-040: A forecast is live if it was made before the gate closure; only live runs are scored and they are kept
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: ml
+- Context: a past day can be forecast, so forecast then score would give scores on the holdout (DEC-021), and a rerun must not rewrite the live record. The first published version of a price file is not knowable from the database: HEnEx republishes files, and with a missed first version a late run looked live.
+- Decision: a run is live if and only if its `created_at` is before the gate closure of its delivery day, 13:00 Athens on D-1 (`admie.gate_closure`), before which no price of the day can exist. `epp score` scores live runs only, and `replace_forecast` never replaces a live run with one that is not. Reruns of one model and day are serialised by `pg_advisory_xact_lock`, taken first, and `created_at` is `clock_timestamp()` read after the lock, the same value the replace rule uses (`now()` is the start of the transaction, before the wait). A run between 13:00 and the publication around 14:20 is not live; the daily job runs at 10:00.
+- Evidence: `docs/data-availability.md` (no price before the gate closure); tests at the boundary, with only a republished price file stored, and of two reruns across the gate closure. Advisory locks end with the transaction (https://www.postgresql.org/docs/19/explicit-locking.html#ADVISORY-LOCKS), and `clock_timestamp()` changes within a statement where `now()` does not (https://www.postgresql.org/docs/19/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT).
+- Revisit when: the gate closure of the day-ahead market moves, or the history of replaced runs is stored.
+
+### DEC-041: A forecast is derived output: one row per model and day, replaced on a rerun
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: data
+- Context: `observation` is append-only, but a forecast can be computed again from it.
+- Decision: `forecast_run` is unique on model and delivery day. A rerun deletes and inserts in one transaction (live runs excepted, DEC-040), deletes cascade, and scores are upserted on `run_id`. A run records the issue time, data cut-off, git commit and dirty flag, lock hash and model config (for an average, the names of its members).
+- Evidence: `ON CONFLICT DO UPDATE` is atomic (https://www.postgresql.org/docs/19/sql-insert.html), and `transaction()` on an autocommit connection is a real transaction, rolled back on an exception (https://www.psycopg.org/psycopg3/docs/basic/transactions.html); postgres 19.0, psycopg 3.3.10.
+- Revisit when: the public site needs the history of replaced forecasts.
+
+### DEC-042: Live scores use the metrics of the backtest and the EPF naive as known at issue time
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: ml
+- Context: a live score must be comparable with the backtest.
+- Decision: `forecast_score` holds MAE, the EPF naive MAE, rMAE (NULL when the naive MAE is 0), the mean pinball loss of P10 and P90, and the coverage in percent, computed with `backtest/metrics.py` on every quarter-hour of the day. Every quarter-hour price must be published.
+- Evidence: tests against a calculation by hand and with an exact naive forecast.
+- Revisit when: rolling or monthly live scores are needed.
+
 ### DEC-043: The leaderboard merges recorded runs on their common days and one data cut-off
 
 - Status: Accepted

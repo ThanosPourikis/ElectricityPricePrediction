@@ -1,6 +1,6 @@
 import json
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -328,3 +328,37 @@ def test_report_of_a_folder_that_is_not_a_run_fails(
     assert main(["report", "nothing"]) == 1
     text = (isolated_env / "logs" / "epp.log").read_text(encoding="utf-8")
     assert "cannot read the run" in text
+
+
+def test_forecast_and_score_pass_the_day_and_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import nullcontext  # noqa: PLC0415
+
+    from epp import cli  # noqa: PLC0415
+
+    calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(cli, "connect", lambda _settings: nullcontext())
+    monkeypatch.setattr(cli, "run_forecast", lambda _conn, *args: calls.append(args))
+    monkeypatch.setattr(cli, "run_score", lambda _conn, *args: calls.append(args))
+    assert main(["forecast", "--day", "2025-10-25", "--model", "average_full"]) == 0
+    assert main(["score", "--day", "2025-10-25"]) == 0
+    assert calls == [(date(2025, 10, 25), "average_full"), (date(2025, 10, 25),)]
+
+
+def test_forecast_refuses_a_model_that_needs_a_fit(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["forecast", "--day", "2025-10-25", "--model", "ridge"])
+    assert excinfo.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+
+
+def test_forecast_of_a_day_that_is_not_issued_yet_fails(
+    monkeypatch: pytest.MonkeyPatch, isolated_env: Path
+) -> None:
+    from contextlib import nullcontext  # noqa: PLC0415
+
+    from epp import cli  # noqa: PLC0415
+
+    monkeypatch.setattr(cli, "connect", lambda _settings: nullcontext())
+    assert main(["forecast", "--day", "2099-01-01", "--model", "chronos"]) == 1
+    text = (isolated_env / "logs" / "epp.log").read_text(encoding="utf-8")
+    assert "which is in the future" in text

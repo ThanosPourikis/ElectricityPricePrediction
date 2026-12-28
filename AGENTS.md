@@ -7,8 +7,8 @@ Electricity Price Prediction: forecasting the Greek day-ahead electricity price.
 ```
 ml-python/   uv project, package epp in src/epp/, tests in tests/, scripts/record_fixtures.py
   src/epp/   config, logging, cli, timegrid, slots, features, errors; ingest/ (henex, admie,
-             openmeteo, web, ratelimit, availability, checks, pipeline); store/ (db, observations, runs);
-             models/ (ridge, lear, trees, scaling, ddnn, ddnn_net, chronos, tabpfn); backtest/ (baselines, metrics, bands, walk_forward, provenance, run, leaderboard)
+             openmeteo, web, ratelimit, availability, checks, pipeline); store/ (db, observations, runs, forecasts);
+             models/ (ridge, lear, trees, scaling, ddnn, ddnn_net, chronos, tabpfn); backtest/ (baselines, metrics, bands, walk_forward, provenance, run, leaderboard); jobs/ (forecast, score)
 frontend/    the static website (Vite, TypeScript): src/, tests/, e2e/ (Playwright: the page and the web server),
              scripts/make-fixtures.ts, fixtures/ (invented JSON)
 schemas/     JSON Schemas of the JSON files the website reads
@@ -40,6 +40,8 @@ Develop inside WSL (Ubuntu) with the checkout on the Linux filesystem, not under
 - `make ingest SOURCE=all|henex|admie|openmeteo START=YYYY-MM-DD END=YYYY-MM-DD`: migrate, then ingest the delivery days `[START, END)`
 - `make backtest START=YYYY-MM-DD END=YYYY-MM-DD MODELS="ridge ridge_full"`: score the baseline forecasts and the Ridge, LEAR, tree, DDNN, Chronos-2, TabPFN-2 and average variants named in `MODELS` (default none, see `SPECS` in `models/__init__.py`) on the delivery days `[START, END)` (defaults 2024-01-01 and 2026-07-01, no `migrate`); writes `report.md` and `forecasts.csv` to a new folder `EPP_DATA_DIR/backtests/<START>_<END>_<UTC time>/`, so a rerun never replaces a result. `END` after 2026-07-01 is refused (DEC-021). Needs `make migrate` first: every run is recorded in `backtest_run`, `backtest_score` and `backtest_model` (git SHA and dirty flag, `uv.lock` hash, data cut-off and data hash, window, duration, peak memory, scores, model configs, DEC-027), and the report starts with the run id. `CUTOFF=2026-12-15T17:00:00+02:00` (`--data-cutoff`, a time zone is required, default now) reads only data retrieved by then, so a rerun with the same cut-off scores the same data.
 - `make report RUNS="FOLDER ..."`: merge the forecasts of recorded backtest runs (same data cut-off) and write `leaderboard.md` under `EPP_DATA_DIR/leaderboards/`; reads the prices from the database. `uv` runs in `ml-python/`, so give absolute folder paths.
+- `make forecast DAY=YYYY-MM-DD MODEL=NAME`: migrate, then forecast the delivery day with `chronos`, `tabpfn`, `tabpfn_full`, `average` or `average_full` and replace its stored rows
+- `make score DAY=YYYY-MM-DD`: migrate, then score the stored forecasts of the day against its published prices (live forecasts only)
 - `uv --directory ml-python run epp info`: run the CLI
 
 Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-python/.env.example`). The `.env` file is read from the working directory, and the commands above run in `ml-python/`.
@@ -93,6 +95,9 @@ Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-p
 - The website's chart uses `d3-scale`, `d3-shape` and `d3-array` for scales, ticks, paths and statistics; do not write those by hand. A chart library that writes `style` attributes (ECharts does) fails under the policy.
 - In `nginx.conf` an `add_header` inside a `location` drops every header of the server block, so add headers at server level only (a `map` picks a value per path).
 - Fixtures of the website are invented. Never put real prices in `frontend/fixtures/`.
+- A daily forecast is the backtest's code path (`compute_forecasts(..., live=True)`): change it there, never in `jobs/`. `live` neither reads the target of the forecast days nor walks the models over the warm-up of the bands, so it only fits models that bring their own band and need no fit.
+- `forecast` rows require `p10 <= p50 <= p90`. Only the EPF naive fallback band is widened to hold its forecast; a model's own unsorted band fails the insert.
+- A run is live if it was stored before the gate closure of its day (`admie.gate_closure`, 13:00 Athens on D-1). Only a live run is scored (holdout, DEC-021), and `replace_forecast` never replaces one with a run that is not. Keep both when changing `forecast_run`, and keep its advisory lock first in the transaction.
 - Secrets never reach logs or exceptions: only `SecretStr` settings are masked, so never put a credential in a URL that is logged.
 
 ## Rules

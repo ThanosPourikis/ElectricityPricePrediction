@@ -22,7 +22,7 @@ ifeq ($(filter $(TORCH),cpu gpu),)
 $(error TORCH must be cpu or gpu, not "$(TORCH)")
 endif
 
-.PHONY: help setup lint fmt test test-integration test-live audit lint-workflows verify migrate ingest backtest report site-setup site-lint site-test site-build \
+.PHONY: help setup lint fmt test test-integration test-live audit lint-workflows verify migrate ingest backtest report forecast score site-setup site-lint site-test site-build \
 	site-smoke site-audit site-serve site-serve-down web-up web-down
 
 help: ## List the recipes
@@ -109,6 +109,17 @@ ingest: ## Ingest data: make ingest SOURCE=all|henex|admie|openmeteo START=YYYY-
 	@test -n "$(END)" || { echo "END is required, e.g. END=2025-10-27"; exit 1; }
 	@$(MAKE) --no-print-directory migrate
 	$(RUN) epp ingest --source $(SOURCE) --start $(START) --end $(END)
+
+forecast: ## Forecast a delivery day: make forecast DAY=YYYY-MM-DD MODEL=chronos|tabpfn|tabpfn_full|average|average_full
+	@test -n "$(DAY)" || { echo "DAY is required, e.g. DAY=2025-10-25"; exit 1; }
+	@test -n "$(MODEL)" || { echo "MODEL is required, e.g. MODEL=average_full"; exit 1; }
+	@$(MAKE) --no-print-directory migrate
+	$(RUN) epp forecast --day $(DAY) --model $(MODEL)
+
+score: ## Score the forecasts of a delivery day: make score DAY=YYYY-MM-DD
+	@test -n "$(DAY)" || { echo "DAY is required, e.g. DAY=2025-10-25"; exit 1; }
+	@$(MAKE) --no-print-directory migrate
+	$(RUN) epp score --day $(DAY)
 
 backtest: START ?= 2024-01-01
 backtest: END ?= 2026-07-01

@@ -15,13 +15,14 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, override
 
+import httpx2
 import numpy as np
 import pandas as pd
 import pytest
 from fake_chronos import FakePipeline
 
 from epp.backtest.walk_forward import TooFewTrainingDaysError, WalkForwardResult, walk_forward
-from epp.errors import EppError
+from epp.errors import EppError, WeightsLoadError
 from epp.features import PRICE_COLUMNS, feature_columns
 from epp.models import SPECS, chronos
 from epp.models.chronos import ChronosMissingError, ChronosOutputError, ChronosSpec
@@ -316,6 +317,27 @@ def test_the_loader_downloads_once_pinned_without_a_token_and_then_stays_offline
     chronos.load_pipeline()
     assert seen[1]["local_files_only"] is True
     chronos.load_pipeline.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError("no network"), httpx2.RemoteProtocolError("peer closed connection")],
+    ids=["os", "http"],
+)
+def test_weights_that_cannot_be_loaded_are_an_epp_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: Exception
+) -> None:
+    class Broken:
+        @staticmethod
+        def from_pretrained(_name: str, **_kwargs: object) -> str:
+            raise error
+
+    _stub_the_package(monkeypatch, Broken)
+    monkeypatch.setenv("EPP_DATA_DIR", str(tmp_path))
+    chronos.load_pipeline.cache_clear()
+    expected = f"cannot load Chronos-2: {type(error).__name__}: {error}"
+    with pytest.raises(WeightsLoadError, match=expected):
+        chronos.load_pipeline()
 
 
 def test_cuda_without_a_gpu_is_an_error_that_names_the_gpu_build(

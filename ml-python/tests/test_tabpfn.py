@@ -16,6 +16,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, override
 
+import httpx2
 import numpy as np
 import pandas as pd
 import pytest
@@ -27,6 +28,7 @@ from epp.backtest.walk_forward import (
     WalkForwardResult,
     walk_forward,
 )
+from epp.errors import WeightsLoadError
 from epp.features import feature_columns
 from epp.models import SPECS, ridge, tabpfn
 from epp.models.ddnn import DeviceError
@@ -425,6 +427,28 @@ def test_weights_that_are_not_the_pinned_ones_are_refused_before_the_package_rea
         tabpfn.load_regressor()
     assert package.created == []
     tabpfn.load_regressor.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError("no network"), httpx2.RemoteProtocolError("peer closed connection")],
+    ids=["os", "http"],
+)
+def test_weights_that_cannot_be_loaded_are_an_epp_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: Exception
+) -> None:
+    _Package(monkeypatch, tmp_path)
+
+    def download(*_args: object, **_kwargs: object) -> str:
+        raise error
+
+    monkeypatch.setitem(
+        sys.modules, "huggingface_hub", types.SimpleNamespace(hf_hub_download=download)
+    )
+    tabpfn.load_regressor.cache_clear()
+    expected = f"cannot load TabPFN-2: {type(error).__name__}: {error}"
+    with pytest.raises(WeightsLoadError, match=expected):
+        tabpfn.load_regressor()
 
 
 def test_a_package_that_would_load_another_file_is_refused(
