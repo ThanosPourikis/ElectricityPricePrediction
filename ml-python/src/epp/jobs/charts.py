@@ -52,6 +52,11 @@ DAILY_START = date(2020, 11, 1)
 _SCHEMA_VERSION = 1
 _PRICE_DECIMALS = 2
 _STEP_MINUTES = 15
+_FUELS: Final = {
+    admie.LIGNITE_SERIES: "lignite",
+    admie.GAS_SERIES: "gas",
+    admie.HYDRO_SERIES: "hydro",
+}
 _DECIMALS = 1
 _HOURS = range(24)
 _LOAD: Final = henex.LOAD_SERIES
@@ -144,6 +149,20 @@ class MarketMonths(TypedDict):
     schema_version: int
     generated_at: str
     months: list[str]
+
+
+class Plant(TypedDict):
+    label: str
+    fuel: str
+    max: float | int
+    values: Values
+
+
+class Plants(TypedDict):
+    schema_version: int
+    generated_at: str
+    days: list[str]
+    plants: dict[str, Plant]
 
 
 class RunInfo(TypedDict):
@@ -384,6 +403,38 @@ def market_months(  # noqa: PLR0913 (what decides which months are written)
         "months": months,
     }
     return index, documents
+
+
+def plants(conn: Connection, now: datetime, generated_at: str) -> Plants:
+    """Return the available capacity of each unit per delivery day, as known at its issue time."""
+    days: list[date] = []
+    values = pd.DataFrame()
+    span = _span(conn, admie.UNIT_SERIES)
+    if span is not None:
+        asked = days_between(span[0], span[1] + timedelta(days=1))
+        known = read_known_at_issue(Snapshot(conn, now), admie.UNIT_SERIES, asked)
+        if not known.empty:
+            values = known.pivot_table(index="day", columns="series_id", values="value")
+            days = days_between(min(values.index), max(values.index) + timedelta(days=1))
+            values = values.reindex(days)
+    found: dict[str, Plant] = {}
+    for unit, fuel_series in admie.FUEL_BY_UNIT.items():
+        series_id = admie.unit_series_id(unit)
+        if series_id not in values.columns:
+            continue
+        column = _numbers(values[series_id], _DECIMALS)
+        found[unit.lower()] = {
+            "label": unit,
+            "fuel": _FUELS[fuel_series],
+            "max": max(value for value in column if value is not None),
+            "values": column,
+        }
+    return {
+        "schema_version": _SCHEMA_VERSION,
+        "generated_at": generated_at,
+        "days": [day.isoformat() for day in days],
+        "plants": found,
+    }
 
 
 def _delivery_days(series: pd.Series) -> pd.Index:

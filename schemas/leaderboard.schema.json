@@ -49,6 +49,8 @@
           "model",
           "days",
           "mae",
+          "rmse",
+          "r2",
           "rmae",
           "pinball_loss",
           "coverage"

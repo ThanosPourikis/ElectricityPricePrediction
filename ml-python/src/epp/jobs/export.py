@@ -469,6 +469,7 @@ def run_export(  # noqa: PLR0913 (one parameter per option of the command)
         status = _status(conn, runs, recent, now)
         recent_market = charts.market_recent(conn, now, generated_at, with_actuals=with_actuals)
         daily_market = charts.market_daily(conn, now, generated_at) if with_actuals else None
+        plants = charts.plants(conn, now, generated_at)
         months, month_documents = charts.market_months(
             conn,
             directory,
@@ -492,6 +493,7 @@ def run_export(  # noqa: PLR0913 (one parameter per option of the command)
         "status": _serialise("status", status),
     }
     documents["market-recent"] = _serialise("market-recent", recent_market)
+    documents["plants"] = _serialise("plants", plants)
     if daily_market is not None:
         documents["market-daily"] = _serialise("market-daily", daily_market)
     if leaderboard is not None and errors is not None:

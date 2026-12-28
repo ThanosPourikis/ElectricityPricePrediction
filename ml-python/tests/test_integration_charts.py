@@ -7,15 +7,16 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
-from history import HENEX, PRICE, history, later_vintages, store
+from history import HENEX, PRICE, Row, history, later_vintages, store
 
 from epp.backtest.leaderboard import LeaderboardError
 from epp.ingest import admie, henex, openmeteo
+from epp.ingest.availability import available_at
 from epp.jobs import charts
 from epp.jobs.export import ExportError, run_export
 from epp.slots import intervals
 from epp.store.observations import Connection as Conn
-from epp.timegrid import MARKET_TZ, issue_time
+from epp.timegrid import MARKET_TZ, day_bounds, issue_time
 
 pytestmark = pytest.mark.integration
 
@@ -505,3 +506,79 @@ def test_the_leaderboard_has_rmse_and_r2(conn: Conn, tmp_path: Path) -> None:
     assert found["epf_naive"] == (pytest.approx(10), pytest.approx(0))
     # Errors of 3 and 17 against a variance of 100.
     assert found["lear"] == (pytest.approx(149**0.5), pytest.approx(-0.49))
+
+
+def _plant_rows(
+    unit: str, day: date, value: float, *, issued: datetime | None = None
+) -> Iterator[Row]:
+    """Yield the daily value of ``unit`` for ``day``, published before the issue time."""
+    start, end = day_bounds(day, MARKET_TZ)
+    series = admie.unit_series_id(unit)
+    issued = issued or issue_time(day) - timedelta(minutes=20)
+    minutes = int((end - start) / timedelta(minutes=1))
+    yield (series, start, available_at(series, issued), value, minutes, issued, issued)
+
+
+def _plants(directory: Path) -> tuple[list[object], dict[str, object]]:
+    found = _read(directory, "plants")
+    days, plants = found["days"], found["plants"]
+    assert isinstance(days, list)
+    assert isinstance(plants, dict)
+    return list[object](days), {str(key): plant for key, plant in plants.items()}
+
+
+@pytest.mark.parametrize("day", [SPRING, AUTUMN])
+def test_the_plants_have_one_value_per_day(conn: Conn, tmp_path: Path, day: date) -> None:
+    before, after = day - timedelta(days=1), day + timedelta(days=2)
+    late = issue_time(day) + timedelta(hours=1)
+    store(
+        conn,
+        iter(
+            [
+                *_plant_rows("AG_DIMITRIOS5", before, 300.04),
+                *_plant_rows("AG_DIMITRIOS5", day, 0.0),
+                *_plant_rows("AG_DIMITRIOS5", after, 342.0),
+                # Published after the issue time of the day: not known then.
+                *_plant_rows("AG_DIMITRIOS5", day, 999.0, issued=late),
+                *_plant_rows("KREMASTA", day, 437.2),
+            ]
+        ),
+    )
+    run_export(conn, tmp_path)
+    days, plants = _plants(tmp_path)
+    assert days == [(before + timedelta(days=n)).isoformat() for n in range(4)]
+    assert plants == {
+        "ag_dimitrios5": {
+            "label": "AG_DIMITRIOS5",
+            "fuel": "lignite",
+            "max": 342,
+            "values": [300, 0, None, 342],
+        },
+        "kremasta": {
+            "label": "KREMASTA",
+            "fuel": "hydro",
+            "max": 437.2,
+            "values": [None, 437.2, None, None],
+        },
+    }
+
+
+def test_the_plants_are_the_same_without_the_flag_and_hold_no_henex_value(
+    conn: Conn, tmp_path: Path
+) -> None:
+    _store_marked(conn, NOVEMBER, NOVEMBER + timedelta(days=1), (PRICE, *HENEX))
+    store(conn, iter(list(_plant_rows("HERON1", NOVEMBER, 150.0))))
+    run_export(conn, tmp_path / "without")
+    run_export(conn, tmp_path / "with", with_actuals=True)
+    without = _read(tmp_path / "without", "plants")
+    assert max(_numbers(without)) < MARK / 2
+    for key in ("days", "plants"):
+        assert _read(tmp_path / "with", "plants")[key] == without[key]
+    assert without["plants"] == {
+        "heron1": {"label": "HERON1", "fuel": "gas", "max": 150, "values": [150]}
+    }
+
+
+def test_no_plant_value_gives_an_empty_document(conn: Conn, tmp_path: Path) -> None:
+    run_export(conn, tmp_path)
+    assert _plants(tmp_path) == ([], {})
