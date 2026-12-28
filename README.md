@@ -64,7 +64,7 @@ The band of every model is its forecast plus the 10% and 90% quantiles of its ow
 
 ### Leaderboard
 
-`make report` (`epp report`) ranks the models of recorded runs: it merges their forecasts on the days all of them scored (it says which days are excluded and why) and writes `leaderboard.md` to `EPP_DATA_DIR/leaderboards/<UTC time>/`, with MAE, rMAE, pinball loss, P10-P90 coverage and Diebold-Mariano tests against `lear`, `epf_naive` and the best model, for all common days, from 2025-10-01 and from 2025-11-01. The actual prices are read from the database at the data cut-off of the runs, so the runs must share it (`CUTOFF`). A model that is in two runs must have the same forecasts in both (within 0.01 EUR/MWh), and a run with days of the holdout is refused.
+`make report` (`epp report`) ranks the models of recorded runs: it merges their forecasts on the days all of them scored (it says which days are excluded and why) and writes `leaderboard.md` to `EPP_DATA_DIR/leaderboards/<UTC time>/`, with MAE, rMAE, pinball loss, P10-P90 coverage and Diebold-Mariano tests against `lear`, `epf_naive` and the best model, for all common days, from 2025-10-01 and from 2025-11-01, and the errors per price regime (negative or zero, ordinary, spike). The actual prices are read from the database at the data cut-off of the runs, so the runs must share it (`CUTOFF`). A model that is in two runs must have the same forecasts in both (within 0.01 EUR/MWh), and a run with days of the holdout is refused.
 
 ```sh
 make report RUNS="/absolute/path/to/run /absolute/path/to/another/run"

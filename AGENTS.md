@@ -8,7 +8,7 @@ Electricity Price Prediction: forecasting the Greek day-ahead electricity price.
 ml-python/   uv project, package epp in src/epp/, tests in tests/, scripts/record_fixtures.py
   src/epp/   config, logging, cli, timegrid, slots, features, errors; ingest/ (henex, admie,
              openmeteo, web, ratelimit, availability, checks, pipeline); store/ (db, observations, runs, forecasts);
-             models/ (ridge, lear, trees, scaling, ddnn, ddnn_net, chronos, tabpfn); backtest/ (baselines, metrics, bands, walk_forward, provenance, run, leaderboard); jobs/ (forecast, score, export)
+             models/ (ridge, lear, trees, scaling, ddnn, ddnn_net, chronos, tabpfn); backtest/ (baselines, metrics, bands, walk_forward, provenance, run, leaderboard, regimes); jobs/ (forecast, score, export)
 frontend/    the static website (Vite, TypeScript): src/, tests/, e2e/ (Playwright: the page and the web server),
              scripts/make-fixtures.ts, fixtures/ (invented JSON)
 schemas/     JSON Schemas of the JSON files the website reads

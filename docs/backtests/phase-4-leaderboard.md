@@ -141,3 +141,73 @@ Diebold-Mariano tests, from 2025-11-01: statistic and, in brackets, p-value. A n
 - Beat lear: average, chronos, tabpfn, xgboost_henex, lightgbm_henex. Do not beat lear: xgboost, ddnn, lightgbm, ddnn_long, ridge_henex, ridge, yesterday, epf_naive, last_week.
 - Beat epf_naive: average, chronos, tabpfn, xgboost_henex, lightgbm_henex, xgboost, ddnn, lightgbm, lear, ddnn_long, ridge_henex, ridge. Do not beat epf_naive: yesterday, last_week.
 - Lowest MAE: average. Not clearly better than: no other model.
+
+## Price regimes
+
+All common days, each interval in one regime. A spike is a price above the 95% quantile of the prices of the 365 days before its delivery day, so the threshold is known when the forecast is issued. Bias is the mean of forecast minus actual. The regime of an interval is only known from its price, and choosing intervals by the outcome makes the errors in the tails look large for every honest forecast (the forecaster's dilemma, Lerch et al., Statistical Science 32(1), 2017). Use these tables to see where the models differ, not to select a model.
+
+### Negative or zero prices (price <= 0)
+
+4019 intervals on 181 days.
+
+| model | MAE | bias | pinball loss | coverage % |
+|---|---|---|---|---|
+| tabpfn | 5.50 | 4.78 | 1.68 | 79.7 |
+| average | 7.89 | 7.09 | 2.31 | 83.8 |
+| chronos | 10.68 | 9.39 | 3.07 | 81.4 |
+| lightgbm_henex | 11.74 | 10.96 | 4.31 | 89.5 |
+| lightgbm | 12.12 | 11.05 | 4.35 | 88.9 |
+| xgboost | 12.19 | 10.08 | 4.25 | 88.4 |
+| xgboost_henex | 12.70 | 10.38 | 4.20 | 89.1 |
+| yesterday | 16.09 | 13.86 | 7.43 | 85.3 |
+| epf_naive | 16.70 | 14.11 | 7.13 | 85.0 |
+| ridge | 18.41 | 4.29 | 4.20 | 84.1 |
+| ridge_henex | 18.41 | 5.51 | 4.12 | 84.5 |
+| ddnn | 19.31 | 14.10 | 4.50 | 87.5 |
+| ddnn_long | 19.81 | 14.17 | 4.85 | 87.3 |
+| lear | 22.94 | 5.21 | 5.15 | 77.6 |
+| last_week | 25.25 | 23.15 | 9.31 | 82.5 |
+
+### Ordinary prices (above 0, not a spike)
+
+78807 intervals on 912 days.
+
+| model | MAE | bias | pinball loss | coverage % |
+|---|---|---|---|---|
+| average | 13.55 | 1.22 | 3.26 | 82.3 |
+| chronos | 14.18 | 2.31 | 3.59 | 80.6 |
+| tabpfn | 14.86 | 0.13 | 3.48 | 75.4 |
+| lightgbm_henex | 15.01 | 2.03 | 3.98 | 78.7 |
+| xgboost_henex | 15.12 | 2.13 | 3.98 | 78.7 |
+| ddnn | 15.33 | 3.33 | 3.64 | 78.5 |
+| lear | 15.38 | 1.86 | 3.87 | 80.1 |
+| lightgbm | 15.41 | 1.74 | 4.09 | 78.5 |
+| xgboost | 15.46 | 1.61 | 4.07 | 78.6 |
+| ddnn_long | 15.57 | 2.53 | 3.68 | 79.3 |
+| ridge_henex | 16.46 | 2.88 | 3.94 | 78.6 |
+| ridge | 16.62 | 2.07 | 3.96 | 78.6 |
+| epf_naive | 20.87 | 1.79 | 5.80 | 79.6 |
+| yesterday | 20.97 | 1.38 | 5.85 | 80.1 |
+| last_week | 24.77 | 1.79 | 6.71 | 79.7 |
+
+### Spikes (above the threshold of the day)
+
+4722 intervals on 405 days.
+
+| model | MAE | bias | pinball loss | coverage % |
+|---|---|---|---|---|
+| average | 62.32 | -45.51 | 14.57 | 71.8 |
+| chronos | 63.94 | -41.24 | 14.99 | 71.9 |
+| ridge_henex | 64.28 | -45.22 | 19.15 | 51.4 |
+| ridge | 65.61 | -47.96 | 19.30 | 50.6 |
+| lear | 67.04 | -55.25 | 19.42 | 50.0 |
+| tabpfn | 67.20 | -49.78 | 16.88 | 62.6 |
+| xgboost_henex | 67.82 | -52.86 | 19.46 | 50.3 |
+| ddnn_long | 69.28 | -57.55 | 20.07 | 53.8 |
+| lightgbm_henex | 69.79 | -56.84 | 19.93 | 50.3 |
+| xgboost | 70.95 | -57.79 | 20.00 | 50.2 |
+| epf_naive | 71.59 | -26.13 | 21.74 | 55.5 |
+| lightgbm | 71.94 | -59.99 | 20.23 | 50.1 |
+| ddnn | 71.96 | -58.92 | 20.36 | 56.4 |
+| yesterday | 75.94 | -35.36 | 22.42 | 54.7 |
+| last_week | 90.01 | -50.60 | 27.14 | 52.0 |

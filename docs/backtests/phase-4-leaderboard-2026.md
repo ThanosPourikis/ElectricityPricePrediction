@@ -57,3 +57,70 @@ The same days as "All common days" above.
 ## From 2025-11-01 (unseen by the pretrained weights)
 
 The same days as "All common days" above.
+
+## Price regimes
+
+All common days, each interval in one regime. A spike is a price above the 95% quantile of the prices of the 365 days before its delivery day, so the threshold is known when the forecast is issued. Bias is the mean of forecast minus actual. The regime of an interval is only known from its price, and choosing intervals by the outcome makes the errors in the tails look large for every honest forecast (the forecaster's dilemma, Lerch et al., Statistical Science 32(1), 2017). Use these tables to see where the models differ, not to select a model.
+
+### Negative or zero prices (price <= 0)
+
+2529 intervals on 102 days.
+
+| model | MAE | bias | pinball loss | coverage % |
+|---|---|---|---|---|
+| tabpfn_full | 4.79 | 3.47 | 1.50 | 83.4 |
+| tabpfn | 5.22 | 4.35 | 1.66 | 80.3 |
+| average_full | 7.50 | 6.27 | 2.28 | 84.9 |
+| chronos | 10.76 | 9.08 | 3.19 | 81.7 |
+| xgboost | 11.35 | 9.51 | 4.41 | 90.5 |
+| lightgbm_full | 11.45 | 10.08 | 4.20 | 90.3 |
+| lightgbm | 12.20 | 11.55 | 4.70 | 88.9 |
+| xgboost_full | 12.33 | 10.03 | 4.15 | 90.9 |
+| epf_naive | 16.02 | 12.70 | 7.41 | 86.9 |
+| yesterday | 16.41 | 13.75 | 7.90 | 85.8 |
+| ridge_full | 17.32 | 4.54 | 3.97 | 90.1 |
+| ridge | 17.89 | 2.82 | 4.30 | 89.1 |
+| lear | 21.38 | 5.66 | 4.88 | 83.9 |
+| last_week | 24.67 | 21.61 | 9.91 | 85.0 |
+
+### Ordinary prices (above 0, not a spike)
+
+14202 intervals on 181 days.
+
+| model | MAE | bias | pinball loss | coverage % |
+|---|---|---|---|---|
+| average_full | 15.98 | 0.53 | 3.88 | 82.6 |
+| tabpfn_full | 16.68 | -0.67 | 3.98 | 77.3 |
+| chronos | 16.99 | 1.70 | 4.32 | 81.1 |
+| lightgbm_full | 17.67 | -0.21 | 4.68 | 76.1 |
+| xgboost_full | 17.71 | 0.22 | 4.70 | 76.6 |
+| lear | 17.86 | 0.82 | 4.31 | 76.7 |
+| tabpfn | 18.38 | -1.82 | 4.37 | 73.1 |
+| xgboost | 18.44 | -2.30 | 4.78 | 76.1 |
+| lightgbm | 18.58 | -2.36 | 4.87 | 76.4 |
+| ridge_full | 19.67 | -1.13 | 4.55 | 76.4 |
+| ridge | 19.80 | -2.04 | 4.54 | 76.2 |
+| yesterday | 24.64 | -0.75 | 6.91 | 76.5 |
+| epf_naive | 25.05 | -1.10 | 6.95 | 76.9 |
+| last_week | 28.55 | -1.36 | 7.73 | 78.2 |
+
+### Spikes (above the threshold of the day)
+
+641 intervals on 89 days.
+
+| model | MAE | bias | pinball loss | coverage % |
+|---|---|---|---|---|
+| ridge_full | 44.32 | -40.61 | 13.02 | 48.2 |
+| average_full | 45.07 | -41.80 | 10.20 | 71.0 |
+| chronos | 46.09 | -44.25 | 10.74 | 72.9 |
+| tabpfn_full | 46.35 | -39.52 | 11.09 | 62.4 |
+| tabpfn | 47.41 | -36.07 | 11.86 | 59.9 |
+| lear | 47.91 | -45.09 | 13.72 | 42.9 |
+| ridge | 48.79 | -46.40 | 14.68 | 44.1 |
+| epf_naive | 53.15 | -38.42 | 15.76 | 53.4 |
+| xgboost_full | 53.97 | -52.65 | 14.35 | 47.1 |
+| lightgbm_full | 55.29 | -54.02 | 14.92 | 43.7 |
+| yesterday | 56.48 | -43.19 | 16.47 | 50.5 |
+| xgboost | 57.94 | -56.96 | 15.05 | 39.9 |
+| lightgbm | 61.42 | -60.88 | 16.06 | 40.1 |
+| last_week | 68.94 | -62.65 | 18.19 | 47.7 |

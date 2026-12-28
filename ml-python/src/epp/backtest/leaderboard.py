@@ -19,6 +19,14 @@ from epp.backtest.metrics import (
     model_names,
     scores,
 )
+from epp.backtest.regimes import (
+    HISTORY_DAYS,
+    NEGATIVE,
+    ORDINARY,
+    SPIKE,
+    SPIKE_QUANTILE,
+    regime_scores,
+)
 from epp.backtest.run import (
     HOLDOUT_START,
     P_VALUE_FLOOR,
@@ -237,12 +245,20 @@ def score_table(forecasts: pd.DataFrame, actual: pd.Series) -> pd.DataFrame:
 
 
 def recorded_actuals(
-    conn: Connection, runs: Sequence[RecordedRun], forecasts: pd.DataFrame
+    conn: Connection,
+    runs: Sequence[RecordedRun],
+    forecasts: pd.DataFrame,
+    *,
+    days_before: int = 0,
 ) -> pd.Series:
-    """Return the actual prices of the days of ``forecasts`` at the cut-off of ``runs``."""
+    """Return the actual prices of the days of ``forecasts`` at the cut-off of ``runs``.
+
+    ``days_before`` also reads that many days before the first one.
+    """
     days = [date.fromisoformat(day) for day in forecasts["day"].unique()]
     snapshot = Snapshot(conn, runs[0].cutoff)
-    return actual_prices(snapshot, min(days), max(days) + timedelta(days=1))
+    first = min(days) - timedelta(days=days_before)
+    return actual_prices(snapshot, first, max(days) + timedelta(days=1))
 
 
 def _scope_section(forecasts: pd.DataFrame, actual: pd.Series, scope: str) -> list[str]:
@@ -307,6 +323,54 @@ def _scope_section(forecasts: pd.DataFrame, actual: pd.Series, scope: str) -> li
     ]
 
 
+def _regime_sections(forecasts: pd.DataFrame, actual: pd.Series) -> list[str]:
+    """Return the section on the errors per price regime, for all common days."""
+    table = regime_scores(forecasts, actual)
+    if table.empty:
+        return []
+    titles = {
+        NEGATIVE: "Negative or zero prices (price <= 0)",
+        ORDINARY: "Ordinary prices (above 0, not a spike)",
+        SPIKE: "Spikes (above the threshold of the day)",
+    }
+    days = daily_abs_errors(forecasts, actual).index
+    without = len(days) - int(table.drop_duplicates("regime")["days"].max())
+    sections: list[str] = [
+        "## Price regimes",
+        "All common days, each interval in one regime. A spike is a price above the "
+        f"{SPIKE_QUANTILE:.0%} quantile of the prices of the {HISTORY_DAYS} days before its "
+        "delivery day, so the threshold is known when the forecast is issued. Bias is the mean of "
+        "forecast minus actual. The regime of an interval is only known from its price, and "
+        "choosing intervals by the outcome makes the errors in the tails look large for every "
+        "honest forecast (the forecaster's dilemma, Lerch et al., Statistical Science 32(1), "
+        "2017). Use these tables to see where the models differ, not to select a model.",
+    ]
+    if without > 0 and table["days"].max() < len(days):
+        sections.append(f"Days without {HISTORY_DAYS} days of prices before them are in no regime.")
+    for name, title in titles.items():
+        part = table[table["regime"] == name].sort_values("mae", kind="stable")
+        if part.empty:
+            sections.append(f"### {title}\n\nNo interval.")
+            continue
+        rows = [
+            [
+                str(r.model),
+                f"{r.mae:.2f}",
+                f"{r.bias:.2f}",
+                f"{r.pinball:.2f}",
+                f"{r.coverage:.1f}",
+            ]
+            for r in part.itertuples()
+        ]
+        first = part.iloc[0]
+        sections += [
+            f"### {title}",
+            f"{first['intervals']} intervals on {first['days']} days.",
+            markdown_table(["model", "MAE", "bias", "pinball loss", "coverage %"], rows),
+        ]
+    return sections
+
+
 def build_leaderboard(
     runs: Sequence[RecordedRun], forecasts: pd.DataFrame, actual: pd.Series
 ) -> str:
@@ -354,6 +418,7 @@ def build_leaderboard(
         else:
             done[count] = title
             sections.extend(_scope_section(part, actual, scope))
+    sections.extend(_regime_sections(forecasts, actual))
     return "\n\n".join(sections) + "\n"
 
 
@@ -365,7 +430,8 @@ def write_leaderboard(conn: Connection, folders: Sequence[Path], out_dir: Path) 
     """
     runs = [load_run(folder) for folder in folders]
     forecasts = merge_runs(runs)
-    actual = recorded_actuals(conn, runs, forecasts)
+    # The year before the first day is read as well, for the spike thresholds.
+    actual = recorded_actuals(conn, runs, forecasts, days_before=HISTORY_DAYS)
     text = build_leaderboard(runs, forecasts, actual)
     folder = out_dir / f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
     folder.mkdir(parents=True)

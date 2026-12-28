@@ -510,6 +510,16 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Evidence: `docs/backtests/phase-4-band-and-average.md`. 11 band and 10 point candidates, fixed before scoring, chosen on 2024-07-01 to 2025-12-31: none gains 1% with a Holm-adjusted Diebold-Mariano p below 0.05. The best gain 0.19% of pinball loss (band) and 0.28% of MAE (point).
 - Revisit when: the coverage of the live forecasts stays far from 80% in some hours (then quantile tracking is the first candidate, which covered 79% to 80% in every hour at about the same pinball loss), or a new model comes close to the two members.
 
+### DEC-049: Errors per price regime are reported with thresholds known in advance, and select nothing
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: ml
+- Context: one MAE over all intervals hides how a model does on negative prices and on spikes.
+- Decision: the leaderboard scores each model on three regimes of the actual price: at or below 0, spikes, and the rest. A spike is above the 95% quantile of the prices of the 365 days before its delivery day, so the threshold is known at issue time and does not move with the scored window. A day without 365 days of prices before it is in no regime. Count, MAE, bias, pinball loss and coverage are shown. The tables do not select a model and have no test.
+- Evidence: the regime is known only from the outcome, and conditioning a score on the outcome favours forecasts that expect the extreme more often than it happens (the forecaster's dilemma, Lerch, Thorarinsdottir, Ravazzolo and Gneiting, Statistical Science 32(1), 2017). The results are in `docs/backtests/phase-4-leaderboard.md`.
+- Revisit when: spikes or negative prices matter enough to select on, which then needs a weighted proper score (for example the threshold weighted CRPS of the same literature).
+
 ### DEC-055: The website export: four checked JSON files, one model, replaced file by file
 
 - Status: Accepted
