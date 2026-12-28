@@ -499,3 +499,13 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Decision: `deploy/backup/backup.sh` streams `pg_dump` (custom format, zstd) out of the running `db` container, so the client is always the pinned image and no password is used (connections inside the container are trusted by the image). One session exports a snapshot that the dump and the recorded facts share: the schema version, the rows of every table and a SHA-256 of the observations in key order. Files are written under temporary names, mode 0600, and renamed, the manifest last; the newest 14 are kept, and only files with the exact names are deleted. `restore-check.sh` verifies the checksum, restores into a new container from the pinned image and compares the facts. It cannot reach the dev database: it never calls Compose, mounts nothing, runs with `--network none` and removes only its own container and anonymous volume. The integration tests run both on a disposable database, and `make lint` runs shellcheck. No schedule, off-site copy or encryption yet.
 - Evidence: the need is a nightly logical copy of one database of about 1.2 GB. `pgBackRest` and Barman manage physical backups and WAL archives, more than that needs, and `postgres-backup-local` is a container that runs all the time and does not record what a restore should give back. Run on the dev database on 2026-12-28 (1195 MB, 5,705,127 observations): a 33 MB dump in 44 s, and a restore check in 72 s that matched every row count and the hash.
 - Revisit when: the jobs image schedules it, an off-site destination is chosen, or losing a day of live forecasts is too much (WAL archiving).
+
+### DEC-047: The average and its band stay as they are
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: ml
+- Context: the band of the averages covers more than 80% of the prices, and more members or fitted weights might lower the error.
+- Decision: the band is not recalibrated, no member is added to the average and no weights are fitted.
+- Evidence: `docs/backtests/phase-4-band-and-average.md`. 11 band and 10 point candidates, fixed before scoring, chosen on 2024-07-01 to 2025-12-31: none gains 1% with a Holm-adjusted Diebold-Mariano p below 0.05. The best gain 0.19% of pinball loss (band) and 0.28% of MAE (point).
+- Revisit when: the coverage of the live forecasts stays far from 80% in some hours (then quantile tracking is the first candidate, which covered 79% to 80% in every hour at about the same pinball loss), or a new model comes close to the two members.
