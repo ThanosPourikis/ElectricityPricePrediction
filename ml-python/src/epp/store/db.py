@@ -2,12 +2,30 @@
 
 from collections.abc import Generator
 from contextlib import contextmanager
+from pathlib import Path
 
 import psycopg
 from psycopg.rows import TupleRow
 
 from epp.config import Settings
 from epp.errors import DatabaseConnectionError, MissingSettingError, StoreError
+
+
+def _password(path: Path) -> str:
+    """Return the password in ``path``. No error holds any of its content."""
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        msg = f"cannot read EPP_DATABASE_PASSWORD_FILE ({path}): {exc.strerror}"
+        raise DatabaseConnectionError(msg) from None
+    except UnicodeDecodeError:
+        # Not chained: the message of a decode error quotes the bytes.
+        msg = f"EPP_DATABASE_PASSWORD_FILE ({path}) is not a text file"
+        raise DatabaseConnectionError(msg) from None
+    if not text or not text.isprintable():
+        msg = f"EPP_DATABASE_PASSWORD_FILE ({path}) is empty or not a line of text"
+        raise DatabaseConnectionError(msg)
+    return text
 
 
 def connect(settings: Settings) -> psycopg.Connection[TupleRow]:
@@ -20,11 +38,7 @@ def connect(settings: Settings) -> psycopg.Connection[TupleRow]:
         raise MissingSettingError("EPP_DATABASE_URL")
     password = None
     if settings.database_password_file is not None:
-        try:
-            password = settings.database_password_file.read_text().strip()
-        except OSError as exc:
-            msg = f"cannot read EPP_DATABASE_PASSWORD_FILE: {exc}"
-            raise DatabaseConnectionError(msg) from exc
+        password = _password(settings.database_password_file)
     try:
         return psycopg.connect(
             settings.database_url.get_secret_value(), autocommit=True, password=password

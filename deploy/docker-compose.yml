@@ -54,6 +54,8 @@ services:
       EPP_DATABASE_PASSWORD_FILE: /run/secrets/jobs_db_password
       # torch and the tree libraries count the CPUs of the machine, not of the container.
       OMP_NUM_THREADS: "4"
+      # true shows the actual HEnEx prices on the page. Their terms prohibit republishing them.
+      EPP_EXPORT_WITH_ACTUALS: ${EPP_EXPORT_WITH_ACTUALS:-false}
     secrets: [jobs_db_password]
     volumes:
       # The weights, the HEnEx archives, the request counts, the lock and the logs.

@@ -1,5 +1,6 @@
 """The database role of the scheduled jobs (DEC-052), on the real migrations."""
 
+import subprocess
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -10,6 +11,7 @@ import pandas as pd
 import psycopg
 import pytest
 from conftest import Database
+from helpers import REPO_ROOT
 from psycopg import sql
 from pydantic import SecretStr
 
@@ -94,3 +96,44 @@ def test_the_jobs_role_can_do_nothing_else(
 ) -> None:
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         jobs.execute(statement.encode())
+
+
+def _set_password(database: Database, file: Path) -> subprocess.CompletedProcess[str]:
+    """Run the script of `make jobs-role` against the test database."""
+    command = [str(REPO_ROOT / "deploy" / "set-jobs-password.sh"), str(file)]
+    command += ["docker", "exec", "-i", database.container]
+    return subprocess.run(command, capture_output=True, text=True, check=False, timeout=60)  # noqa: S603
+
+
+def test_the_password_is_set_without_reaching_the_server_log(
+    database: Database, tmp_path: Path
+) -> None:
+    secret = "only-in-this-test-4f9c"  # noqa: S105
+    file = tmp_path / "password"
+    file.write_text(secret)
+    owner = Settings(database_url=SecretStr(database.url))
+    assert _set_password(database, file).returncode == 0
+    url = urlsplit(database.url)
+    netloc = f"epp_jobs:{secret}@{url.hostname}:{url.port}"
+    with psycopg.connect(url._replace(netloc=netloc).geturl()) as conn:
+        assert conn.execute("SELECT current_user").fetchone() == ("epp_jobs",)
+    # A statement that fails is written to the server log.
+    with connect(owner) as conn:
+        conn.execute("ALTER DATABASE epp SET default_transaction_read_only = on")
+    try:
+        failed = _set_password(database, file)
+    finally:
+        with connect(owner) as conn:
+            conn.execute("SET default_transaction_read_only = off")
+            conn.execute("ALTER DATABASE epp RESET default_transaction_read_only")
+    assert failed.returncode != 0
+    logs = subprocess.run(  # noqa: S603
+        ["docker", "logs", database.container],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+    assert 'ALTER USER "epp_jobs" PASSWORD ' + "'SCRAM-SHA-256" in logs.stderr + logs.stdout
+    assert secret not in logs.stderr + logs.stdout
+    assert secret not in failed.stderr + failed.stdout

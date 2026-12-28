@@ -90,6 +90,11 @@ def _build_parser() -> argparse.ArgumentParser:
     forecast = subparsers.add_parser("forecast", help="forecast a delivery day and store it")
     forecast.add_argument("--day", type=_iso_date, required=True, help="delivery day")
     forecast.add_argument("--model", choices=FORECAST_MODELS, required=True)
+    forecast.add_argument(
+        "--naive",
+        action="store_true",
+        help="do not run the model: store the EPF naive forecast as its fallback",
+    )
     score = subparsers.add_parser("score", help="score the stored forecasts of a delivery day")
     score.add_argument("--day", type=_iso_date, required=True, help="delivery day")
     export = subparsers.add_parser("export", help="write the JSON files of the website")
@@ -169,14 +174,14 @@ def _run_job(settings: Settings, args: argparse.Namespace) -> int:
     try:
         with connect(settings) as conn:
             if args.command == "forecast":
-                run_forecast(conn, args.day, args.model)
+                run_forecast(conn, args.day, args.model, naive=args.naive)
             elif args.command == "score":
                 run_score(conn, args.day)
             else:
                 run_export(
                     conn,
                     args.output,
-                    with_actuals=args.with_actuals,
+                    with_actuals=args.with_actuals or settings.export_with_actuals,
                     leaderboard_runs=args.leaderboard_run,
                 )
     except EppError:

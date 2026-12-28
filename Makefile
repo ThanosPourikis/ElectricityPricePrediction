@@ -31,7 +31,7 @@ endif
 .PHONY: help setup lint fmt test test-integration test-live audit lint-workflows verify migrate ingest backtest report forecast score export site-setup site-lint site-test site-build \
 	site-smoke site-audit site-serve site-serve-down web-up web-down \
 	backup restore-check \
-	jobs-build jobs-role jobs-run up down lint-image
+	jobs-build jobs-role jobs-run jobs-leaderboard up down lint-image
 
 help: ## List the recipes
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -44,7 +44,7 @@ lint: ## Lint, format check and type check (and shellcheck for the scripts)
 	$(RUN) ruff check .
 	$(RUN) ruff format --check .
 	$(RUN) ty check
-	uvx --from shellcheck-py@0.12.0.1 shellcheck -x deploy/backup/*.sh
+	uvx --from shellcheck-py@0.12.0.1 shellcheck -x deploy/*.sh deploy/backup/*.sh
 
 fmt: ## Apply formatting and autofixes
 	$(RUN) ruff format .
@@ -129,9 +129,7 @@ jobs-role: ## Migrate, then give the jobs' database role its login and the passw
 	@install -d -m 700 deploy/secrets
 	@test -s $(JOBS_PASSWORD) || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > $(JOBS_PASSWORD)
 	@chmod 644 $(JOBS_PASSWORD)
-	@# The password goes through stdin: it is on no command line.
-	@printf "ALTER ROLE epp_jobs LOGIN PASSWORD '%s';\n" "$$(cat $(JOBS_PASSWORD))" \
-		| $(COMPOSE) exec -T db psql -X -q -v ON_ERROR_STOP=1 -U epp -d epp
+	@deploy/set-jobs-password.sh $(JOBS_PASSWORD) $(COMPOSE) exec -T db
 
 up: jobs-build ## Start the database, the scheduled jobs and the web server (needs deploy/.env)
 	@$(MAKE) --no-print-directory jobs-role
@@ -143,6 +141,11 @@ down: ## Stop everything `make up` started (the volumes stay)
 jobs-run: ## Run a daily job now: make jobs-run JOB=ingest|forecast|score|catch-up (after `make up`)
 	@test -n "$(JOB)" || { echo "JOB is required: ingest, forecast, score or catch-up"; exit 1; }
 	$(STACK) run --rm jobs epp daily $(JOB)
+
+jobs-leaderboard: ## Add leaderboard.json to the site's volume: make jobs-leaderboard RUNS="DIR ..." (after `make up`)
+	@test -n "$(RUNS)" || { echo "RUNS is required: the folders of backtest runs"; exit 1; }
+	$(STACK) run --rm $(foreach run,$(RUNS),-v "$(abspath $(run)):/runs/$(notdir $(run)):ro") jobs \
+		epp export --output /srv/data $(foreach run,$(RUNS),--leaderboard-run /runs/$(notdir $(run)))
 
 migrate: ## Start the dev database and apply the migrations (needs deploy/.env)
 	$(COMPOSE) run --rm migrate

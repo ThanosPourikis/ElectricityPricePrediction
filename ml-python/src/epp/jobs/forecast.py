@@ -45,18 +45,24 @@ class NoForecastError(EppError):
     """Not even the EPF naive forecast can be made."""
 
 
-def forecast_values(snapshot: Snapshot, day: date, model: str) -> tuple[pd.DataFrame, bool, bool]:
+def forecast_values(
+    snapshot: Snapshot, day: date, model: str, *, naive: bool = False
+) -> tuple[pd.DataFrame, bool, bool]:
     """Return the forecast of ``day``, whether it is a fallback, and whether the model ran.
 
     The frame has ``ts_utc``, ``p10``, ``p50`` and ``p90`` for every quarter-hour of the day.
+    With ``naive`` the model is not run and the fallback is returned.
     """
     end = day + timedelta(days=1)
-    try:
-        result = compute_forecasts(snapshot, day, end, [model], live=True)
-    except StoreError:
-        raise
-    except EppError:
-        logger.exception("%s cannot forecast %s, using the EPF naive forecast", model, day)
+    result = None
+    if not naive:
+        try:
+            result = compute_forecasts(snapshot, day, end, [model], live=True)
+        except StoreError:
+            raise
+        except EppError:
+            logger.exception("%s cannot forecast %s, using the EPF naive forecast", model, day)
+    if result is None:
         result = compute_forecasts(snapshot, day, end, live=True)
         name, fallback, ran = REFERENCE, True, False
     else:
@@ -81,11 +87,12 @@ def forecast_values(snapshot: Snapshot, day: date, model: str) -> tuple[pd.DataF
     return values, fallback, ran
 
 
-def run_forecast(conn: Connection, day: date, model: str) -> int:
+def run_forecast(conn: Connection, day: date, model: str, *, naive: bool = False) -> int:
     """Forecast the delivery day ``day`` with ``model`` and store it. Returns the run id.
 
     Only what was known at the issue time of ``day`` is read. A rerun replaces the rows of the
-    same model and day.
+    same model and day. With ``naive`` the model is not run: the EPF naive forecast is stored as
+    its fallback.
     """
     if model not in MODELS:
         msg = f"cannot forecast with {model!r}: choose one of {', '.join(MODELS)}"
@@ -97,7 +104,7 @@ def run_forecast(conn: Connection, day: date, model: str) -> int:
         raise FutureIssueTimeError(msg)
     git = git_state()
     lock = lock_sha256()
-    values, fallback, ran = forecast_values(Snapshot(conn, now), day, model)
+    values, fallback, ran = forecast_values(Snapshot(conn, now), day, model, naive=naive)
     run = ForecastRun(
         model=model,
         delivery_day=day,

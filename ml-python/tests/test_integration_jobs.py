@@ -6,6 +6,7 @@ depends on every input.
 
 import threading
 import time
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import NoReturn, override
 
@@ -187,6 +188,41 @@ def test_a_live_forecast_is_replaced_by_a_live_one(conn: Conn) -> None:
     first = replace_forecast(conn, _run(day), _values(day, 1.0))
     assert replace_forecast(conn, _run(day), _values(day, 2.0)) != first
     assert _count(conn, "forecast_run") == 1
+
+
+def test_a_live_forecast_is_not_replaced_by_a_fallback(conn: Conn) -> None:
+    day = datetime.now(UTC).date() + timedelta(days=5)  # its gate closure is still to come
+    kept = replace_forecast(conn, _run(day), _values(day, 1.0))
+    with pytest.raises(LiveForecastError, match="not a fallback"):
+        replace_forecast(conn, replace(_run(day), fallback=True), _values(day, 2.0))
+    assert _count(conn, "forecast_run") == 1
+    assert (_stored(conn, kept)["p50"] == 1.0).all()
+
+
+def test_a_live_fallback_is_replaced_by_a_fallback_and_by_a_forecast(conn: Conn) -> None:
+    day = datetime.now(UTC).date() + timedelta(days=5)
+    fallback = replace(_run(day), fallback=True)
+    replace_forecast(conn, fallback, _values(day, 1.0))
+    replace_forecast(conn, fallback, _values(day, 2.0))
+    run_id = replace_forecast(conn, _run(day), _values(day, 3.0))
+    assert not _fallback(conn, run_id)
+
+
+def test_the_naive_step_stores_the_fallback_without_running_the_model(
+    conn: Conn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store(conn, history(FIRST, END))
+
+    def never() -> NoReturn:
+        msg = "the model ran"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(chronos, "load_pipeline", never)
+    monkeypatch.setattr(tabpfn, "load_regressor", never)
+    run_id = forecast.run_forecast(conn, DAY, "average_full", naive=True)
+    assert _fallback(conn, run_id)
+    expected = compute_forecasts(snapshot(conn), DAY, END, live=True).table
+    assert (_stored(conn, run_id)["p50"].to_numpy() == expected["epf_naive"].to_numpy()).all()
 
 
 def _run(day: date) -> ForecastRun:

@@ -17,13 +17,16 @@ FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fdd
 ARG TORCH
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never UV_PROJECT_ENVIRONMENT=/app/.venv
 COPY --from=uv /uv /usr/local/bin/uv
-WORKDIR /src
+# The layout of the repository, and an editable install: the code finds uv.lock and schemas/ where
+# it finds them in a checkout. The root file system is read-only, so compile now.
+WORKDIR /app/ml-python
 COPY ml-python/pyproject.toml ml-python/uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-default-groups --group "deep-${TORCH}" --no-install-project
 COPY ml-python/src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-default-groups --group "deep-${TORCH}" --no-editable
+    uv sync --locked --no-default-groups --group "deep-${TORCH}" \
+    && /app/.venv/bin/python -m compileall -q src
 
 FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 # libgomp1 for LightGBM and XGBoost. /var/lib/epp takes the data volume and /srv/data the export
@@ -33,8 +36,9 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o 10001 -g 10001 -m 755 /var/lib/epp /srv/data
 COPY --from=schedule /usr/local/bin/supercronic /usr/local/bin/supercronic
-COPY --from=build /app/.venv /app/.venv
-COPY ml-python/uv.lock /app/uv.lock
+# Owned by root: the user of the jobs can only read them.
+COPY --from=build /app /app
+COPY schemas /app/schemas
 COPY --from=schedule /app/crontab /app/crontab
 # The commit of the code, which every stored forecast records. The build fails without it.
 ARG GIT_SHA
@@ -45,7 +49,6 @@ ENV PATH="/app/.venv/bin:${PATH}" \
     EPP_DATA_DIR=/var/lib/epp \
     EPP_LOG_DIR=/var/lib/epp/logs \
     EPP_EXPORT_DIR=/srv/data \
-    EPP_LOCK_FILE=/app/uv.lock \
     EPP_GIT_SHA="${GIT_SHA}" \
     EPP_GIT_DIRTY="${GIT_DIRTY}" \
     HF_HUB_DISABLE_TELEMETRY=1 \

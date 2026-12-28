@@ -1,9 +1,9 @@
 """Daily forecasts and their scores.
 
 The tables are created by the migrations in ``db/migrations``. A forecast is derived output, not
-raw data: a rerun of the same model and delivery day replaces its rows, its score included. The
-one exception keeps the live record: a run made before the gate closure of its day is never
-replaced by one made after.
+raw data: a rerun of the same model and delivery day replaces its rows, its score included. Two
+exceptions keep the live record: a run made before the gate closure of its day is never replaced
+by one made after, nor, unless it is a fallback itself, by a fallback.
 """
 
 import hashlib
@@ -25,8 +25,9 @@ _LOCK = "SELECT pg_advisory_xact_lock(%s)"
 
 # clock_timestamp(), not now(): now() is when the transaction started, before a wait for the lock.
 _SELECT_EXISTING = """
-SELECT clock_timestamp(),
-    (SELECT created_at FROM forecast_run WHERE model = %s AND delivery_day = %s)
+SELECT clock_timestamp(), created_at, fallback
+FROM (SELECT 1) AS one
+LEFT JOIN forecast_run ON model = %s AND delivery_day = %s
 """
 
 _DELETE_RUN = "DELETE FROM forecast_run WHERE model = %s AND delivery_day = %s"
@@ -78,7 +79,7 @@ ON CONFLICT (run_id) DO UPDATE SET
 
 
 class LiveForecastError(EppError):
-    """The stored forecast was made before the gate closure and the new one would not be."""
+    """The stored forecast is live and the new one may not replace it."""
 
 
 @dataclass(frozen=True)
@@ -137,10 +138,11 @@ def _check_replaceable(cursor: psycopg.Cursor[TupleRow], run: ForecastRun) -> da
     """Return the creation time of ``run``, or raise if it may not replace the stored run.
 
     A forecast is live if it was made before the gate closure of its delivery day: no price can
-    exist before it. A live forecast is never replaced by one that is not.
+    exist before it. A live forecast is never replaced by one that is not, and a live forecast of
+    a model never by a fallback.
     """
     cursor.execute(_SELECT_EXISTING, (run.model, run.delivery_day))
-    now, made = cursor.fetchone() or (None, None)
+    now, made, fallback = cursor.fetchone() or (None, None, None)
     if not isinstance(now, datetime):
         msg = "replace_forecast: the database returned no time"
         raise StoreError(msg)
@@ -149,6 +151,12 @@ def _check_replaceable(cursor: psycopg.Cursor[TupleRow], run: ForecastRun) -> da
         msg = (
             f"the {run.model} forecast of {run.delivery_day} made at {made.isoformat()} is kept: "
             f"it was made before the gate closure ({closure.isoformat()}), unlike a new one"
+        )
+        raise LiveForecastError(msg)
+    if isinstance(made, datetime) and made < closure and not fallback and run.fallback:
+        msg = (
+            f"the {run.model} forecast of {run.delivery_day} made at {made.isoformat()} is kept: "
+            "it is live and not a fallback, unlike the new one"
         )
         raise LiveForecastError(msg)
     return now

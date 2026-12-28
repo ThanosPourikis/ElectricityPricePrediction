@@ -82,9 +82,8 @@ def git_state(cwd: Path = PACKAGE_DIR) -> GitState:
     return GitState(sha, dirty)
 
 
-def lock_sha256(lock: Path | None = None) -> str:
-    """Return the SHA-256 of ``lock``, by default ``EPP_LOCK_FILE`` or the source tree's."""
-    lock = lock or get_settings().lock_file or LOCK_FILE
+def lock_sha256(lock: Path = LOCK_FILE) -> str:
+    """Return the SHA-256 of the lock file."""
     try:
         return hashlib.sha256(lock.read_bytes()).hexdigest()
     except OSError as exc:

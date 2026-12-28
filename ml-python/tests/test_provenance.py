@@ -133,13 +133,9 @@ def test_the_lock_hash_is_the_sha256_of_the_file(tmp_path: Path) -> None:
         lock_sha256(tmp_path / "missing.lock")
 
 
-def test_an_install_without_a_repository_names_its_commit_and_lock_file(
+def test_an_install_without_a_repository_names_its_commit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    lock = tmp_path / "uv.lock"
-    lock.write_bytes(b"locked")
-    monkeypatch.setenv("EPP_LOCK_FILE", str(lock))
-    assert lock_sha256() == hashlib.sha256(b"locked").hexdigest()
     monkeypatch.setenv("EPP_GIT_SHA", "a" * 40)
     monkeypatch.setenv("EPP_GIT_DIRTY", "false")
     # Outside a repository, so git is not asked.

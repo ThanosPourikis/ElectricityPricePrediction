@@ -46,6 +46,7 @@ Develop inside WSL (Ubuntu) with the checkout on the Linux filesystem, not under
 - `make export OUTPUT=DIR`: migrate, then write `forecasts.json`, `scores.json` and `status.json` of the website to `DIR` (relative to the repo root), each checked against `schemas/`. `WITH_ACTUALS=1` adds the actual prices (HEnEx terms). `LEADERBOARD_RUNS="DIR ..."` (folders of `epp backtest` runs) also writes `leaderboard.json`
 - `make up` / `make down`: start or stop the database, the scheduled jobs (`deploy/crontab`) and the web server in Docker (`TORCH=gpu` for an NVIDIA GPU)
 - `make jobs-run JOB=ingest|forecast|score|catch-up`: run a daily job now in the jobs container
+- `make jobs-leaderboard RUNS="DIR ..."`: write `leaderboard.json` to the volume of the web server
 - `make lint-image`: BuildKit's Dockerfile checks and a check of the crontab, without building the image
 - `uv --directory ml-python run epp info`: run the CLI
 
@@ -106,6 +107,8 @@ Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-p
 - A run is live if it was stored before the gate closure of its day (`admie.gate_closure`, 13:00 Athens on D-1). Only a live run is scored (holdout, DEC-021), and `replace_forecast` never replaces one with a run that is not. Keep both when changing `forecast_run`, and keep its advisory lock first in the transaction. Use `admie.gate_closure` for every "live" flag, never a second rule.
 - `epp export` without `--with-actuals` must not contain any actual price. A fallback forecast repeats actual prices (its P50 is the EPF naive), so its day is left out of `forecasts.json`. Check every new field against this. With the flag, actual prices and fallback days are written for live days only (holdout, DEC-021, DEC-056).
 - A change to the exported JSON changes `schemas/`, `jobs/export.py` and the site together. All documents of a run are read in one `consistent_read` transaction and checked before any file is replaced.
+- A stored forecast is kept (`LiveForecastError`) against a run made after the gate closure, and against a fallback when it is live and not one.
+- Load pretrained weights from the folder of the pinned commit, never by repository name: chronos looks for an adapter of a name in the main branch.
 - Secrets never reach logs or exceptions: only `SecretStr` settings are masked, so never put a credential in a URL that is logged.
 
 - The jobs role cannot create, alter, truncate or make temporary tables, and only adds to `observation`. Code that needs more fails in the container while the tests of the owner role pass.

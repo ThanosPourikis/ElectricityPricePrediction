@@ -43,7 +43,7 @@ for ((i = 0; ; i++)); do
     sleep 0.5
 done
 
-docker exec -i "$name" pg_restore --exit-on-error -U epp -d epp <"$dump" || die "pg_restore failed on $dump"
+docker exec -i "$name" pg_restore --exit-on-error --no-privileges -U epp -d epp <"$dump" || die "pg_restore failed on $dump"
 
 expected=$(grep -v '^sha256 ' "$manifest")
 restored=$(facts "$name")

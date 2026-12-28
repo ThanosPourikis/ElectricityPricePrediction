@@ -30,10 +30,10 @@ class Settings(BaseSettings):
     # (the jobs image records them at build time). Without them git is asked.
     git_sha: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
     git_dirty: bool | None = None
-    # The uv.lock of the install, when it is not the one next to the source tree.
-    lock_file: Path | None = None
     # Where `epp daily` writes the export that the web server reads.
     export_dir: Path = Path("data/export")
+    # Every export writes the actual prices too. Off by default: the HEnEx terms (DEC-056).
+    export_with_actuals: bool = False
     # The DDNN is faster on the CPU than on the GPU (DEC-029); cuda needs the GPU build of torch.
     ddnn_device: Literal["cpu", "cuda"] = "cpu"
     # The pretrained models (Chronos-2, TabPFN-2) are much faster on the GPU, but the default keeps

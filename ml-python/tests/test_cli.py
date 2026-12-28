@@ -1,5 +1,6 @@
 import json
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -337,11 +338,15 @@ def test_forecast_and_score_pass_the_day_and_the_model(monkeypatch: pytest.Monke
 
     calls: list[tuple[object, ...]] = []
     monkeypatch.setattr(cli, "connect", lambda _settings: nullcontext())
-    monkeypatch.setattr(cli, "run_forecast", lambda _conn, *args: calls.append(args))
+    monkeypatch.setattr(
+        cli, "run_forecast", lambda _, *args, **kw: calls.append((*args, kw["naive"]))
+    )
     monkeypatch.setattr(cli, "run_score", lambda _conn, *args: calls.append(args))
     assert main(["forecast", "--day", "2025-10-25", "--model", "average_full"]) == 0
+    assert main(["forecast", "--day", "2025-10-25", "--model", "average_full", "--naive"]) == 0
     assert main(["score", "--day", "2025-10-25"]) == 0
-    assert calls == [(date(2025, 10, 25), "average_full"), (date(2025, 10, 25),)]
+    day = date(2025, 10, 25)
+    assert calls == [(day, "average_full", False), (day, "average_full", True), (day,)]
 
 
 def test_forecast_refuses_a_model_that_needs_a_fit(capsys: pytest.CaptureFixture[str]) -> None:
@@ -362,3 +367,30 @@ def test_forecast_of_a_day_that_is_not_issued_yet_fails(
     assert main(["forecast", "--day", "2099-01-01", "--model", "chronos"]) == 1
     text = (isolated_env / "logs" / "epp.log").read_text(encoding="utf-8")
     assert "which is in the future" in text
+
+
+@pytest.mark.parametrize(
+    ("setting", "flags", "expected"),
+    [
+        (None, [], False),
+        (None, ["--with-actuals"], True),
+        ("false", [], False),
+        ("true", [], True),
+    ],
+)
+def test_export_writes_actual_prices_only_when_asked(
+    monkeypatch: pytest.MonkeyPatch, setting: str | None, flags: list[str], expected: bool
+) -> None:
+    from epp import cli  # noqa: PLC0415
+
+    asked: list[bool] = []
+    monkeypatch.setattr(cli, "connect", lambda _: nullcontext())
+
+    def record(*_: object, with_actuals: bool, **__: object) -> None:
+        asked.append(with_actuals)
+
+    monkeypatch.setattr(cli, "run_export", record)
+    if setting is not None:
+        monkeypatch.setenv("EPP_EXPORT_WITH_ACTUALS", setting)
+    assert main(["export", "--output", "out", *flags]) == 0
+    assert asked == [expected]
