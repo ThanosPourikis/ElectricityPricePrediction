@@ -163,7 +163,7 @@ The daily job can run the two pretrained models on another machine, which has a 
 | `EPP_FORECAST_ON` | The models run |
 | --- | --- |
 | `local` (default) | in the jobs container |
-| `desktop` | on a Linux desktop with an NVIDIA GPU, over SSH |
+| `desktop` | on a desktop with an NVIDIA GPU, over SSH |
 | `colab` | on a Colab T4 GPU |
 
 Several places, separated by commas, are tried in order: `colab,desktop` uses the desktop only when Colab fails. If every remote step fails, the job makes the forecast locally, and the EPF naive forecast if that fails too. Only `epp daily` reads the setting: `epp forecast` runs locally unless you pass `--on desktop` or `--on colab`. The stored run says where it ran and on which GPU.
@@ -182,31 +182,40 @@ The login is stored unencrypted on the Docker volume `colab-login`, which holds 
 
 ### Desktop
 
-On the desktop, build the GPU image from the same commit as the laptop (`make jobs-build TORCH=gpu`, with the NVIDIA container toolkit). On the laptop, make a key without a passphrase and record the host key of the desktop (compare its fingerprint with the one on the desktop):
+The desktop runs one container: an SSH server that can only run the forecast worker. It uses the GPU only during a forecast, listens on the Tailscale address of the desktop only, and lets in one key. It works on Linux with the NVIDIA container toolkit and on Windows with Docker Desktop and WSL. The desktop must be on, with Docker running.
+
+On the server, make a key without a passphrase:
 
 ```sh
 install -d -m 700 deploy/secrets
 ssh-keygen -t ed25519 -N '' -C epp-jobs -f deploy/secrets/desktop_ssh_key
 chmod 644 deploy/secrets/desktop_ssh_key      # for the user of the container, inside the 0700 directory
-ssh-keyscan -t ed25519 desktop > deploy/secrets/desktop_known_hosts
 ```
 
-Add the public key to `~/.ssh/authorized_keys` of a user on the desktop that may run Docker, on one line. The forced command means the key can only run the worker:
+On the desktop, copy `deploy/desktop/.env.example` to `deploy/desktop/.env`, fill in the public key and the Tailscale address, and start the worker from the same commit as the server:
 
-```
-restrict,command="docker run --rm -i --gpus all --read-only --tmpfs /tmp:size=256m --cap-drop ALL --security-opt no-new-privileges -v epp-weights:/var/lib/epp -e HF_HOME=/var/lib/epp/huggingface epp-jobs-gpu:local python -P /app/ml-python/src/epp/models/worker.py" ssh-ed25519 AAAA... epp-jobs
+```sh
+make jobs-build TORCH=gpu
+make desktop-up       # prints the fingerprint of the host key
 ```
 
-Then, in `deploy/.env` on the laptop:
+If the access rules of the tailnet do not let the server reach the desktop, allow it TCP port 2222 there. Then record the host key on the server, and compare its fingerprint with the printed one:
+
+```sh
+ssh-keyscan -p 2222 -t ed25519 100.x.y.z > deploy/secrets/desktop_known_hosts
+ssh-keygen -lf deploy/secrets/desktop_known_hosts
+```
+
+Then, in `deploy/.env` on the server:
 
 ```sh
 EPP_FORECAST_ON=desktop
-EPP_FORECAST_SSH_HOST=user@desktop
+EPP_FORECAST_SSH_HOST=ssh://epp@100.x.y.z:2222
 EPP_DESKTOP_SSH_KEY=./secrets/desktop_ssh_key
 EPP_DESKTOP_KNOWN_HOSTS=./secrets/desktop_known_hosts
 ```
 
-The host in `EPP_FORECAST_SSH_HOST` must be the name in the known-hosts file. The first forecast downloads the weights to the volume `epp-weights` on the desktop.
+The address must be the one in the known-hosts file. The first forecast downloads the weights to the volume `epp-weights` on the desktop, which also keeps the host key.
 
 ## Website
 

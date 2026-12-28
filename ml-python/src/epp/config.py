@@ -54,7 +54,7 @@ class Settings(BaseSettings):
     forecast_on: Annotated[tuple[ForecastOn, ...], NoDecode, BeforeValidator(_comma_separated)] = (
         "local",
     )
-    # The SSH destination of the desktop (user@host), if forecast_on has desktop.
+    # The SSH destination of the desktop (ssh://user@host:port), if forecast_on has desktop.
     forecast_ssh_host: str | None = None
 
 

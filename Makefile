@@ -31,7 +31,7 @@ endif
 .PHONY: help setup lint fmt test test-integration test-live audit lint-workflows verify migrate ingest backtest report forecast score export site-setup site-lint site-test site-build \
 	site-smoke site-audit site-serve site-serve-down web-up web-down \
 	backup restore-check \
-	jobs-build jobs-role jobs-run jobs-leaderboard colab-login colab-logout up down lint-image
+	jobs-build jobs-role jobs-run jobs-leaderboard desktop-up colab-login colab-logout up down lint-image
 
 help: ## List the recipes
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -44,7 +44,7 @@ lint: ## Lint, format check and type check (and shellcheck for the scripts)
 	$(RUN) ruff check .
 	$(RUN) ruff format --check .
 	$(RUN) ty check
-	uvx --from shellcheck-py@0.12.0.1 shellcheck -x deploy/*.sh deploy/backup/*.sh deploy/colab/*.sh deploy/coolify/*.sh
+	uvx --from shellcheck-py@0.12.0.1 shellcheck -x deploy/*.sh deploy/backup/*.sh deploy/colab/*.sh deploy/coolify/*.sh deploy/desktop/*.sh
 
 fmt: ## Apply formatting and autofixes
 	$(RUN) ruff format .
@@ -147,6 +147,10 @@ jobs-leaderboard: ## Add the backtest files to the site's volume: make jobs-lead
 	@test -n "$(RUNS)" || { echo "RUNS is required: the folders of backtest runs"; exit 1; }
 	$(STACK) run --rm $(foreach run,$(RUNS) $(HISTORY_RUNS),-v "$(abspath $(run)):/runs/$(notdir $(run)):ro") jobs \
 		epp export --output /srv/data $(foreach run,$(RUNS),--leaderboard-run /runs/$(notdir $(run))) $(foreach run,$(HISTORY_RUNS),--history-run /runs/$(notdir $(run)))
+
+desktop-up: ## On the desktop: build and start the forecast worker (after `make jobs-build TORCH=gpu`)
+	docker compose -f deploy/desktop/docker-compose.yml up -d --build
+	@sleep 3; docker compose -f deploy/desktop/docker-compose.yml logs worker | grep SHA256 | tail -1
 
 colab-login: ## Sign the jobs in to Google for EPP_FORECAST_ON=colab, interactively (after `make up`)
 	$(STACK) run --rm --no-deps jobs colab sessions

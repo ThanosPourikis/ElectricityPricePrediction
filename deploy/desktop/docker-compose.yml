@@ -1,0 +1,33 @@
+# The forecast worker of the desktop, for EPP_FORECAST_ON=desktop on the server (see the README).
+# The GPU is free until a forecast is asked for.
+name: epp-desktop
+services:
+  worker:
+    build:
+      context: ../..
+      dockerfile: deploy/desktop/Dockerfile
+    image: epp-desktop:local
+    init: true
+    environment:
+      # The public key of the jobs, the only one that is let in.
+      EPP_JOBS_PUBLIC_KEY: ${EPP_JOBS_PUBLIC_KEY:?set it in deploy/desktop/.env}
+    ports:
+      # The Tailscale address of the desktop, so that the port is not open on the local network.
+      - "${EPP_DESKTOP_ADDRESS:?set it in deploy/desktop/.env}:2222:2222"
+    volumes:
+      # The weights and the host key.
+      - weights:/var/lib/epp
+    gpus: all
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
+    restart: unless-stopped
+    logging:
+      driver: local
+volumes:
+  weights:
+    name: epp-weights

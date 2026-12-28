@@ -1,0 +1,17 @@
+# The server runs as the user of the jobs, so nobody else can log in, and every login runs the
+# worker, whatever it asks for.
+Port 2222
+HostKey /var/lib/epp/ssh_host_ed25519_key
+PidFile none
+AuthorizedKeysFile /tmp/authorized_keys
+# /tmp is writable by everyone in the container, which has one user.
+StrictModes no
+UsePAM no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+DisableForwarding yes
+PermitTTY no
+PermitUserRC no
+SetEnv HF_HOME=/var/lib/epp/huggingface
+ForceCommand /app/.venv/bin/python -P /app/ml-python/src/epp/models/worker.py
