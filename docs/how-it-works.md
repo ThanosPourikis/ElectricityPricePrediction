@@ -1,6 +1,6 @@
 # How it works
 
-A plain-language tour of what has been built so far (Phases 1 to 3). The links at the end lead to the details.
+A plain-language tour of what has been built so far. The links at the end lead to the details.
 
 ## What it does
 
@@ -37,13 +37,44 @@ A made-up example for the 19:00 hour: the price is about last week's price at th
 - **The P10 to P90 range.** For each hour we take the 10% and 90% quantiles of the model's errors over the last 56 days and add them to the forecast. If it works, 80% of real prices fall inside. They do so 77% to 78% of the time, so the range is a little too narrow.
 - **A late input.** A missing input is never filled with a guess. If the load or RES forecast is not out by 10:00, that day gets the simple forecast and is counted. It happened on 6 of 912 days. The simple forecast is the price of the same time a week ago on Monday, Saturday and Sunday, and yesterday's on other days (the standard "EPF naive" benchmark).
 
+## The models that came after Ridge
+
+Ridge was the first real model. Phase 4 built stronger ones and scored them on the same days:
+
+- **LEAR**, the usual benchmark in research on electricity prices: a linear model that picks its own inputs.
+- **XGBoost and LightGBM**: hundreds of small decision trees, each correcting the ones before it.
+- **A neural network (DDNN)** that outputs a whole price distribution instead of one number.
+- **Chronos-2 and TabPFN-2**: models that others trained on large collections of data. We do not train them. Each day they get the recent history and the inputs of the next day, and answer at once. They run on our own machine, and nothing is sent anywhere.
+
+The two pretrained models are the best single ones, and their average is better still. The average, called `average_full`, makes the daily forecast for now. The final choice is still open.
+
+## The daily run
+
+`epp forecast` makes the forecast of the next day and stores it, `epp score` compares it with the real prices once they are out, and `epp export` writes the files that the website reads. If a model fails, the simple forecast takes its place and the site says so. A forecast made after 13:00 is marked as made afterwards and is never scored, because by then the real prices could have been seen.
+
 ## How we know it does not cheat
 
 - **Only what was published by 10:00.** Each forecast reads the stored data as of its own 10:00, by the publication time of each row. The target of a training day is the price known by the next 10:00.
 - **Leakage tests** (the future slipping into the past). One rewrites everything published after the forecast time and checks that no input, forecast or range changes. Another checks that every input row is dated at or before the forecast time. Others check that the rescaling and the penalty see only training days.
-- **Untouched days.** Days from 2026-07-01 are held back. Models are built on 2024-01-01 to 2026-06-30, and the backtest command refuses to run past 2026-07-01. Nothing has been forecast on them. One caveat: before the cut-off was set, the yearly price statistics of all 2026 were looked at.
+- **Untouched days.** Days from 2026-07-01 are held back. Models are built on 2024-01-01 to 2026-06-30, and the backtest command refuses to run past 2026-07-01. No model has been tested on them. The daily forecasts, which began with delivery day 2026-12-29, fall in this period, but they are scored only if they were made before the real prices existed. One caveat: before the cut-off was set, the yearly price statistics of all 2026 were looked at.
 
 ## Results
+
+January to June 2026, 181 days:
+
+| Forecast | Error | Compared with the simple forecast |
+|---|---|---|
+| Average of Chronos-2 and TabPFN-2 | 15.82 | 36% lower |
+| LightGBM | 18.15 | 27% lower |
+| LEAR | 19.48 | 21% lower |
+| Ridge | 20.59 | 17% lower |
+| Simple forecast | 24.77 | |
+
+All models are in the [leaderboard](backtests/phase-4-leaderboard-2026.md).
+
+**Where the average is weak.** It misses price spikes by 45 on average, almost always too low, against 16 on ordinary prices. Every model does this. At zero and negative prices it is good (7.5).
+
+### Ridge in detail
 
 Error is the mean absolute error (MAE) in EUR/MWh: the typical gap between forecast and real price, either direction. Lower is better. Source: [phase-3-ridge.md](backtests/phase-3-ridge.md), 912 days.
 
@@ -66,11 +97,10 @@ Ridge's error is about 17% lower, and a Diebold-Mariano test (are two forecaster
 
 ## What comes next
 
-1. Phase 4: record every run and model version in the database.
-2. Phase 4: build LEAR, XGBoost, LightGBM, a neural network that outputs a price distribution, and the pretrained TabPFN-2 and Chronos-2, then pick one on the untouched days.
-3. Phase 5: daily jobs that fetch data, forecast at 10:00, score the next day and retrain weekly.
-4. Phase 6: export JSON for a static site. Whether it may show real prices is decided there, because the HEnEx terms forbid republishing them.
-5. Phase 7: run it on the maintainer's own machine behind a Cloudflare Tunnel.
+1. Run it every day on its own and watch the live scores.
+2. Pick the final model, then test it once on the untouched days.
+3. Settle what the public site may show. The HEnEx terms forbid republishing their prices, so for now real prices are shown only on the maintainer's own machine.
+4. Put the site online from the maintainer's own machine, behind a Cloudflare Tunnel.
 
 ## Where to read more
 
@@ -78,5 +108,5 @@ Ridge's error is about 17% lower, and a Diebold-Mariano test (are two forecaster
 - [PLAN.md](PLAN.md): the plan and the phases.
 - [decisions.md](decisions.md): why each choice was made.
 - [data-availability.md](data-availability.md): what each source publishes, and when.
-- Backtest reports: [baselines](backtests/phase-3-baselines.md), [ridge](backtests/phase-3-ridge.md), [ridge with weather](backtests/phase-3-ridge-weather.md), [all variants](backtests/phase-3-ridge-variants.md).
+- Backtest reports: [baselines](backtests/phase-3-baselines.md), [ridge](backtests/phase-3-ridge.md), [ridge with weather](backtests/phase-3-ridge-weather.md), [all variants](backtests/phase-3-ridge-variants.md), [all models](backtests/phase-4-leaderboard.md), [a better band or average](backtests/phase-4-band-and-average.md).
 - [AGENTS.md](../AGENTS.md): rules for contributors and agents.
