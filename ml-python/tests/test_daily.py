@@ -13,9 +13,10 @@ import pandas as pd
 import pytest
 from helpers import REPO_ROOT
 
-from epp.config import Settings
+from epp.config import ForecastOn, Settings
 from epp.ingest import admie
 from epp.jobs import daily
+from epp.models import remote
 from epp.slots import intervals
 from epp.store.forecasts import StoredRun
 from epp.timegrid import issue_time
@@ -76,8 +77,14 @@ def _stored_run(fallback: bool) -> StoredRun:
     return StoredRun(1, TOMORROW, issue_time(TOMORROW), NOON, fallback)
 
 
-def _run(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, job: str, steps: Steps, world: World
+def _run(  # noqa: PLR0913
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    job: str,
+    steps: Steps,
+    world: World,
+    *,
+    on: ForecastOn = "local",
 ) -> list[str]:
     monkeypatch.setattr(daily, "run_step", steps)
     monkeypatch.setattr(daily, "connect", lambda _: nullcontext())
@@ -90,7 +97,7 @@ def _run(
         return pd.Series(1.0, index=index)
 
     monkeypatch.setattr(daily, "actual_prices", prices)
-    settings = Settings(data_dir=tmp_path / "data", export_dir=tmp_path / "export")
+    settings = Settings(data_dir=tmp_path / "data", export_dir=tmp_path / "export", forecast_on=on)
     return daily.run_daily(settings, job, now=world.now)
 
 
@@ -101,7 +108,7 @@ def test_a_failed_ingest_and_forecast_still_export(
     assert _run(monkeypatch, tmp_path, "forecast", steps, World()) == ["ingest", "forecast"]
     assert steps.ran == [
         "ingest --source all --start 2026-12-22 --end 2026-12-30",
-        "forecast --day 2026-12-29 --model average_full",
+        "forecast --day 2026-12-29 --model average_full --on local",
         "forecast --day 2026-12-29 --model average_full --naive",
         f"export --output {tmp_path / 'export'}",
     ]
@@ -134,11 +141,42 @@ def test_a_forecast_step_that_stored_nothing_is_followed_by_the_naive_one(  # no
     assert steps.ran[-1].startswith("export")
 
 
+@pytest.mark.parametrize(
+    ("failing", "expected", "failed"),
+    [
+        ((), ["--on colab"], []),
+        # A remote failure followed by a local success is not a failed job.
+        (("remote",), ["--on colab", "--on local"], []),
+        (("remote", "forecast"), ["--on colab", "--on local", "--naive"], ["forecast"]),
+    ],
+)
+@pytest.mark.parametrize("job", ["forecast", "catch-up"])
+def test_a_remote_forecast_that_fails_is_made_on_this_machine_then_naive(  # noqa: PLR0913, PLR0917
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    job: str,
+    failing: tuple[str, ...],
+    expected: list[str],
+    failed: list[str],
+) -> None:
+    caplog.set_level(logging.WARNING)
+    steps = Steps(*failing)
+    assert _run(monkeypatch, tmp_path, job, steps, World(), on="colab") == failed
+    forecast = "forecast --day 2026-12-29 --model average_full "
+    assert [step for step in steps.ran if step.startswith("forecast")] == [
+        forecast + how for how in expected
+    ]
+    assert ("the forecast on colab failed" in caplog.text) is bool(failing)
+
+
 def test_the_time_limits_leave_room_for_the_naive_forecast_before_the_gate() -> None:
     window = (admie.gate_closure(TOMORROW) - issue_time(TOMORROW)).total_seconds()
     # The margin is for the 09:45 ingest, which may still hold the lock at 10:00.
-    needed = sum(daily.TIMEOUTS[step] for step in ("ingest", "forecast", "naive"))
+    needed = sum(daily.TIMEOUTS[step] for step in ("ingest", "remote", "forecast", "naive"))
     assert needed + 900 <= window
+    # Both calls of a remote forecast can time out within the limit of its step.
+    assert daily.TIMEOUTS["remote"] >= 2 * (remote.CALL_TIMEOUT + remote.STOP_TIMEOUT)
 
 
 LATE = datetime(2026, 12, 28, 15, 0, tzinfo=UTC)  # 17:00 Athens, after the gate closure

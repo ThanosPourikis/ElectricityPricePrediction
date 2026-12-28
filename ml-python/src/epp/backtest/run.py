@@ -33,7 +33,14 @@ from epp.backtest.provenance import (
     model_config,
     peak_memory_mb,
 )
-from epp.backtest.walk_forward import BLOCK_DAYS, WalkForwardResult, average, walk_forward
+from epp.backtest.walk_forward import (
+    BLOCK_DAYS,
+    LOCAL,
+    Loaders,
+    WalkForwardResult,
+    average,
+    walk_forward,
+)
 from epp.errors import EppError
 from epp.features import GROUPS, build_features, training_targets
 from epp.features_lear import COLUMNS as LEAR_COLUMNS
@@ -372,13 +379,14 @@ def _with_members(models: Sequence[str]) -> dict[str, Spec]:
     return {**specs, **averages}
 
 
-def compute_forecasts(
+def compute_forecasts(  # noqa: PLR0913
     snapshot: Snapshot,
     start: date,
     end: date,
     models: Sequence[str] = (),
     *,
     live: bool = False,
+    loaders: Loaders = LOCAL,
 ) -> Forecasts:
     """Forecast the days ``[start, end)`` with the baselines and the learned ``models``.
 
@@ -429,7 +437,7 @@ def compute_forecasts(
             if isinstance(spec, AverageSpec):
                 runs[name] = average(name, spec, runs)
             else:
-                runs[name] = walk_forward(name, spec, frame, model_first, end)
+                runs[name] = walk_forward(name, spec, frame, model_first, end, loaders)
             forecasts = forecasts.merge(runs[name].forecasts, on=["day", "ts_utc"], how="left")
     table = add_bands(forecasts, target, [*MODELS, *specs], start)
     return Forecasts(table, target, runs, frame, baselines)

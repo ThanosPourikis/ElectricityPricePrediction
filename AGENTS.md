@@ -8,13 +8,14 @@ Electricity Price Prediction: forecasting the Greek day-ahead electricity price.
 ml-python/   uv project, package epp in src/epp/, tests in tests/, scripts/record_fixtures.py
   src/epp/   config, logging, cli, timegrid, slots, features, errors; ingest/ (henex, admie,
              openmeteo, web, ratelimit, availability, checks, pipeline); store/ (db, observations, runs, forecasts);
-             models/ (ridge, lear, trees, scaling, ddnn, ddnn_net, chronos, tabpfn); backtest/ (baselines, metrics, bands, walk_forward, provenance, run, leaderboard, regimes); jobs/ (forecast, score, export, charts)
+             models/ (ridge, lear, trees, scaling, ddnn, ddnn_net, chronos, tabpfn, remote, worker); backtest/ (baselines, metrics, bands, walk_forward, provenance, run, leaderboard, regimes); jobs/ (forecast, score, export, charts)
 frontend/    the static website (Vite, TypeScript): src/, tests/, e2e/ (Playwright: the page and the web server),
              scripts/make-fixtures.ts, fixtures/ (invented JSON)
 schemas/     JSON Schemas of the JSON files the website reads
 db/          migrations/ (dbmate, plain SQL; the only place tables are created)
 deploy/      docker-compose.yml (dev Postgres, the migrate job, the web service), web/ (its Dockerfile
-             and nginx.conf), backup/ (dump and restore check), .env.example
+             and nginx.conf), backup/ (dump and restore check), colab/ (the Colab CLI of the jobs image,
+             with its own uv.lock), ssh.conf, .env.example
 docs/        PLAN.md (plan), decisions.md (decision log), archive/ (notes from the thesis)
 Makefile     task runner (`make` lists the recipes)
 ```
@@ -31,7 +32,7 @@ Develop inside WSL (Ubuntu) with the checkout on the Linux filesystem, not under
 - `make test`: unit tests with coverage (no Docker)
 - `make test-integration`: tests against a disposable Postgres (Testcontainers) migrated by the pinned dbmate image
 - `make test-live`: real ingest of the last 3 delivery days from HEnEx, ADMIE and Open-Meteo; needs Docker and the network
-- `make audit`: `uv audit` on the locked dependencies (fails on any known vulnerability, except those in `AUDIT_IGNORE` in the `Makefile` while they have no fixed release)
+- `make audit`: `uv audit` on the locked dependencies (fails on any known vulnerability, except those in `AUDIT_IGNORE` in the `Makefile` while they have no fixed release), and of `deploy/colab/uv.lock`
 - `make lint-workflows`: actionlint and zizmor on `.github/workflows`
 - `make verify`: everything CI runs except the website job (lint, test, test-integration, audit, lint-workflows). Run it before every push.
 - `make site-setup`, `make site-lint`, `make site-test`, `make site-build`, `make site-smoke`, `make site-audit`: the website in `frontend/` (the CI job `site`). They need Node (`frontend/.nvmrc`) and npm, which the other targets do not; without them run the npm scripts in the `node` container image of that version. `site-smoke` needs Docker and Chromium (`npx playwright install --with-deps chromium`, or the Playwright container image of the locked version): it builds the web image, serves the fixtures with it and tests that. Run them before a push that touches `frontend/`, `schemas/` or `deploy/web/`.
@@ -46,6 +47,7 @@ Develop inside WSL (Ubuntu) with the checkout on the Linux filesystem, not under
 - `make export OUTPUT=DIR`: migrate, then write `forecasts.json`, `scores.json` and `status.json` of the website to `DIR` (relative to the repo root), each checked against `schemas/`. `WITH_ACTUALS=1` adds the actual prices (HEnEx terms). `LEADERBOARD_RUNS="DIR ..."` (folders of `epp backtest` runs) also writes `leaderboard.json`, `model-errors.json` and one `model-<name>.json` per model. `market-recent.json` is written every time and `market-daily.json` only with `WITH_ACTUALS=1`
 - `make up` / `make down`: start or stop the database, the scheduled jobs (`deploy/crontab`) and the web server in Docker (`TORCH=gpu` for an NVIDIA GPU)
 - `make jobs-run JOB=ingest|forecast|score|catch-up`: run a daily job now in the jobs container
+- `make colab-login` / `make colab-logout`: sign the jobs in to Google for `EPP_FORECAST_ON=colab`, or remove that login
 - `make jobs-leaderboard RUNS="DIR ..."`: write `leaderboard.json` to the volume of the web server
 - `make lint-image`: BuildKit's Dockerfile checks and a check of the crontab, without building the image
 - `uv --directory ml-python run epp info`: run the CLI
@@ -58,6 +60,7 @@ Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-p
 - **Add a data source:** a fetcher and a parser in `ingest/<source>.py` (parser separate from the fetcher, input is the raw file or response; HTTP goes through `ingest/web.py`), the host's request budget in `HOST_RATES` in `ingest/ratelimit.py`, an availability rule in `ingest/availability.py`, checks in `ingest/checks.py`, a flow in `ingest/pipeline.py`, a `--source` choice in `cli.py`, recorded fixtures with attribution in `tests/fixtures/README.md`.
 - **Change an availability rule:** only `ingest/availability.py`. Rows already stored keep their old `available_at`, and re-ingesting identical data inserts nothing, so record in `docs/decisions.md` how stored rows are handled.
 - **Change the daily schedule:** the times in `deploy/crontab`, what a job does in `jobs/daily.py`.
+- **Change where the pretrained models run:** the transports in `models/remote.py`, the code that runs there in `models/worker.py` (it imports nothing from `epp`, runs on Python 3.12 with `python -P` and only on a GPU), the order of the tries in `jobs/daily.py` (DEC-053). The Colab CLI is locked in `deploy/colab/` (`uv --directory deploy/colab lock`).
 - **Add a migration:** a new table needs a `GRANT` to `epp_jobs` in the same migration (DEC-052). A new file in `db/migrations/` with `-- migrate:up` and `-- migrate:down` (dbmate), named `YYYYMMDDHHMMSS_name.sql`. Python never creates or alters tables. Test it with `make test-integration` (it runs the real migrations, and down then up).
 - **Change what the website reads:** the schema in `schemas/` (raise `schema_version` once a version has been published), the types in `frontend/src/data.ts` and the invented fixtures in `frontend/scripts/make-fixtures.ts` (`npm run fixtures` rewrites `frontend/fixtures/`).
 - **Bump the Postgres or dbmate image:** only `deploy/docker-compose.yml`; the integration tests read the image references from it.

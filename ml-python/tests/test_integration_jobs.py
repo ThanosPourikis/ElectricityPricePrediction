@@ -8,6 +8,7 @@ import threading
 import time
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import NoReturn, override
 
 import numpy as np
@@ -17,6 +18,7 @@ import psycopg
 import pytest
 from conftest import Database
 from fake_chronos import FakePipeline
+from fake_remote import ANSWER, install
 from fake_tabpfn import FakeRegressor
 from history import (
     FORECASTS,
@@ -33,6 +35,7 @@ from psycopg import sql
 from pydantic import SecretStr
 
 from epp.backtest.run import compute_forecasts
+from epp.cli import main
 from epp.config import Settings
 from epp.errors import StoreError, WeightsLoadError
 from epp.ingest import admie
@@ -486,3 +489,31 @@ def test_migration_of_the_forecasts_down_then_up(database: Database) -> None:
         for table in tables:
             query = sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table))
             assert connection.execute(query).fetchone() == (0,)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_forecast_on_another_machine_is_stored_and_a_failed_one_stores_nothing(
+    conn: Conn,
+    database: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fails: bool,
+) -> None:
+    store(conn, history(FIRST, END))
+    install(monkeypatch, tmp_path, "ssh", "raise SystemExit(255)\n" if fails else ANSWER)
+    monkeypatch.setenv("EPP_DATABASE_URL", database.url)
+    monkeypatch.setenv("EPP_FORECAST_SSH_HOST", "user@desktop")
+    code = main(["forecast", "--day", str(DAY), "--model", "average_full", "--on", "desktop"])
+    assert code == int(fails)
+    if fails:
+        assert _count(conn, "forecast_run") == 0
+        assert _count(conn, "forecast") == 0
+        return
+    row = conn.execute("SELECT id, fallback, config FROM forecast_run").fetchone()
+    assert row is not None
+    run_id, fallback, config = row
+    assert not fallback
+    assert (config["forecast_on"], config["gpu"]) == ("desktop", "Fake GPU")
+    assert _stored(conn, run_id)[["p10", "p50", "p90"]].drop_duplicates().to_numpy().tolist() == [
+        [10.0, 20.0, 30.0]
+    ]

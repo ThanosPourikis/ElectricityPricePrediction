@@ -339,14 +339,23 @@ def test_forecast_and_score_pass_the_day_and_the_model(monkeypatch: pytest.Monke
     calls: list[tuple[object, ...]] = []
     monkeypatch.setattr(cli, "connect", lambda _settings: nullcontext())
     monkeypatch.setattr(
-        cli, "run_forecast", lambda _, *args, **kw: calls.append((*args, kw["naive"]))
+        cli, "run_forecast", lambda _, *args, **kw: calls.append((*args, kw["naive"], kw["on"]))
     )
+    # Only the daily job reads it: a manual command never goes remote by accident.
+    monkeypatch.setenv("EPP_FORECAST_ON", "colab")
     monkeypatch.setattr(cli, "run_score", lambda _conn, *args: calls.append(args))
     assert main(["forecast", "--day", "2025-10-25", "--model", "average_full"]) == 0
     assert main(["forecast", "--day", "2025-10-25", "--model", "average_full", "--naive"]) == 0
+    remote = ["forecast", "--day", "2025-10-25", "--model", "average_full", "--on", "desktop"]
+    assert main(remote) == 0
     assert main(["score", "--day", "2025-10-25"]) == 0
     day = date(2025, 10, 25)
-    assert calls == [(day, "average_full", False), (day, "average_full", True), (day,)]
+    assert calls == [
+        (day, "average_full", False, "local"),
+        (day, "average_full", True, "local"),
+        (day, "average_full", False, "desktop"),
+        (day,),
+    ]
 
 
 def test_forecast_refuses_a_model_that_needs_a_fit(capsys: pytest.CaptureFixture[str]) -> None:

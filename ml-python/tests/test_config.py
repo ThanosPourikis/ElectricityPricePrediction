@@ -41,6 +41,18 @@ def test_the_pretrained_device_is_cpu_or_cuda_and_is_not_the_ddnn_one(
         get_settings()
 
 
+def test_the_forecast_is_local_unless_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert get_settings().forecast_on == "local"
+    assert get_settings().forecast_ssh_host is None
+    monkeypatch.setenv("EPP_FORECAST_ON", "desktop")
+    monkeypatch.setenv("EPP_FORECAST_SSH_HOST", "user@desktop")
+    assert get_settings().forecast_on == "desktop"
+    assert get_settings().forecast_ssh_host == "user@desktop"
+    monkeypatch.setenv("EPP_FORECAST_ON", "cloud")
+    with pytest.raises(ValidationError):
+        get_settings()
+
+
 def test_invalid_level_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EPP_LOG_LEVEL", "LOUD")
     with pytest.raises(ValidationError):

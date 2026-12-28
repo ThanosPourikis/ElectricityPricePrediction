@@ -154,7 +154,59 @@ Every step is a process of its own with a time limit: a failed ingest does not s
 
 The jobs connect as the database role `epp_jobs`. It is granted `SELECT` on the tables, `INSERT` on `observation` and `INSERT`, `UPDATE` and `DELETE` on the three forecast tables; it owns nothing, and, like every Postgres role, it can still change its own password and settings. `make jobs-role` (part of `make up`) writes its password to `deploy/secrets/` (gitignored). The containers hold on to the file they started with: after replacing it, run `make down`, then `make up`. The weights, the HEnEx archives, the request counts and the logs are on the `jobs-data` volume, and the export goes to the `export-data` volume that the web server reads. The first forecast downloads the weights (about 500 MB). The image records the git commit it was built from.
 
-The jobs run on the CPU. On a machine with an NVIDIA GPU and the NVIDIA container toolkit, `make up TORCH=gpu` uses the GPU instead (and `TORCH=gpu` for `jobs-run`). Measured on 2026-12-28 for one `average_full` forecast, limited to 4 CPUs on a desktop that was busy with other work: CPU 19 minutes and 1.7 GB of memory, GPU (RTX 4070 Ti) 49 seconds and 2.3 GB. Image sizes: CPU 2.6 GB, GPU 10.3 GB. A slower CPU takes longer: from 10:00 the forecast step has two hours.
+The jobs run on the CPU, unless the models run elsewhere ([Where the forecast runs](#where-the-forecast-runs)). On a machine with an NVIDIA GPU and the NVIDIA container toolkit, `make up TORCH=gpu` uses the GPU instead (and `TORCH=gpu` for `jobs-run`). Measured on 2026-12-28 for one `average_full` forecast, limited to 4 CPUs on a desktop that was busy with other work: CPU 19 minutes and 1.7 GB of memory, GPU (RTX 4070 Ti) 49 seconds and 2.3 GB. Image sizes: CPU 2.6 GB, GPU 10.3 GB. A slower CPU takes longer: from 10:00 the forecast step has two hours.
+
+## Where the forecast runs
+
+The daily job can run the two pretrained models on another machine, which has a GPU. Everything else (the database, ingest, features, average, storing and export) stays where the jobs run. One setting in `deploy/.env` switches it (then `make up` again):
+
+| `EPP_FORECAST_ON` | The models run |
+| --- | --- |
+| `local` (default) | in the jobs container |
+| `desktop` | on a Linux desktop with an NVIDIA GPU, over SSH |
+| `colab` | on a Colab T4 GPU |
+
+If the remote step fails, the job logs a warning and makes the forecast locally, and the EPF naive forecast if that fails too. Only `epp daily` reads the setting: `epp forecast` runs locally unless you pass `--on desktop` or `--on colab`. The stored run says where it ran and on which GPU.
+
+### Colab
+
+`colab` sends the inputs of the forecast, which include HEnEx prices, to Google. Whether the HEnEx terms allow that is not confirmed. A free GPU is not guaranteed.
+
+```sh
+make up
+make colab-login      # visit the printed URL and paste the code back
+make colab-logout     # removes the login
+```
+
+The login is stored unencrypted on the Docker volume `colab-login`, which holds nothing else: anyone who controls Docker on the machine can read it. Then set `EPP_FORECAST_ON=colab`.
+
+### Desktop
+
+On the desktop, build the GPU image from the same commit as the laptop (`make jobs-build TORCH=gpu`, with the NVIDIA container toolkit). On the laptop, make a key without a passphrase and record the host key of the desktop (compare its fingerprint with the one on the desktop):
+
+```sh
+install -d -m 700 deploy/secrets
+ssh-keygen -t ed25519 -N '' -C epp-jobs -f deploy/secrets/desktop_ssh_key
+chmod 644 deploy/secrets/desktop_ssh_key      # for the user of the container, inside the 0700 directory
+ssh-keyscan -t ed25519 desktop > deploy/secrets/desktop_known_hosts
+```
+
+Add the public key to `~/.ssh/authorized_keys` of a user on the desktop that may run Docker, on one line. The forced command means the key can only run the worker:
+
+```
+restrict,command="docker run --rm -i --gpus all --read-only --tmpfs /tmp:size=256m --cap-drop ALL --security-opt no-new-privileges -v epp-weights:/var/lib/epp -e HF_HOME=/var/lib/epp/huggingface epp-jobs-gpu:local python -P /app/ml-python/src/epp/models/worker.py" ssh-ed25519 AAAA... epp-jobs
+```
+
+Then, in `deploy/.env` on the laptop:
+
+```sh
+EPP_FORECAST_ON=desktop
+EPP_FORECAST_SSH_HOST=user@desktop
+EPP_DESKTOP_SSH_KEY=./secrets/desktop_ssh_key
+EPP_DESKTOP_KNOWN_HOSTS=./secrets/desktop_known_hosts
+```
+
+The host in `EPP_FORECAST_SSH_HOST` must be the name in the known-hosts file. The first forecast downloads the weights to the volume `epp-weights` on the desktop.
 
 ## Website
 

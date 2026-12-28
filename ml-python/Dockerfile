@@ -28,13 +28,28 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-default-groups --group "deep-${TORCH}" \
     && /app/.venv/bin/python -m compileall -q src
 
+# The Colab CLI, for EPP_FORECAST_ON=colab: a venv of its own with none of our packages.
+FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS colab
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never UV_PROJECT_ENVIRONMENT=/opt/colab
+COPY --from=uv /uv /usr/local/bin/uv
+WORKDIR /tmp/colab
+COPY deploy/colab/pyproject.toml deploy/colab/uv.lock ./
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked
+
 FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 # libgomp1 for LightGBM and XGBoost. /var/lib/epp takes the data volume and /srv/data the export
-# volume: an empty volume copies this owner.
+# volume: an empty volume copies this owner. openssh-client is for EPP_FORECAST_ON=desktop, and ssh
+# needs the user in /etc/passwd. /var/lib/colab-login takes the volume of the Colab login.
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends libgomp1 tzdata \
+    && apt-get install --yes --no-install-recommends libgomp1 openssh-client tzdata \
     && rm -rf /var/lib/apt/lists/* \
-    && install -d -o 10001 -g 10001 -m 755 /var/lib/epp /srv/data
+    && groupadd --gid 10001 epp \
+    && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /tmp epp \
+    && install -d -o 10001 -g 10001 -m 755 /var/lib/epp /srv/data \
+    && install -d -o 10001 -g 10001 -m 700 /var/lib/colab-login
+COPY --from=colab /opt/colab /opt/colab
+COPY --chmod=755 deploy/colab/colab.sh /usr/local/bin/colab
+COPY --chmod=644 deploy/ssh.conf /etc/ssh/ssh_config.d/epp.conf
 COPY --from=schedule /usr/local/bin/supercronic /usr/local/bin/supercronic
 # Owned by root: the user of the jobs can only read them.
 COPY --from=build /app /app

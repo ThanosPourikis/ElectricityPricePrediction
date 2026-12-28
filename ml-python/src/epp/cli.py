@@ -6,11 +6,12 @@ import platform
 from collections.abc import Callable, Sequence
 from datetime import date, datetime
 from pathlib import Path
+from typing import get_args
 
 from epp import __version__
 from epp.backtest.leaderboard import write_leaderboard
 from epp.backtest.run import run_backtest
-from epp.config import Settings, get_settings
+from epp.config import ForecastOn, Settings, get_settings
 from epp.errors import EppError
 from epp.ingest.openmeteo import OpenMeteoClient
 from epp.ingest.pipeline import ingest_admie, ingest_henex, ingest_openmeteo
@@ -95,6 +96,12 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="do not run the model: store the EPF naive forecast as its fallback",
     )
+    forecast.add_argument(
+        "--on",
+        choices=get_args(ForecastOn),
+        default="local",
+        help="where the pretrained models run (default: local, whatever EPP_FORECAST_ON says)",
+    )
     score = subparsers.add_parser("score", help="score the stored forecasts of a delivery day")
     score.add_argument("--day", type=_iso_date, required=True, help="delivery day")
     export = subparsers.add_parser("export", help="write the JSON files of the website")
@@ -174,7 +181,7 @@ def _run_job(settings: Settings, args: argparse.Namespace) -> int:
     try:
         with connect(settings) as conn:
             if args.command == "forecast":
-                run_forecast(conn, args.day, args.model, naive=args.naive)
+                run_forecast(conn, args.day, args.model, naive=args.naive, on=args.on)
             elif args.command == "score":
                 run_score(conn, args.day)
             else:

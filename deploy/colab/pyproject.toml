@@ -1,0 +1,11 @@
+# The Colab CLI of the jobs image (EPP_FORECAST_ON=colab), in a venv of its own, so its packages
+# never mix with ours. Change it, then `uv --directory deploy/colab lock`.
+[project]
+name = "epp-colab"
+version = "0"
+requires-python = ">=3.15"
+# keyrings.alt: a container has no keyring service, so the login is stored in a file (DEC-053).
+dependencies = ["google-colab-cli==0.8.1", "keyrings.alt>=5.0.2"]
+
+[tool.uv]
+package = false
