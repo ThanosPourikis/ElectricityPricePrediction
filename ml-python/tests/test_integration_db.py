@@ -35,6 +35,7 @@ from epp.backtest import walk_forward
 from epp.backtest.leaderboard import write_leaderboard
 from epp.backtest.run import compute_forecasts, run_backtest
 from epp.errors import StoreError
+from epp.features import GROUPS, build_features
 from epp.ingest import admie, henex, openmeteo, pipeline
 from epp.ingest.admie import ATHENS
 from epp.ingest.openmeteo import SERIES_IDS, OpenMeteoClient, series_id
@@ -335,7 +336,8 @@ def test_migration_of_the_backtest_runs_down_then_up(database: Database) -> None
         connection.execute(
             "INSERT INTO backtest_model (run_id, model, config) VALUES (%s, 'm', '{}')", (run[0],)
         )
-    # The jobs role, the forecasts, then these tables.
+    # The unit series, the jobs role, the forecasts, then these tables.
+    assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
@@ -346,7 +348,7 @@ def test_migration_of_the_backtest_runs_down_then_up(database: Database) -> None
             assert row[0] is None
         row = connection.execute("SELECT count(*) FROM series").fetchone()
         assert row is not None
-        assert row[0] == len(PUBLISHED_SERIES) + len(SERIES_IDS)
+        assert row[0] == len(PUBLISHED_SERIES - set(admie.UNIT_SERIES)) + len(SERIES_IDS)
     assert database.dbmate("up") == 0
     with psycopg.connect(database.url) as connection:
         for table in tables:
@@ -365,7 +367,9 @@ def test_migration_of_the_new_series_down_then_up(database: Database) -> None:
                 "INSERT INTO observation VALUES (%s, %s, %s, 1, %s, %s, %s)",
                 (series, daily, V1, resolution, V1, RETRIEVED),
             )
-    # The jobs role, the forecasts, the backtest runs, the ISP forecasts, then these series.
+    # The unit series, the jobs role, the forecasts, the backtest runs, the ISP forecasts, then
+    # these series.
+    assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
@@ -402,7 +406,8 @@ def test_migration_of_the_isp_forecasts_down_then_up(database: Database) -> None
                 "INSERT INTO observation VALUES (%s, %s, %s, 1, 15, %s, %s)",
                 (series, V1, V1, V1, RETRIEVED),
             )
-    # The jobs role, the forecasts, the backtest runs, then the ISP forecasts.
+    # The unit series, the jobs role, the forecasts, the backtest runs, then the ISP forecasts.
+    assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
     assert database.dbmate("down") == 0
@@ -411,7 +416,7 @@ def test_migration_of_the_isp_forecasts_down_then_up(database: Database) -> None
         rows = connection.execute("SELECT series_id FROM observation").fetchall()
         assert [r[0] for r in rows] == [LOAD]
         ids = {r[0] for r in connection.execute("SELECT id FROM series").fetchall()}
-        assert ids == PUBLISHED_SERIES - ISP_SERIES | {*SERIES_IDS}
+        assert ids == PUBLISHED_SERIES - ISP_SERIES - set(admie.UNIT_SERIES) | {*SERIES_IDS}
     assert database.dbmate("up") == 0
     with psycopg.connect(database.url) as connection:
         ids = {r[0] for r in connection.execute("SELECT id FROM series").fetchall()}
@@ -419,7 +424,7 @@ def test_migration_of_the_isp_forecasts_down_then_up(database: Database) -> None
 
 
 def test_all_migrations_down_then_up(database: Database) -> None:
-    for _ in range(6):
+    for _ in range(7):
         assert database.dbmate("down") == 0
     with psycopg.connect(database.url) as connection:
         row = connection.execute("SELECT to_regclass('observation')").fetchone()
@@ -469,10 +474,10 @@ def test_requirements_and_availability_are_stored_and_read_back(  # noqa: PLR091
     first = pipeline.ingest_admie(conn, make_session(), day, end, now=_at(RETRIEVED))
     requirement_series = admie.CATEGORIES[requirements_name].series_ids
     availability_series = admie.CATEGORIES[availability_name].series_ids
-    assert first == {
-        **dict.fromkeys(requirement_series, count),
-        **dict.fromkeys(availability_series, 1),
-    }
+    # The availability file lists 38 of the units, the others get no row.
+    assert {s: first[s] for s in requirement_series} == dict.fromkeys(requirement_series, count)
+    assert {first[s] for s in availability_series[:3]} == {1}
+    assert sum(first[s] for s in admie.UNIT_SERIES) == 38
     downloads = len(responses.calls)
     second = pipeline.ingest_admie(conn, make_session(), day, end, now=_at(RETRIEVED))
     assert set(second.values()) == {0}
@@ -526,6 +531,70 @@ def test_a_loaded_requirements_file_gets_only_the_two_new_series_on_a_rerun(
     again = pipeline.ingest_admie(conn, make_session(), day, end, now=_at(RETRIEVED))
     assert set(again.values()) == {0}
     assert len(responses.calls) - downloads == 1  # the listing, no file
+
+
+@responses.activate
+def test_a_rerun_adds_the_units_to_a_stored_availability_file(
+    conn: Conn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    day, end = date(2026, 12, 9), date(2026, 12, 10)
+    name = "ISP1UnitAvailabilities"
+    raw = (ADMIE / f"{day:%Y%m%d}_{name}_01.xlsx").read_bytes()
+    monkeypatch.setattr(admie, "CATEGORIES", {name: admie.CATEGORIES[name]})
+    mock_admie_files(responses.mock, name, [_gate_entry(name, day)], raw)
+    published = datetime(2026, 12, 8, 7, 35, tzinfo=UTC)
+    # A database from before the unit series: the three fuels of the file are stored.
+    item = admie.ListedFile("https://example.invalid/x", day, published)
+    vintages = admie.parse_availability(raw, item)
+    fuels = admie.CATEGORIES[name].series_ids[:3]
+    for series in fuels:
+        write_issued(conn, series, vintages[series].points, published, RETRIEVED)
+    query = "SELECT * FROM observation WHERE series_id = ANY(%s) ORDER BY series_id"
+    stored = conn.execute(query, (list(fuels),)).fetchall()
+    features = build_features(snapshot(conn), [day], list(GROUPS))
+
+    later = RETRIEVED + timedelta(days=1)
+    inserted = pipeline.ingest_admie(conn, make_session(), day, end, now=_at(later))
+    assert {inserted[s] for s in fuels} == {0}
+    assert sum(inserted.values()) == 38
+    assert conn.execute(query, (list(fuels),)).fetchall() == stored
+    # The features do not change with the unit rows.
+    pd.testing.assert_frame_equal(build_features(snapshot(conn), [day], list(GROUPS)), features)
+    units = conn.execute(
+        "SELECT series_id, value FROM observation WHERE series_id = ANY(%s)",
+        (list(admie.UNIT_SERIES),),
+    ).fetchall()
+    sums = dict.fromkeys(fuels, 0.0)
+    fuel_of = {admie.unit_series_id(unit): fuel for unit, fuel in admie.FUEL_BY_UNIT.items()}
+    for series, value in units:
+        sums[fuel_of[series]] += value
+    assert sums == {row[0]: pytest.approx(row[3]) for row in stored}
+
+    downloads = len(responses.calls)
+    again = pipeline.ingest_admie(conn, make_session(), day, end, now=_at(later))
+    assert set(again.values()) == {0}
+    assert len(responses.calls) - downloads == 1  # the listing, no file
+
+
+def test_migration_of_the_unit_series_down_then_up(database: Database) -> None:
+    with psycopg.connect(database.url, autocommit=True) as connection:
+        connection.execute("TRUNCATE observation")
+        for series in ("admie.available_gas", "admie.available_unit.lavrio4"):
+            connection.execute(
+                "INSERT INTO observation VALUES (%s, %s, %s, 1, 1440, %s, %s)",
+                (series, V1, V1, V1, RETRIEVED),
+            )
+    # The unit series.
+    assert database.dbmate("down") == 0
+    with psycopg.connect(database.url) as connection:
+        rows = connection.execute("SELECT series_id FROM observation").fetchall()
+        assert [r[0] for r in rows] == ["admie.available_gas"]
+        ids = {r[0] for r in connection.execute("SELECT id FROM series").fetchall()}
+        assert ids == PUBLISHED_SERIES - set(admie.UNIT_SERIES) | {*SERIES_IDS}
+    assert database.dbmate("up") == 0
+    with psycopg.connect(database.url) as connection:
+        ids = {r[0] for r in connection.execute("SELECT id FROM series").fetchall()}
+        assert ids == {*PUBLISHED_SERIES, *SERIES_IDS}
 
 
 def test_series_missing_from_the_table_is_a_store_error(conn: Conn) -> None:

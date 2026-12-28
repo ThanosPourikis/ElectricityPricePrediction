@@ -68,7 +68,7 @@ _SELECT_NEWEST = "SELECT max(ts_utc) FROM observation WHERE series_id = ANY(%s)"
 _SELECT_VERSIONS = """
 SELECT DISTINCT (ts_utc AT TIME ZONE %s)::date, issued_at
 FROM observation
-WHERE series_id = %s
+WHERE series_id = ANY(%s)
 """
 
 _SELECT_RUNS = """
@@ -219,13 +219,13 @@ def read_known_at_issue(
     return frame
 
 
-def stored_versions(conn: Connection, series_id: str) -> set[tuple[date, datetime]]:
-    """Return the delivery day and ``issued_at`` of every stored file of ``series_id``.
+def stored_versions(conn: Connection, series_ids: Sequence[str]) -> set[tuple[date, datetime]]:
+    """Return the delivery day and ``issued_at`` of every stored file of any of ``series_ids``.
 
     Both are needed: a source can publish the files of several days in the same minute.
     """
-    with _store_errors("stored_versions", series_id), conn.cursor() as cursor:
-        cursor.execute(_SELECT_VERSIONS, (MARKET_TZ.key, series_id))
+    with _store_errors("stored_versions", ", ".join(series_ids)), conn.cursor() as cursor:
+        cursor.execute(_SELECT_VERSIONS, (MARKET_TZ.key, list(series_ids)))
         return {(row[0], row[1]) for row in cursor.fetchall()}
 
 

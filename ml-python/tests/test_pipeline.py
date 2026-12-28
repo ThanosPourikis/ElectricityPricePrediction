@@ -677,7 +677,11 @@ def test_a_series_added_to_a_loaded_category_fetches_the_stored_files_again(
         series: set() if series in new_series else {(REQUIREMENTS_DAY, issued)}
         for series in REQUIREMENT_SERIES
     }
-    monkeypatch.setattr(pipeline, "stored_versions", lambda _conn, series: stored[series])
+    monkeypatch.setattr(
+        pipeline,
+        "stored_versions",
+        lambda _conn, ids: set().union(*(stored[series] for series in ids)),
+    )
     assert REQUIREMENT_SERIES[0] in new_series
     pipeline.ingest_admie(
         _conn(), make_session(), REQUIREMENTS_DAY, date(2025, 10, 2), now=_fixed_clock()
@@ -687,7 +691,7 @@ def test_a_series_added_to_a_loaded_category_fetches_the_stored_files_again(
 
 
 @responses.activate
-def test_availability_is_one_daily_row_per_fuel(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_availability_is_one_daily_row_per_fuel_and_unit(monkeypatch: pytest.MonkeyPatch) -> None:
     writes = Writes()
     monkeypatch.setattr(pipeline, "write_issued", writes)
     _only(monkeypatch, AVAILABILITY)
@@ -698,6 +702,11 @@ def test_availability_is_one_daily_row_per_fuel(monkeypatch: pytest.MonkeyPatch)
     inserted = pipeline.ingest_admie(
         _conn(), make_session(), day, date(2026, 12, 10), _fixed_clock()
     )
-    series = admie.CATEGORIES[AVAILABILITY].series_ids
-    assert inserted == dict.fromkeys(series, 1)
-    assert [(call[0], call[1]) for call in writes.calls] == [(sid, 1) for sid in series]
+    # The file lists 38 units; the others have no row.
+    written = [call[0] for call in writes.calls]
+    assert written[:3] == list(admie.CATEGORIES[AVAILABILITY].series_ids[:3])
+    assert len(written) == len(set(written)) == 3 + 38
+    assert {call[1] for call in writes.calls} == {1}
+    assert inserted == {
+        series: int(series in written) for series in admie.CATEGORIES[AVAILABILITY].series_ids
+    }

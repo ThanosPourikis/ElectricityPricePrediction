@@ -233,6 +233,14 @@ _FUEL_UNITS: Final = {
 FUEL_BY_UNIT: Final = {
     unit: series_id for series_id, units in _FUEL_UNITS.items() for unit in units.split()
 }
+
+
+def unit_series_id(unit: str) -> str:
+    """Return the series of the available capacity of one unit of ``FUEL_BY_UNIT``."""
+    return f"admie.available_unit.{unit.lower()}"
+
+
+UNIT_SERIES: Final = tuple(unit_series_id(unit) for unit in FUEL_BY_UNIT)
 ESTIMATION_HEADER: Final = "Max NetCAP Available Estimation"
 # The header of the availability sheet is in its first rows, the units start below it.
 AVAILABILITY_HEADER_ROWS: Final = 6
@@ -453,11 +461,13 @@ def _availability_layout(sheet: pd.DataFrame) -> tuple[date, int, int]:
 
 
 def parse_availability(raw: bytes, item: ListedFile) -> dict[str, Vintage]:
-    """Parse a unit availability file into the available lignite, gas and hydro capacity.
+    """Parse a unit availability file into the available capacity per fuel and per unit.
 
-    The value is the column "Max NetCAP Available Estimation for <day>", summed over the units of
-    each fuel (``FUEL_BY_UNIT``), one value for the whole delivery day. Raises ``AdmieError`` for
-    a wrong day, a unit that is not in the map, or a blank or non-numeric value.
+    The value is the column "Max NetCAP Available Estimation for <day>", one value for the whole
+    delivery day. It is stored for every unit of the file (``unit_series_id``) and summed over the
+    units of each fuel (``FUEL_BY_UNIT``). A unit that the file does not list has no value.
+    Raises ``AdmieError`` for a wrong day, a unit that is not in the map, or a blank or
+    non-numeric value.
     """
 
     def parse() -> dict[str, Vintage]:
@@ -474,11 +484,14 @@ def parse_availability(raw: bytes, item: ListedFile) -> dict[str, Vintage]:
             raise AdmieError(msg)
         megawatts = _numbers(rows[[column]], units, "availability")[column]
         totals = dict.fromkeys(_FUEL_UNITS, 0.0)
+        by_unit: dict[str, float] = {}
         for unit, value in zip(units, megawatts, strict=True):
             totals[FUEL_BY_UNIT[unit]] += float(value)
+            series_id = unit_series_id(unit)
+            by_unit[series_id] = by_unit.get(series_id, 0.0) + float(value)
         return {
-            series_id: Vintage(item.day, item.published, [daily_point(item.day, total)])
-            for series_id, total in totals.items()
+            series_id: Vintage(item.day, item.published, [daily_point(item.day, megawatt)])
+            for series_id, megawatt in (totals | by_unit).items()
         }
 
     return _guard(item, parse)
@@ -492,6 +505,9 @@ class Category:
     parse: Callable[[bytes, ListedFile], dict[str, Vintage]]
     # Only the versions published before the gate closure are used (the forecasts keep all).
     before_gate: bool
+    # A file is stored if any of these series has it; by default the first of ``series_ids``.
+    # The series of a file are written together, so one that every file holds tells.
+    stored_by: tuple[str, ...] = ()
 
 
 # File category to its series and parser.
@@ -502,9 +518,9 @@ CATEGORIES: Final = {
     "ISP1DayAheadRESForecast": Category(
         (RES_FORECAST_SERIES,), _forecast_parser(RES_FORECAST_SERIES), before_gate=False
     ),
-    # The first series tells which files are stored (``ingest_admie``). A series added to a loaded
-    # category goes first, so a rerun fetches every file once more and writes the new series. The
-    # other series of the file are already stored and insert nothing.
+    # The first series, or those of ``stored_by``, tell which files are stored (``ingest_admie``).
+    # A series added to a loaded category goes there, so a rerun fetches every file once more and
+    # writes the new series. The other series of the file are already stored and insert nothing.
     "ISP1Requirements": Category(
         (
             RES_ISP_SERIES,
@@ -517,7 +533,11 @@ CATEGORIES: Final = {
         parse_requirements,
         before_gate=True,
     ),
+    # A file holds only some units, so any unit series tells that it is stored.
     "ISP1UnitAvailabilities": Category(
-        (LIGNITE_SERIES, GAS_SERIES, HYDRO_SERIES), parse_availability, before_gate=True
+        (LIGNITE_SERIES, GAS_SERIES, HYDRO_SERIES, *UNIT_SERIES),
+        parse_availability,
+        before_gate=True,
+        stored_by=UNIT_SERIES,
     ),
 }
