@@ -83,15 +83,20 @@ docker exec -it "$APP-jobs-1" colab logout      # removes the login
 
 ### Desktop
 
-Set up the desktop as the main README says (the GPU image and the forced command in `authorized_keys`). The key is made on the volume the jobs read, so it is never in a variable, a log or a file of the server's users. Once, with `desktop` replaced by the name of the desktop:
+The key is made on the volume the jobs read, so it is never in a variable, a log or a file of the server's users. Once:
 
 ```sh
 in_secrets() { docker run --rm --user 0 -v "${APP}_jobs-secret:/secret" "$APP-jobs" sh -c "$1"; }
 in_secrets 'ssh-keygen -q -t ed25519 -N "" -C epp-jobs -f /secret/desktop_ssh_key && chmod 644 /secret/desktop_ssh_key && cat /secret/desktop_ssh_key.pub'
-in_secrets 'ssh-keyscan -t ed25519 desktop > /secret/desktop_known_hosts && ssh-keygen -lf /secret/desktop_known_hosts'
 ```
 
-Add the printed public key to the desktop, and compare the fingerprint with the one on the desktop (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`). The key is world-readable on the volume, for the user of the jobs: only the jobs and the login step mount it. Then sync `EPP_FORECAST_SSH_HOST=user@desktop` with `EPP_FORECAST_ON=desktop`, with the same name as in the scan. If the name does not resolve inside a container, use the Tailscale IP address of the desktop in both.
+Start the worker on the desktop with the printed public key, as the main README says (`deploy/desktop`). Then record its host key, with the Tailscale address of the desktop in place of `100.x.y.z`:
+
+```sh
+in_secrets 'ssh-keyscan -p 2222 -t ed25519 100.x.y.z > /secret/desktop_known_hosts && ssh-keygen -lf /secret/desktop_known_hosts'
+```
+
+Compare the fingerprint with the one that `make desktop-up` printed on the desktop. The key is world-readable on the volume, for the user of the jobs: only the jobs and the login step mount it. Then sync `EPP_FORECAST_SSH_HOST=ssh://epp@100.x.y.z:2222` with `EPP_FORECAST_ON=desktop`.
 
 ## Load an existing database
 

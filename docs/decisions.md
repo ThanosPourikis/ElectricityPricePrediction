@@ -717,3 +717,14 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Alternatives: trying both places at once (two GPUs for one forecast, and a race over which is stored); a second setting for the failover (two names for one order).
 - Evidence: tests of each order of failures and of the sum of the time limits.
 - Revisit when: a third remote place is added, or the local forecast needs more than its limit.
+
+### DEC-067: The desktop worker is a container with its own SSH server
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: engineering
+- Context: for `EPP_FORECAST_ON=desktop` the README asked for an SSH server on the desktop and a forced `docker run` in a user's `authorized_keys` (DEC-053). The desktop runs Windows, where that means an administrator installs a system service, and the login belongs to a user of the machine.
+- Decision: `deploy/desktop/` adds `openssh-server` to the GPU image of the jobs. The server runs as the user of the jobs (uid 10001), so nobody else can log in; the root file system is read-only and no capability is left. Every login runs `worker.py` whatever it asks for, with one public key, no password, no terminal and no forwarding. The port is published on the Tailscale address of the desktop only. The host key stays on the volume of the weights. The protocol and the code of the jobs do not change: the host is an `ssh://user@host:port` address.
+- Alternatives: the SSH server of the host (above); an HTTP service (a server, authentication and encryption to write, which SSH has).
+- Evidence: on an RTX 4070 Ti through SSH, one Chronos-2 call took 6 s and one TabPFN-2 call 5 s with made-up inputs, with the same first quantiles as without SSH. A wrong key, another command and port forwarding were refused. Idle it uses 4 MB of memory and no GPU.
+- Revisit when: the container does not come back after a restart of the desktop, because Docker starts before Tailscale has its address.
