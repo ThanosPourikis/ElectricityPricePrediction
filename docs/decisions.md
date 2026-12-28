@@ -511,6 +511,16 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Evidence: `docs/backtests/phase-4-band-and-average.md`. 11 band and 10 point candidates, fixed before scoring, chosen on 2024-07-01 to 2025-12-31: none gains 1% with a Holm-adjusted Diebold-Mariano p below 0.05. The best gain 0.19% of pinball loss (band) and 0.28% of MAE (point).
 - Revisit when: the coverage of the live forecasts stays far from 80% in some hours (then quantile tracking is the first candidate, which covered 79% to 80% in every hour at about the same pinball loss), or a new model comes close to the two members.
 
+### DEC-048: xgboost 3.5.0, which changes the forecasts of the XGBoost variants
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: ml
+- Context: an upgrade of the Python libraries brings `xgboost-cpu` from 3.4.1 to 3.5.0, with `psycopg`, `hypothesis` and `testcontainers`. Only `xgboost-cpu` can change a forecast.
+- Decision: take 3.5.0. The recorded runs of the XGBoost variants stay as they were recorded and are no longer reproduced by a rerun.
+- Evidence: the variants were recomputed on the CPU with the data cut-off of the recorded runs; the baselines on the same days are identical. On the 912 days from 2024-01-01 to 2026-06-30 the MAE of `xgboost` goes from 18.31 to 18.41 EUR/MWh (0.5% worse, Diebold-Mariano p 0.012) and that of `xgboost_henex` stays at 17.85 (p 0.96). On the 181 days of 2026 `xgboost_full` goes from 18.26 to 18.27 (p 0.81). Single quarter-hours move by 2 EUR/MWh on average and at most 67. On 42 days the change was up to 0.48 EUR/MWh in either direction, so a short window does not show it. Version 3.5.0 gives the same forecasts in two runs. No XGBoost variant is in the average that leads the leaderboard.
+- Revisit when: an XGBoost variant is considered for production (then record a new run with this version), or a later release moves the forecasts again.
+
 ### DEC-049: Errors per price regime are reported with thresholds known in advance, and select nothing
 
 - Status: Accepted
