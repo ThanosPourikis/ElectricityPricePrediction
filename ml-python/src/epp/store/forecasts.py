@@ -51,6 +51,19 @@ WHERE r.delivery_day = %s
 ORDER BY r.id, f.ts_utc
 """
 
+_SELECT_RUNS = """
+SELECT id, delivery_day, issue_time, created_at, fallback
+FROM forecast_run WHERE model = %s ORDER BY delivery_day
+"""
+
+_SELECT_SCORES = """
+SELECT r.delivery_day, r.fallback, s.mae, s.naive_mae, s.rmae, s.pinball_loss, s.coverage
+FROM forecast_score s
+JOIN forecast_run r ON r.id = s.run_id
+WHERE r.model = %s
+ORDER BY r.delivery_day
+"""
+
 _UPSERT_SCORE = """
 INSERT INTO forecast_score (run_id, mae, naive_mae, rmae, pinball_loss, coverage)
 VALUES (%s, %s, %s, %s, %s, %s)
@@ -92,6 +105,26 @@ class Score:
     rmae: float | None
     pinball_loss: float
     coverage: float
+
+
+@dataclass(frozen=True)
+class StoredRun:
+    """A stored forecast run, without its values."""
+
+    run_id: int
+    delivery_day: date
+    issue_time: datetime
+    created_at: datetime
+    fallback: bool
+
+
+@dataclass(frozen=True)
+class StoredScore:
+    """The score of the run of one delivery day."""
+
+    delivery_day: date
+    fallback: bool
+    score: Score
 
 
 def _lock_key(model: str, day: date) -> int:
@@ -181,6 +214,28 @@ def read_forecasts(conn: Connection, day: date) -> pd.DataFrame:
     for column in ("created_at", "ts_utc"):
         frame[column] = pd.to_datetime(frame[column], utc=True)
     return frame
+
+
+def read_runs(conn: Connection, model: str) -> list[StoredRun]:
+    """Return the stored runs of ``model``, the earliest delivery day first."""
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(_SELECT_RUNS, (model,))
+            return [StoredRun(*row) for row in cursor.fetchall()]
+    except psycopg.Error as exc:
+        msg = f"read_runs failed for {model}: {type(exc).__name__}: {exc}"
+        raise StoreError(msg) from exc
+
+
+def read_scores(conn: Connection, model: str) -> list[StoredScore]:
+    """Return the stored scores of ``model``, the earliest delivery day first."""
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(_SELECT_SCORES, (model,))
+            return [StoredScore(row[0], row[1], Score(*row[2:])) for row in cursor.fetchall()]
+    except psycopg.Error as exc:
+        msg = f"read_scores failed for {model}: {type(exc).__name__}: {exc}"
+        raise StoreError(msg) from exc
 
 
 def upsert_scores(conn: Connection, scores: Mapping[int, Score]) -> None:

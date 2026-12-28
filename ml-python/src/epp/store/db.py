@@ -1,11 +1,13 @@
 """Database connection."""
 
+from collections.abc import Generator
+from contextlib import contextmanager
 from typing import Any
 
 import psycopg
 
 from epp.config import Settings
-from epp.errors import DatabaseConnectionError, MissingSettingError
+from epp.errors import DatabaseConnectionError, MissingSettingError, StoreError
 
 
 def connect(settings: Settings) -> psycopg.Connection[tuple[Any, ...]]:
@@ -25,3 +27,19 @@ def connect(settings: Settings) -> psycopg.Connection[tuple[Any, ...]]:
             "and digits only in the password) and that the database is running"
         )
         raise DatabaseConnectionError(msg) from None
+
+
+@contextmanager
+def consistent_read(conn: psycopg.Connection[tuple[Any, ...]]) -> Generator[None]:
+    """Run the block in one read-only transaction that sees a single state of the database.
+
+    Repeatable read: every query sees what was committed before the first one, so a job that
+    writes meanwhile cannot mix states. ``conn`` must not be in a transaction already.
+    """
+    try:
+        with conn.transaction():
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            yield
+    except psycopg.Error as exc:
+        msg = f"the read transaction failed: {type(exc).__name__}: {exc}"
+        raise StoreError(msg) from exc

@@ -16,6 +16,7 @@ from epp.ingest.openmeteo import OpenMeteoClient
 from epp.ingest.pipeline import ingest_admie, ingest_henex, ingest_openmeteo
 from epp.ingest.ratelimit import HostLimits, RateBudgetExhaustedError
 from epp.ingest.web import make_session
+from epp.jobs.export import run_export
 from epp.jobs.forecast import MODELS as FORECAST_MODELS
 from epp.jobs.forecast import run_forecast
 from epp.jobs.score import run_score
@@ -89,6 +90,20 @@ def _build_parser() -> argparse.ArgumentParser:
     forecast.add_argument("--model", choices=FORECAST_MODELS, required=True)
     score = subparsers.add_parser("score", help="score the stored forecasts of a delivery day")
     score.add_argument("--day", type=_iso_date, required=True, help="delivery day")
+    export = subparsers.add_parser("export", help="write the JSON files of the website")
+    export.add_argument("--output", type=Path, required=True, help="directory of the files")
+    export.add_argument(
+        "--with-actuals",
+        action="store_true",
+        help="include actual prices (only where the HEnEx terms allow publishing them)",
+    )
+    export.add_argument(
+        "--leaderboard-run",
+        type=Path,
+        action="append",
+        default=[],
+        help="folder of an epp backtest run for leaderboard.json (repeatable)",
+    )
     return parser
 
 
@@ -145,13 +160,20 @@ def _run_report(settings: Settings, runs: Sequence[Path]) -> int:
 
 
 def _run_job(settings: Settings, args: argparse.Namespace) -> int:
-    """Run the daily job ``forecast`` or ``score``. Returns the exit code."""
+    """Run the daily job ``forecast``, ``score`` or ``export``. Returns the exit code."""
     try:
         with connect(settings) as conn:
             if args.command == "forecast":
                 run_forecast(conn, args.day, args.model)
-            else:
+            elif args.command == "score":
                 run_score(conn, args.day)
+            else:
+                run_export(
+                    conn,
+                    args.output,
+                    with_actuals=args.with_actuals,
+                    leaderboard_runs=args.leaderboard_run,
+                )
     except EppError:
         logger.exception("%s failed", args.command)
         return 1
@@ -194,7 +216,7 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911 (one return
     if args.command == "report":
         return _run_report(settings, args.runs)
 
-    if args.command in ("forecast", "score"):
+    if args.command in ("forecast", "score", "export"):
         return _run_job(settings, args)
 
     parser.print_help()

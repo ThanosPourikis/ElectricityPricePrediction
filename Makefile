@@ -22,7 +22,7 @@ ifeq ($(filter $(TORCH),cpu gpu),)
 $(error TORCH must be cpu or gpu, not "$(TORCH)")
 endif
 
-.PHONY: help setup lint fmt test test-integration test-live audit lint-workflows verify migrate ingest backtest report forecast score site-setup site-lint site-test site-build \
+.PHONY: help setup lint fmt test test-integration test-live audit lint-workflows verify migrate ingest backtest report forecast score export site-setup site-lint site-test site-build \
 	site-smoke site-audit site-serve site-serve-down web-up web-down \
 	backup restore-check
 
@@ -128,6 +128,11 @@ score: ## Score the forecasts of a delivery day: make score DAY=YYYY-MM-DD
 	@test -n "$(DAY)" || { echo "DAY is required, e.g. DAY=2025-10-25"; exit 1; }
 	@$(MAKE) --no-print-directory migrate
 	$(RUN) epp score --day $(DAY)
+
+export: ## Write the website JSON: make export OUTPUT=DIR [WITH_ACTUALS=1] [LEADERBOARD_RUNS="DIR ..."]
+	@test -n "$(OUTPUT)" || { echo "OUTPUT is required, e.g. OUTPUT=data/site"; exit 1; }
+	@$(MAKE) --no-print-directory migrate
+	$(RUN) epp export --output "$(abspath $(OUTPUT))" $(if $(filter 1,$(WITH_ACTUALS)),--with-actuals) $(foreach run,$(LEADERBOARD_RUNS),--leaderboard-run "$(abspath $(run))")
 
 backtest: START ?= 2024-01-01
 backtest: END ?= 2026-07-01

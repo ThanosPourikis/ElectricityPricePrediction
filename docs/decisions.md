@@ -509,3 +509,33 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Decision: the band is not recalibrated, no member is added to the average and no weights are fitted.
 - Evidence: `docs/backtests/phase-4-band-and-average.md`. 11 band and 10 point candidates, fixed before scoring, chosen on 2024-07-01 to 2025-12-31: none gains 1% with a Holm-adjusted Diebold-Mariano p below 0.05. The best gain 0.19% of pinball loss (band) and 0.28% of MAE (point).
 - Revisit when: the coverage of the live forecasts stays far from 80% in some hours (then quantile tracking is the first candidate, which covered 79% to 80% in every hour at about the same pinball loss), or a new model comes close to the two members.
+
+### DEC-055: The website export: four checked JSON files, one model, replaced file by file
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: engineering
+- Context: the site is static and reads only JSON (DEC-014), and a half-written or wrong file must not reach it.
+- Decision: `epp export` reads everything in one REPEATABLE READ, READ ONLY transaction and checks each document against `schemas/` with jsonschema (format checks on), and also the quarter-hours of each Brussels day, the order of the band and the order of the days. Only then it writes temporary files in the output directory (mode 0644) and renames them. Each rename is atomic, the set is not: a reader between two renames, or after one that failed, sees an old and a new file. It exports one model (`average_full`, provisional), the last 14 delivery days with a forecast and all its live scores. An empty database gives valid empty files.
+- Evidence: integration tests for both clock changes, a fallback day, an empty database, a failing check that leaves the old files and a concurrent write. Without the format extra jsonschema does not check `date-time` (https://python-jsonschema.readthedocs.io/en/stable/validate/#validating-formats). A separate review read the files 1,821 times while two exports ran at once, and all were valid.
+- Revisit when: Phase 4 picks the model, or a reader must see all files change at once (then swap a directory).
+
+### DEC-056: Real prices are exported only on request and only for live days
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: data
+- Context: the HEnEx terms prohibit republishing their prices. The P50 of a fallback forecast is the EPF naive forecast, a copy of the price of D-1 or D-7. Real prices next to a forecast made afterwards would be an unofficial look at the holdout (DEC-021), which `epp score` refuses.
+- Decision: without `--with-actuals` no actual price is written and fallback days are left out of `forecasts.json` (they stay in the status and the scores). With it, actual prices and fallback days are written for live days only, and the command logs a warning.
+- Evidence: tests that no exported number equals a stored price without the flag, and that a day made after its gate closure has no actual price and, if it is a fallback, is not exported. The daily scores do not give a price back: only the mean price of a day follows from them, and only when every price is on one side of the forecast (1 of 181 days in the backtest of 2026), which a reader cannot see.
+- Revisit when: the maintainer settles what the public site may show under the HEnEx terms.
+
+### DEC-057: The leaderboard file comes from named backtest runs
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: ml
+- Context: the forecasts of a backtest are in its run folder, not in Postgres, and change only when a backtest does.
+- Decision: `epp export --leaderboard-run DIR` (repeatable) merges the runs with the code of `epp report` and scores the common days from 2025-11-01, which the pretrained weights cannot have seen. Without the option `leaderboard.json` is left as it is.
+- Evidence: an integration test with two run folders. For the five long runs all 15 rows equal the recorded leaderboard.
+- Revisit when: backtest forecasts are stored in the database, or the scheduler has to refresh the leaderboard.
