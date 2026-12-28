@@ -6,6 +6,38 @@ New here? [How it works](docs/how-it-works.md) explains what has been built, in 
 
 The original 2021 thesis code and results are at tag [`1.0.0`](https://github.com/ThanosPourikis/ElectricityPricePrediction/tree/1.0.0).
 
+## Results
+
+Mean absolute error (MAE) of the forecasts issued at 10:00 Athens time on the day before, for the 181 delivery days from 2026-01-01 to 2026-06-30:
+
+| Forecast | MAE (EUR/MWh) | against the simple rule |
+|---|---|---|
+| `average_full` (mean of Chronos-2 and TabPFN-2) | 15.82 | 36% lower |
+| TabPFN-2, all inputs | 16.05 | 35% lower |
+| Chronos-2 | 17.16 | 31% lower |
+| LightGBM, all inputs | 18.15 | 27% lower |
+| LEAR (the usual benchmark) | 19.48 | 21% lower |
+| EPF naive (the simple rule: repeat an earlier day) | 24.77 | |
+
+The full tables, with the bands and the significance tests, are in the [leaderboard of 2026](docs/backtests/phase-4-leaderboard-2026.md) and of [2024-01-01 to 2026-06-30](docs/backtests/phase-4-leaderboard.md). These days were used to compare the models, so the numbers can be slightly optimistic. The days from 2026-07-01 are kept for one final test, which has not been run.
+
+### Next to the 2021 thesis
+
+The MAE that the thesis reported in October 2021, in EUR/MWh, from its [screenshots](https://github.com/ThanosPourikis/ElectricityPricePrediction/tree/1.0.0/static):
+
+| 2021 model | validation | test (the last 7 days) |
+|---|---|---|
+| Linear | 9.5 | 38.9 |
+| KNN | 6.2 | 32.2 |
+| XGBoost | 5.4 | 42.0 |
+| LSTM | 10.2 | 27.6 |
+| Hybrid LSTM | 6.3 | 42.3 |
+
+- **The validation numbers are not forecast errors.** The split was random, so the hours used for validation lie between hours the model was trained on. On the 7 days after the training data the same models missed by three to eight times as much.
+- **The test numbers cannot be compared with ours either:** one week against 181 days, another price level (autumn 2021 was the start of the energy crisis), hourly prices against 15-minute ones, and no simple rule scored on the same week.
+
+What changed is the method: every forecast now uses only what was known when it was issued, the models that we train are refitted as time moves on, and every score stands next to a simple rule on the same days.
+
 ## Quickstart
 
 Develop inside WSL (Ubuntu) or on Linux or macOS. Prerequisites: `make` and [uv](https://docs.astral.sh/uv/). LightGBM also needs the OpenMP runtime on Linux (`sudo apt install libgomp1`). Run `make` to list the recipes.
