@@ -82,7 +82,7 @@ def database() -> Iterator[Database]:
 
             def dbmate(command: str) -> int:
                 runner = (
-                    DockerContainer(_compose_image("ghcr.io/amacneil/dbmate:"))
+                    DockerContainer(_compose_image("amacneil/dbmate:"))
                     .with_network(network)
                     .with_env(
                         "DATABASE_URL",

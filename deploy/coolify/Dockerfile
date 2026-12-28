@@ -1,6 +1,6 @@
 # The one-shot services of docker-compose.yaml in this folder, which have the files that
 # deploy/docker-compose.yml mounts from the checkout. The images are those of that file.
-FROM ghcr.io/amacneil/dbmate:2.39.0@sha256:cf738768465232029c7f74bf0512f8e7d3a50e074ee59dcdc36843b5916b46a4 AS migrate
+FROM amacneil/dbmate:2.39.0@sha256:cf738768465232029c7f74bf0512f8e7d3a50e074ee59dcdc36843b5916b46a4 AS migrate
 COPY db /db
 
 # /secret takes the volume of the jobs' password: an empty volume copies this owner.
