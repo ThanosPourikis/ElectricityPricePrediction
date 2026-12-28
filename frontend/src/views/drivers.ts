@@ -2,7 +2,7 @@
 import { extent } from "d3-array";
 
 import { color, panel, type Spec } from "../charts/panel.ts";
-import { load, type Forecasts, type Values } from "../data.ts";
+import { type Day, type Values } from "../data.ts";
 import { choices, h, press, select } from "../dom.ts";
 import { number, price, unitName } from "../format.ts";
 import { across, combine, dayCount, delivery, DETAIL_DAYS, fit, lastDays, type Dates } from "../logic.ts";
@@ -10,7 +10,7 @@ import { athensHour, athensStamp } from "../time.ts";
 import { datePicker } from "./dates.ts";
 import { CITIES, VARIABLES, weatherId } from "./inputs.ts";
 import { flag, intro, notShown } from "./parts.ts";
-import { clip, market, monthsOf, type Stretch } from "./stretch.ts";
+import { clip, market, monthsOf, type Stretch, storedDays } from "./stretch.ts";
 
 interface Input {
   id: string;
@@ -224,12 +224,12 @@ function ranking(data: Data): Spec {
 }
 
 /** The price of a stretch of days, or without it our own forecasts at the same times. */
-function dataOf(stretch: Stretch, forecasts: Forecasts | undefined): Data {
+function dataOf(stretch: Stretch, forecasts: readonly Day[] | undefined): Data {
   const { at } = stretch;
   const inputs = inputsOf(stretch);
   const real = stretch.series["henex.day_ahead_price"]?.values;
   if (real) return { at, price: real, what: "price", inputs };
-  const p50 = new Map(forecasts?.days.flatMap((d) => d.points.map((p) => [Date.parse(p.ts), p.p50])));
+  const p50 = new Map(forecasts?.flatMap((d) => d.points.map((p) => [Date.parse(p.ts), p.p50])));
   return { at, price: at.map((ms) => p50.get(ms) ?? null), what: "forecast price", inputs };
 }
 
@@ -252,8 +252,7 @@ export async function drivers(root: HTMLElement): Promise<void> {
   const [first] = source.days;
   const recent = await source.read(monthsOf(lastDays(source.days, Math.max(...SPANS.map((s) => s.value))), source.days));
   const hasPrice = recent.series["henex.day_ahead_price"] !== undefined;
-  const loaded = hasPrice ? undefined : await load("forecasts");
-  const forecasts = loaded?.ok ? loaded.data : undefined;
+  const forecasts = hasPrice ? undefined : await storedDays();
   const whole = dataOf(recent, forecasts);
   // The days with a price: the rest has nothing to set against an input.
   const priced = whole.price.findLastIndex((v) => v !== null);

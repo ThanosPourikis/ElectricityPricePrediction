@@ -46,7 +46,7 @@ def test_a_document_that_does_not_fit_is_refused(change: dict[str, object]) -> N
 @pytest.mark.parametrize("days", [["2026-10-27", "2026-10-26"], ["2026-10-26", "2026-10-26"]])
 def test_days_out_of_order_or_twice_are_refused(days: list[str]) -> None:
     with pytest.raises(export.ExportError, match="order"):
-        export._check_days("forecasts.json", days)
+        export._check_days("status.json", days)
 
 
 def test_the_files_are_readable_by_others_and_replaced(tmp_path: Path) -> None:
@@ -132,7 +132,8 @@ def test_numbers_are_rounded_and_whole_ones_have_no_decimals() -> None:
 
 
 _PRICED = {"market-daily", "model-epf_naive-2025", "model-lear-2025", "models-index"}
-_OLD = {"model-lear", "market-2020-01"}
+# An older layout, and a live file that this run does not write.
+_OLD = {"model-lear", "market-2020-01", "forecasts", "live-chronos-2025"}
 
 
 @pytest.mark.parametrize(
@@ -160,11 +161,14 @@ def test_the_stale_files(
         "model-lear-2025": '{"actual":[1]}',
         "model-ridge-2025": "{}",
         "model-written-2025": "{}",
+        "forecasts": "{}",
+        "live-chronos-2025": "{}",
+        "live-written-2025": "{}",
     }.items():
         (tmp_path / f"{name}.json").write_text(text)
     found = export._stale(
         tmp_path,
-        {"model-written-2025": ""},
+        {"model-written-2025": "", "live-written-2025": ""},
         ["2025-01"],
         with_actuals=with_actuals,
         all_models=all_models,

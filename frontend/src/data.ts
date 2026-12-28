@@ -1,8 +1,9 @@
 // The exported JSON: its types (mirroring schemas/) and loading with validation.
 import { Validator, type Schema } from "@cfworker/json-schema";
 
-import forecastsSchema from "../../schemas/forecasts.schema.json";
 import leaderboardSchema from "../../schemas/leaderboard.schema.json";
+import liveIndexSchema from "../../schemas/live-index.schema.json";
+import liveSchema from "../../schemas/live.schema.json";
 import marketDailySchema from "../../schemas/market-daily.schema.json";
 import marketMonthsSchema from "../../schemas/market-months.schema.json";
 import marketRecentSchema from "../../schemas/market-recent.schema.json";
@@ -23,10 +24,9 @@ export interface Point {
   p10: number;
   p50: number;
   p90: number;
-  actual?: number;
 }
 
-export interface Day {
+export interface LiveDay {
   day: string;
   /** The information cut-off. */
   issued_at: string;
@@ -35,12 +35,35 @@ export interface Day {
   /** Stored before the prices of the day were published. */
   live: boolean;
   fallback: boolean;
+}
+
+/** A day of the stored forecasts with its quarter-hours, as `liveDays` reads it from the files. */
+export interface Day extends LiveDay {
   points: Point[];
 }
 
-export interface Forecasts extends Document {
+/** The stored forecasts of one model in one year: value i starts step_minutes times i after start. */
+export interface LiveForecasts extends Document {
   model: string;
-  days: Day[];
+  year: number;
+  start: string;
+  step_minutes: 15;
+  days: LiveDay[];
+  p10: Values;
+  p50: Values;
+  p90: Values;
+  /** Only on the days made in advance. */
+  actual?: Values;
+}
+
+export interface LiveEntry {
+  first_day: string;
+  last_day: string;
+  years: number[];
+}
+
+export interface LiveIndex extends Document {
+  models: Partial<Record<string, LiveEntry>>;
 }
 
 export interface Score {
@@ -170,7 +193,8 @@ export interface ModelErrors extends Document {
 }
 
 interface Files {
-  forecasts: Forecasts;
+  live: LiveForecasts;
+  "live-index": LiveIndex;
   scores: Scores;
   leaderboard: Leaderboard;
   status: Status;
@@ -184,7 +208,8 @@ interface Files {
 }
 
 export const schemas: Record<keyof Files, unknown> = {
-  forecasts: forecastsSchema,
+  live: liveSchema,
+  "live-index": liveIndexSchema,
   scores: scoresSchema,
   leaderboard: leaderboardSchema,
   status: statusSchema,
@@ -244,11 +269,14 @@ function once<K extends keyof Files>(name: K, file: string): Promise<Loaded<File
 }
 
 /** Load a file once per visit and check it against its schema. */
-export const load = <K extends Exclude<keyof Files, "model">>(name: K): Promise<Loaded<Files[K]>> =>
+export const load = <K extends Exclude<keyof Files, "model" | "live">>(name: K): Promise<Loaded<Files[K]>> =>
   once(name, name);
 
 export const loadModel = (model: string, year: number): Promise<Loaded<ModelForecasts>> =>
   once("model", `model-${model}-${year}`);
+
+export const loadLive = (model: string, year: number): Promise<Loaded<LiveForecasts>> =>
+  once("live", `live-${model}-${year}`);
 
 /** The market series of one month, in the format of market-recent. */
 export const loadMonth = (month: string): Promise<Loaded<MarketRecent>> =>

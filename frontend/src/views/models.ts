@@ -319,7 +319,7 @@ export async function models(root: HTMLElement): Promise<void> {
               h(
                 "p",
                 { class: "note why" },
-                `${modelName(m.model)}: ${whyEmpty(range, entries?.models[m.model], false, "average_full")}`,
+                `${modelName(m.model)}: ${whyEmpty(range, entries?.models[m.model], undefined)}`,
               ),
             )),
     );
@@ -350,7 +350,12 @@ export async function models(root: HTMLElement): Promise<void> {
   }
 
   const chips = modelChips(names, chosen, () => void draw());
-  const elsewhere = h("p", { class: "note why" }, link, ".");
+  const elsewhere = h(
+    "p",
+    { class: "note why" },
+    link,
+    ". This page is the backtest; the scores of the forecasts made in advance are below that chart.",
+  );
   const covered =
     `The chart of each day covers ${monthName(bounds[0])} to ${monthName(bounds[1])}. ` +
     `The charts below it and the table are of ${dayLong(window[0])} to ${dayLong(window[1])}.`;

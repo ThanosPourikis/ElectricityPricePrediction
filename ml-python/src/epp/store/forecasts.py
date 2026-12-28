@@ -52,6 +52,16 @@ WHERE r.delivery_day = %s
 ORDER BY r.id, f.ts_utc
 """
 
+_SELECT_MODELS = "SELECT DISTINCT model FROM forecast_run ORDER BY model"
+
+_SELECT_MODEL_FORECASTS = """
+SELECT r.id, f.ts_utc, f.p10, f.p50, f.p90
+FROM forecast_run r
+JOIN forecast f ON f.run_id = r.id
+WHERE r.model = %s
+ORDER BY f.ts_utc
+"""
+
 _SELECT_RUNS = """
 SELECT id, delivery_day, issue_time, created_at, fallback
 FROM forecast_run WHERE model = %s ORDER BY delivery_day
@@ -244,6 +254,35 @@ def read_forecasts(conn: Connection, day: date) -> pd.DataFrame:
         raise StoreError(msg) from exc
     for column in ("created_at", "ts_utc"):
         frame[column] = pd.to_datetime(frame[column], utc=True)
+    return frame
+
+
+def read_models(conn: Connection) -> list[str]:
+    """Return the models that have a stored forecast run, in order of name."""
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(_SELECT_MODELS)
+            return [str(row[0]) for row in cursor.fetchall()]
+    except psycopg.Error as exc:
+        msg = f"read_models failed: {type(exc).__name__}: {exc}"
+        raise StoreError(msg) from exc
+
+
+def read_model_forecasts(conn: Connection, model: str) -> pd.DataFrame:
+    """Return every stored forecast value of ``model``, the earliest quarter-hour first.
+
+    Columns: ``run_id``, ``ts_utc``, ``p10``, ``p50`` and ``p90``.
+    """
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(_SELECT_MODEL_FORECASTS, (model,))
+            frame = pd.DataFrame(
+                cursor.fetchall(), columns=["run_id", "ts_utc", "p10", "p50", "p90"]
+            )
+    except psycopg.Error as exc:
+        msg = f"read_model_forecasts failed for {model}: {type(exc).__name__}: {exc}"
+        raise StoreError(msg) from exc
+    frame["ts_utc"] = pd.to_datetime(frame["ts_utc"], utc=True)
     return frame
 
 

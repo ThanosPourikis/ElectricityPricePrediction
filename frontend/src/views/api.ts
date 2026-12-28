@@ -1,7 +1,8 @@
 // The data files of the site, for a reader who wants to use them. The fields are read from the
 // JSON Schemas of the files, so this page cannot fall behind them.
-import forecastsUrl from "../../../schemas/forecasts.schema.json?url&no-inline";
 import leaderboardUrl from "../../../schemas/leaderboard.schema.json?url&no-inline";
+import liveIndexUrl from "../../../schemas/live-index.schema.json?url&no-inline";
+import liveUrl from "../../../schemas/live.schema.json?url&no-inline";
 import marketDailyUrl from "../../../schemas/market-daily.schema.json?url&no-inline";
 import marketMonthsUrl from "../../../schemas/market-months.schema.json?url&no-inline";
 import marketRecentUrl from "../../../schemas/market-recent.schema.json?url&no-inline";
@@ -28,13 +29,20 @@ interface File {
 const PRICES = "Prices in EUR/MWh.";
 
 async function files(): Promise<File[]> {
-  const [months, index] = await Promise.all([load("market-months"), load("models-index")]);
+  const [months, index, liveIndex] = await Promise.all([
+    load("market-months"),
+    load("models-index"),
+    load("live-index"),
+  ]);
+  const [liveModel, liveEntry] = (liveIndex.ok ? Object.entries(liveIndex.data.models)[0] : undefined) ?? [];
+  const liveExample = `live-${liveModel ?? "average_full"}-${liveEntry?.years.at(-1) ?? 2026}.json`;
   const month = (months.ok ? months.data.months.at(-1) : undefined) ?? "2026-01";
   const [model, entry] = (index.ok ? Object.entries(index.data.models)[0] : undefined) ?? [];
   const example = `model-${model ?? "lear"}-${entry?.years.at(-1) ?? 2026}.json`;
   const series = "Each series names its unit: EUR/MWh for prices, MW for power, and the units of the weather.";
   return [
-    { name: "forecasts.json", schema: "forecasts", url: forecastsUrl, units: PRICES },
+    { name: "live-index.json", schema: "live-index", url: liveIndexUrl, units: "Delivery days." },
+    { name: "live-<name>-<year>.json", schema: "live", url: liveUrl, units: PRICES, example: liveExample },
     { name: "scores.json", schema: "scores", url: scoresUrl, units: "Errors in EUR/MWh, coverage in percent." },
     { name: "status.json", schema: "status", url: statusUrl, units: "Times only." },
     { name: "market-recent.json", schema: "market-recent", url: marketRecentUrl, units: series },

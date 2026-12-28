@@ -6,10 +6,13 @@ import { linearRegression, sampleCorrelation } from "simple-statistics";
 import {
   SOURCES,
   type Day,
+  type LiveEntry,
+  type LiveForecasts,
   type MarketDaily,
   type MarketRecent,
   type ModelEntry,
   type ModelForecasts,
+  type Point,
   type Row,
   type Score,
   type SeriesMap,
@@ -20,11 +23,12 @@ import { athensHour, athensOffset, DAY_MS, dayLong, HOUR_MS, QUARTER_MS, startOf
 
 // The jobs run daily, so data older than a day and a half means a run was missed.
 export const STALE_AFTER_HOURS = 36;
-export const RECENT_SCORE_DAYS = 14;
 /** From this day only live forecasts are drawn (the holdout rule, DEC-021). */
 export const HOLDOUT = "2026-07-01";
 /** The most days that a chart draws every 15 minutes (DEC-063). */
 export const DETAIL_DAYS = 92;
+/** The model that the daily run is for: the status is about it, and it is chosen at first. */
+export const DAILY_MODEL = "average_full";
 /** An hour in quarter-hours: the shortest stretch that "cheapest" and "most expensive" name. */
 export const WINDOW_POINTS = 4;
 /** Hours this close in mean price count as practically the same: 7.5 EUR/MWh is 0.75 c/kWh. */
@@ -91,34 +95,41 @@ export function extremeWindows(day: { points: readonly { p50: number }[] }): { l
 export const oldestFirst = (days: readonly Day[]): Day[] =>
   [...days].sort((a, b) => a.day.localeCompare(b.day));
 
-export function recentScores(scores: readonly Score[]): Score[] {
-  const days = [...new Set(scores.map((score) => score.day))].sort().reverse();
-  const recent = new Set(days.slice(0, RECENT_SCORE_DAYS));
-  return scores
-    .filter((score) => recent.has(score.day))
-    .sort((a, b) => b.day.localeCompare(a.day) || a.model.localeCompare(b.model));
-}
-
-export interface Accuracy {
+export interface LiveRow {
   model: string;
-  /** Newest first. */
-  days: Score[];
   mae: number;
+  pinball_loss: number;
   coverage: number;
+  /** How many of the days a simple rule forecast, because the model could not run. */
+  fallbacks: number;
 }
 
-/** The recent record of `preferred`, or of the first model if it has no scores. */
-export function accuracy(scores: readonly Score[], preferred?: string): Accuracy | undefined {
-  const recent = recentScores(scores);
-  const model = recent.some((s) => s.model === preferred) ? preferred : recent[0]?.model;
-  if (model === undefined) return undefined;
-  const days = recent.filter((s) => s.model === model);
-  return {
-    model,
-    days,
-    mae: mean(days, (s) => s.mae) ?? 0,
-    coverage: mean(days, (s) => s.coverage) ?? 0,
-  };
+/**
+ * The models on live days, the closest first, over the days on which every one of them was scored,
+ * so that they are compared on the same days.
+ */
+export function liveRanking(scores: readonly Score[]): { days: string[]; rows: LiveRow[] } {
+  const models = new Map<string, Map<string, Score>>();
+  for (const score of scores) {
+    let days = models.get(score.model);
+    if (!days) models.set(score.model, (days = new Map<string, Score>()));
+    days.set(score.day, score);
+  }
+  const days = [...new Set(scores.map((score) => score.day))]
+    .sort()
+    .filter((day) => [...models.values()].every((scored) => scored.has(day)));
+  if (days.length === 0) return { days, rows: [] };
+  const rows = [...models].map(([model, scored]): LiveRow => {
+    const common = days.flatMap((day) => scored.get(day) ?? []);
+    return {
+      model,
+      mae: mean(common, (s) => s.mae) ?? 0,
+      pinball_loss: mean(common, (s) => s.pinball_loss) ?? 0,
+      coverage: mean(common, (s) => s.coverage) ?? 0,
+      fallbacks: common.filter((s) => s.fallback).length,
+    };
+  });
+  return { days, rows: rows.sort((a, b) => a.mae - b.mae) };
 }
 
 export const byMae = (rows: readonly Row[]): Row[] => [...rows].sort((a, b) => a.mae - b.mae);
@@ -365,7 +376,8 @@ export function dailyMiss(at: readonly number[], forecast: Values, actual: Value
   return new Map([...days].map(([day, misses]) => [day, mean(misses) ?? 0]));
 }
 
-export interface LatestDay {
+/** A stored forecast day of a model on an axis of times. */
+export interface LineDay {
   day: Day;
   /** First and last position of the day. */
   from: number;
@@ -382,22 +394,44 @@ export interface ModelLine {
   p90: Values;
   /** Positions of the days whose forecast is not drawn. */
   hidden: boolean[];
+  /** The days of the stored forecasts, the backtest aside. */
+  days: LineDay[];
 }
 
-/** The real price, the backtest and the live forecasts on one axis of times. */
+/** The real price, the backtest and the stored forecasts on one axis of times. */
 export interface History {
   at: number[];
   actual: Values;
   lines: ModelLine[];
-  /** The days that have a forecast in the file of the daily forecasts. */
-  days: LatestDay[];
+  /** Where the days of the stored forecasts begin, in order. */
+  starts: number[];
 }
 
+type Stepped = Pick<ModelForecasts, "start" | "step_minutes" | "p50">;
+
 /** The instants of the values of a model file. */
-export const fileTimes = ({ start, step_minutes, p50 }: ModelForecasts): number[] => {
+export const fileTimes = ({ start, step_minutes, p50 }: Stepped): number[] => {
   const first = Date.parse(start);
   return p50.map((_, i) => first + i * step_minutes * 60_000);
 };
+
+/** The days of a model's live files in a range, each with the values of its quarter-hours. */
+export function liveDays(files: readonly LiveForecasts[], [from, to]: Dates): Day[] {
+  return files.flatMap((file) => {
+    const points = new Map<string, Point[]>();
+    for (const [i, ms] of fileTimes(file).entries()) {
+      const [p10, p50, p90] = [file.p10[i] ?? null, file.p50[i] ?? null, file.p90[i] ?? null];
+      if (p10 === null || p50 === null || p90 === null) continue;
+      const { day } = delivery(ms);
+      let found = points.get(day);
+      if (!found) points.set(day, (found = []));
+      found.push({ ts: new Date(ms).toISOString(), p10, p50, p90 });
+    }
+    return file.days
+      .filter(({ day }) => day >= from && day <= to)
+      .map((day) => ({ ...day, points: points.get(day.day) ?? [] }));
+  });
+}
 
 /** The values of yearly model files at the given instants; null where no file has one. */
 function onTimes(at: readonly number[], files: readonly ModelForecasts[], key: "p10" | "p50" | "p90"): Values {
@@ -416,39 +450,46 @@ function onTimes(at: readonly number[], files: readonly ModelForecasts[], key: "
 }
 
 /**
- * One line per model on the times of the market and of the daily forecasts. Backtest forecasts stop
- * before the holdout. Where there is a real price, a daily forecast that was not made in advance is
- * left out (the holdout rule, DEC-021); without one every daily forecast is there.
+ * One line per model on the times of the market and of the stored forecasts. Backtest forecasts stop
+ * before the holdout. Where there is a real price, a stored forecast that was not made in advance is
+ * left out (the holdout rule, DEC-021); without one every stored forecast is there.
  */
 export function history(
   times_: readonly number[],
   actual: Values | undefined,
-  live: { model: string; days: readonly Day[] } | undefined,
-  models: readonly { model: string; files: readonly ModelForecasts[] }[],
+  models: readonly { model: string; files: readonly ModelForecasts[]; live: readonly Day[] }[],
 ): History {
-  const ordered = oldestFirst(live?.days ?? []);
   const real = new Map(times_.map((ms, i) => [ms, actual?.[i] ?? null]));
-  const stamps = new Set([...times_, ...ordered.flatMap(times)]);
+  const stamps = new Set([...times_, ...models.flatMap((m) => m.live.flatMap(times))]);
   const { at } = withGaps([...stamps].sort((a, b) => a - b));
   const where = new Map(at.map((ms, i) => [ms, i]));
   const held = at.map((ms) => delivery(ms).day >= HOLDOUT);
-  const lines = models.map(({ model, files }): ModelLine => {
+  const lines = models.map(({ model, files, live }): ModelLine => {
     const backtest = (key: "p10" | "p50" | "p90") => onTimes(at, files, key).map((v, i) => (held[i] ? null : v));
-    return { model, p10: backtest("p10"), p50: backtest("p50"), p90: backtest("p90"), hidden: at.map(() => false) };
+    const line = {
+      model,
+      p10: backtest("p10"),
+      p50: backtest("p50"),
+      p90: backtest("p90"),
+      hidden: at.map(() => false),
+    };
+    const days = oldestFirst(live).map((day): LineDay => {
+      const priceOnly = actual !== undefined && !day.live;
+      const positions = times(day).map((ms) => where.get(ms) ?? 0);
+      for (const [i, k] of positions.entries()) {
+        const point = day.points[i];
+        if (!point) continue;
+        if (priceOnly) line.hidden[k] = line.p50[k] === null;
+        else [line.p10[k], line.p50[k], line.p90[k]] = [point.p10, point.p50, point.p90];
+      }
+      return { day, from: positions[0] ?? 0, to: positions.at(-1) ?? 0, priceOnly };
+    });
+    return { ...line, days };
   });
-  const own = lines.find((line) => line.model === live?.model);
-  const days = ordered.map((day): LatestDay => {
-    const priceOnly = actual !== undefined && !day.live;
-    const positions = times(day).map((ms) => where.get(ms) ?? 0);
-    for (const [i, k] of positions.entries()) {
-      const point = day.points[i];
-      if (!own || !point) continue;
-      if (priceOnly) own.hidden[k] = own.p50[k] === null;
-      else [own.p10[k], own.p50[k], own.p90[k]] = [point.p10, point.p50, point.p90];
-    }
-    return { day, from: positions[0] ?? 0, to: positions.at(-1) ?? 0, priceOnly };
-  });
-  return { at, actual: at.map((ms) => real.get(ms) ?? null), lines, days };
+  const starts = [...new Set(lines.flatMap((line) => line.days.map((day) => day.from)))]
+    .sort((a, b) => a - b)
+    .map((i) => at[i] ?? 0);
+  return { at, actual: at.map((ms) => real.get(ms) ?? null), lines, starts };
 }
 
 /** The mean forecast of each delivery day of a model, from its backtest files and the daily forecasts. */
@@ -477,24 +518,23 @@ export function dayForecasts(
 }
 
 /**
- * Why a chosen model has no line between two days, in words that follow its name. `live` is set for
- * the model that makes the daily forecast, and `liveModel` names it.
+ * Why a chosen model has no line between two days, in words that follow its name. `entry` is its
+ * backtest and `live` its stored forecasts, where published.
  */
 export function whyEmpty(
   [from, to]: Dates,
   entry: Pick<ModelEntry, "first_day" | "last_day"> | undefined,
-  live: boolean,
-  liveModel: string,
+  live: Pick<LiveEntry, "first_day"> | undefined,
 ): string {
-  if (!entry && !live) return "no forecasts of it are published here.";
-  if (entry && to < entry.first_day) return `its forecasts start on ${dayLong(entry.first_day)}.`;
+  const first = entry?.first_day ?? live?.first_day;
+  if (first === undefined) return "no forecasts of it are published here.";
+  if (to < first) return `its forecasts start on ${dayLong(first)}.`;
   if (from >= HOLDOUT) {
     return live
-      ? "from 1 July 2026 only live forecasts are drawn, and none of these days is published here."
-      : `the backtest ends on 30 June 2026. After that only the live forecast, by ${modelName(liveModel)}, is drawn.`;
+      ? "from 1 July 2026 only live forecasts are drawn, and none of these days has one."
+      : "the backtest ends on 30 June 2026. After that only live forecasts are drawn, and none of it is published here.";
   }
-  if (!entry) return "only its live forecasts of the latest days are published here.";
-  if (from > entry.last_day) return `its forecasts end on ${dayLong(entry.last_day)}.`;
+  if (!live && entry && from > entry.last_day) return `its forecasts end on ${dayLong(entry.last_day)}.`;
   return "it has no forecast of these days.";
 }
 
