@@ -57,7 +57,7 @@ The earlier architecture (a Go API, gRPC control calls to a Python service, Cadd
 1. **Batch jobs, no services (DEC-013).** Every task is an `epp` CLI command started by a scheduler. No gRPC, no long-running Python service, no Go API.
 2. **Static site from a daily JSON export (DEC-014).** No API server, no write endpoints, no reverse proxy of our own.
 3. **Run tracking and the model registry in Postgres (DEC-015).** No MLflow server.
-4. **Self-hosted, zero cost (DEC-017, DEC-019).** Postgres, the scheduler and the static site run with Docker Compose on the maintainer's home server (a laptop). No backups: the data can be downloaded again (DEC-019). The site is exposed only through a Cloudflare Tunnel; no port is opened to the internet. Postgres stays the store (Turso was checked and not adopted, DEC-019).
+4. **Self-hosted, zero cost (DEC-017, DEC-019).** Postgres, the scheduler and the static site run with Docker Compose on the maintainer's home server (a laptop). Local database backups with a tested restore (`make backup`, `make restore-check`, DEC-046); no off-site copy yet, so a dead disk still means downloading the data again (DEC-019) and losing the record of live forecasts and scores. Their schedule comes with the jobs image. The site is exposed only through a Cloudflare Tunnel; no port is opened to the internet. Postgres stays the store (Turso was checked and not adopted, DEC-019).
 5. **Greek sources back (DEC-016).** The price comes from HEnEx and the forecasts from ADMIE, as in the thesis, with every published version kept. ENTSO-E is dropped.
 
 ## Architecture (decided)

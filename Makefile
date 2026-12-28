@@ -23,7 +23,8 @@ $(error TORCH must be cpu or gpu, not "$(TORCH)")
 endif
 
 .PHONY: help setup lint fmt test test-integration test-live audit lint-workflows verify migrate ingest backtest report forecast score site-setup site-lint site-test site-build \
-	site-smoke site-audit site-serve site-serve-down web-up web-down
+	site-smoke site-audit site-serve site-serve-down web-up web-down \
+	backup restore-check
 
 help: ## List the recipes
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -32,10 +33,11 @@ setup: ## Install locked dependencies (TORCH=cpu or gpu, default cpu) and the gi
 	$(UV) sync --locked $(GROUPS)
 	uvx pre-commit install
 
-lint: ## Lint, format check and type check
+lint: ## Lint, format check and type check (and shellcheck for the scripts)
 	$(RUN) ruff check .
 	$(RUN) ruff format --check .
 	$(RUN) ty check
+	uvx --from shellcheck-py@0.12.0.1 shellcheck -x deploy/backup/*.sh
 
 fmt: ## Apply formatting and autofixes
 	$(RUN) ruff format .
@@ -100,6 +102,12 @@ web-down: ## Stop the web server (the database keeps running)
 
 site-audit: ## Audit the website's dependencies for known vulnerabilities
 	$(SITE) audit
+
+backup: ## Dump the dev database to EPP_DATA_DIR/backups (or EPP_BACKUP_DIR), keeping EPP_BACKUP_KEEP (14)
+	deploy/backup/backup.sh
+
+restore-check: ## Restore the newest backup (or FILE=) into a throwaway container and compare it
+	FILE='$(FILE)' deploy/backup/restore-check.sh
 
 migrate: ## Start the dev database and apply the migrations (needs deploy/.env)
 	$(COMPOSE) run --rm migrate

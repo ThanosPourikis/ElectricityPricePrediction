@@ -122,6 +122,18 @@ The typeface is Bricolage Grotesque, self-hosted from `@fontsource-variable/bric
 
 The JSON files are read from the `export-data` volume, not from the image, and a file replaced there is served at once. Until something writes them, the page says in each section that its file is not available. The writer runs as uid 10001 and must give each file mode 0644 before it renames it into place.
 
+## Backups
+
+```sh
+make backup          # dump the dev database (the db service must be running)
+make restore-check   # restore the newest dump into a throwaway container and compare it
+make restore-check FILE=path/to/epp-20261228T000000Z.dump
+```
+
+`make backup` writes `epp-<UTC time>.dump` (the custom format of `pg_dump`, compressed with zstd) and `epp-<UTC time>.manifest` with mode 0600 to `EPP_BACKUP_DIR`, or else to `backups/` in `EPP_DATA_DIR` (default `ml-python/data/backups`, which is gitignored; `git clean -x` or removing the checkout deletes it). The manifest holds the SHA-256 of the dump and, read from the same snapshot, the schema version, the rows of every table and a hash of the observations. The newest 14 backups are kept (`EPP_BACKUP_KEEP`). `make restore-check` checks the dump against its manifest; it has no access to the dev database. Nothing runs backups on a schedule yet.
+
+A backup on the same disk does not survive a dead disk. An off-site copy is not built: it needs a destination (another machine or a storage service, with its account), encryption before the data leaves, a key kept somewhere other than this machine, and a restore check of a copy fetched from there. A dump has no roles or passwords; to restore for real, start an empty `db` service and run `pg_restore` into it.
+
 ## Data sources
 
 - [HEnEx](https://www.enexgroup.gr/) (Hellenic Energy Exchange): the Greek day-ahead market results, used for the day-ahead price, the traded volumes by fuel and the border flows. Data belongs to EnEx Group; see its [terms of use](https://www.enexgroup.gr/en/terms-of-use).

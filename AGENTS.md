@@ -14,7 +14,7 @@ frontend/    the static website (Vite, TypeScript): src/, tests/, e2e/ (Playwrig
 schemas/     JSON Schemas of the JSON files the website reads
 db/          migrations/ (dbmate, plain SQL; the only place tables are created)
 deploy/      docker-compose.yml (dev Postgres, the migrate job, the web service), web/ (its Dockerfile
-             and nginx.conf), .env.example
+             and nginx.conf), backup/ (dump and restore check), .env.example
 docs/        PLAN.md (plan), decisions.md (decision log), archive/ (notes from the thesis)
 Makefile     task runner (`make` lists the recipes)
 ```
@@ -36,6 +36,7 @@ Develop inside WSL (Ubuntu) with the checkout on the Linux filesystem, not under
 - `make verify`: everything CI runs except the website job (lint, test, test-integration, audit, lint-workflows). Run it before every push.
 - `make site-setup`, `make site-lint`, `make site-test`, `make site-build`, `make site-smoke`, `make site-audit`: the website in `frontend/` (the CI job `site`). They need Node (`frontend/.nvmrc`) and npm, which the other targets do not; without them run the npm scripts in the `node` container image of that version. `site-smoke` needs Docker and Chromium (`npx playwright install --with-deps chromium`, or the Playwright container image of the locked version): it builds the web image, serves the fixtures with it and tests that. Run them before a push that touches `frontend/`, `schemas/` or `deploy/web/`.
 - `make site-serve`, `make site-serve-down`: the web image with the fixtures on 127.0.0.1:8081 (`SMOKE_PORT`), as `site-smoke` uses it. `make web-up`, `make web-down`: the `web` service on 127.0.0.1:8080 with the export volume.
+- `make backup`, `make restore-check [FILE=]`: dump the dev database (`deploy/backup/`), and prove that a dump restores, in a throwaway container. `make lint` runs shellcheck on the scripts, and their tests are in `ml-python/tests/test_backup.py` (integration).
 - `make migrate`: start the dev database (`deploy/docker-compose.yml`) and apply `db/migrations`. Needs `deploy/.env` (copy `deploy/.env.example`).
 - `make ingest SOURCE=all|henex|admie|openmeteo START=YYYY-MM-DD END=YYYY-MM-DD`: migrate, then ingest the delivery days `[START, END)`
 - `make backtest START=YYYY-MM-DD END=YYYY-MM-DD MODELS="ridge ridge_full"`: score the baseline forecasts and the Ridge, LEAR, tree, DDNN, Chronos-2, TabPFN-2 and average variants named in `MODELS` (default none, see `SPECS` in `models/__init__.py`) on the delivery days `[START, END)` (defaults 2024-01-01 and 2026-07-01, no `migrate`); writes `report.md` and `forecasts.csv` to a new folder `EPP_DATA_DIR/backtests/<START>_<END>_<UTC time>/`, so a rerun never replaces a result. `END` after 2026-07-01 is refused (DEC-021). Needs `make migrate` first: every run is recorded in `backtest_run`, `backtest_score` and `backtest_model` (git SHA and dirty flag, `uv.lock` hash, data cut-off and data hash, window, duration, peak memory, scores, model configs, DEC-027), and the report starts with the run id. `CUTOFF=2026-12-15T17:00:00+02:00` (`--data-cutoff`, a time zone is required, default now) reads only data retrieved by then, so a rerun with the same cut-off scores the same data.
