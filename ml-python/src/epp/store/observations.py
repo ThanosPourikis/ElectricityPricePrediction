@@ -10,10 +10,10 @@ from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Any
 
 import pandas as pd
 import psycopg
+from psycopg.rows import TupleRow
 
 from epp.errors import StoreError
 from epp.ingest.availability import available_at
@@ -21,7 +21,8 @@ from epp.timegrid import MARKET_TZ, Point, day_bounds, issue_time, require_aware
 
 logger = logging.getLogger(__name__)
 
-Connection = psycopg.Connection[tuple[Any, ...]]
+# A row of an arbitrary query has no static type: psycopg's TupleRow is its tuple of Any.
+Connection = psycopg.Connection[TupleRow]
 
 _INSERT_ISSUED = """
 INSERT INTO observation

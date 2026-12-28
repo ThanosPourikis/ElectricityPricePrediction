@@ -6,16 +6,14 @@ fill months of data in a second or two. The values are made up: only the timing 
 
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Any
 
 import numpy as np
 import numpy.typing as npt
-import psycopg
 
 from epp.features import GROUPS
 from epp.ingest import admie, henex, openmeteo
 from epp.ingest.availability import available_at
-from epp.store.observations import Snapshot
+from epp.store.observations import Connection, Snapshot
 from epp.timegrid import MARKET_TZ, day_bounds, days_between, issue_time
 
 MTU = date(2025, 10, 1)
@@ -33,7 +31,8 @@ LEAR_INPUTS = (PRICE, *FORECASTS, admie.LOAD_ISP_SERIES, admie.RES_ISP_SERIES)
 # A cut-off after every row the tests store: the snapshot then filters nothing out.
 FAR_FUTURE = datetime(2100, 1, 1, tzinfo=UTC)
 
-Row = tuple[Any, ...]
+# series, ts_utc, available_at, value, resolution_minutes, issued_at, retrieved_at
+Row = tuple[str, datetime, datetime, float, int, datetime, datetime]
 _COPY = (
     "COPY observation (series_id, ts_utc, available_at, value, resolution_minutes, issued_at, "
     "retrieved_at) FROM STDIN"
@@ -119,13 +118,13 @@ def later_vintages(first: date, end: date, issued_at: datetime, value: float) ->
             yield from vintage(series, day, issued_at, lambda i: value + i)
 
 
-def store(conn: psycopg.Connection[tuple[Any, ...]], rows: Iterator[Row]) -> None:
+def store(conn: Connection, rows: Iterator[Row]) -> None:
     """Insert ``rows`` in one ``COPY``."""
     with conn.cursor() as cursor, cursor.copy(_COPY) as copy:
         for row in rows:
             copy.write_row(row)
 
 
-def snapshot(conn: psycopg.Connection[tuple[Any, ...]], cutoff: datetime = FAR_FUTURE) -> Snapshot:
+def snapshot(conn: Connection, cutoff: datetime = FAR_FUTURE) -> Snapshot:
     """Return the data of ``conn`` as retrieved by ``cutoff`` (default: all of it)."""
     return Snapshot(conn, cutoff)

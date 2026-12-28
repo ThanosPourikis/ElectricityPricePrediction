@@ -12,7 +12,7 @@ import subprocess
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Final
 
 import pandas as pd
 
@@ -103,7 +103,7 @@ def peak_memory_mb() -> float:
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / KILOBYTES_PER_MEGABYTE
 
 
-def model_config(spec: Spec) -> dict[str, Any]:  # noqa: PLR0911
+def model_config(spec: Spec) -> dict[str, object]:  # noqa: PLR0911
     """Return the spec of a learned model as a dict: its kind and every setting.
 
     A tree model has the fixed settings of its library too, and the seed is one of them. A DDNN has

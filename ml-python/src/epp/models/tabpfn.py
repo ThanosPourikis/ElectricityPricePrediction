@@ -36,7 +36,7 @@ import os
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any, Final, Literal, Protocol
+from typing import Final, Literal, Protocol
 
 import numpy as np
 import numpy.typing as npt
@@ -84,13 +84,18 @@ class TabpfnOutputError(EppError):
 class Regressor(Protocol):
     """What this module needs of a ``tabpfn.TabPFNRegressor`` (a test passes a small fake)."""
 
-    def fit(self, x: Any, y: Any, /) -> Any:
+    def fit(self, x: npt.NDArray[np.float32], y: npt.NDArray[np.float32], /) -> object:
         """Take the context."""
         ...
 
     def predict(
-        self, x: Any, /, *, output_type: Literal["quantiles"], quantiles: list[float]
-    ) -> Any:
+        self,
+        x: npt.NDArray[np.float32],
+        /,
+        *,
+        output_type: Literal["quantiles"],
+        quantiles: list[float],
+    ) -> npt.ArrayLike:
         """Return one array per quantile, each with a value per row of ``x``."""
         ...
 
@@ -133,7 +138,7 @@ def require_tabpfn() -> None:
         raise TabpfnMissingError(msg)
 
 
-def settings() -> dict[str, Any]:
+def settings() -> dict[str, object]:
     """Return the weights, the package, the context and the device of TabPFN-2, for the record.
 
     Raises ``TabpfnMissingError`` if the package is not installed.

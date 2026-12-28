@@ -1,6 +1,6 @@
 import json
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
 
 import pytest
 import responses
@@ -51,7 +51,7 @@ def test_wrong_shape_is_rejected() -> None:
         parse_run("nope", RUN)
 
 
-def _mutated_run(edit: Any) -> str:
+def _mutated_run(edit: Callable[..., object]) -> str:
     body = json.loads(FIXTURE.read_text())
     edit(body[2])  # the third city
     return json.dumps(body)
@@ -70,7 +70,7 @@ def _mutated_run(edit: Any) -> str:
         lambda loc: loc["hourly"]["temperature_2m"].__setitem__(0, float("inf")),
     ],
 )
-def test_malformed_location_names_the_run_and_city(edit: Any) -> None:
+def test_malformed_location_names_the_run_and_city(edit: Callable[..., object]) -> None:
     with pytest.raises(OpenMeteoError, match=r"run 2025-10-25T00:00:00\+00:00: patra"):
         parse_run(_mutated_run(edit), RUN)
 

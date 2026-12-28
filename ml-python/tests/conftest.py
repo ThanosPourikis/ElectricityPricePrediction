@@ -5,9 +5,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
-import psycopg
 import pytest
 from helpers import FORECAST_CATEGORIES, REPO_ROOT
 from pydantic import SecretStr
@@ -15,6 +13,7 @@ from pydantic import SecretStr
 from epp.config import Settings
 from epp.ingest import admie
 from epp.store.db import connect
+from epp.store.observations import Connection
 
 
 @pytest.fixture(autouse=True)
@@ -106,7 +105,7 @@ def database() -> Iterator[Database]:
 
 
 @pytest.fixture
-def conn(database: Database) -> Iterator[psycopg.Connection[tuple[Any, ...]]]:
+def conn(database: Database) -> Iterator[Connection]:
     """The production connection (autocommit) to the migrated database, observations emptied."""
     settings = Settings(database_url=SecretStr(database.url))
     with connect(settings) as connection:

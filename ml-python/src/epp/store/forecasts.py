@@ -10,10 +10,10 @@ import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any
 
 import pandas as pd
 import psycopg
+from psycopg.rows import TupleRow
 from psycopg.types.json import Jsonb
 
 from epp.errors import EppError, StoreError
@@ -133,7 +133,7 @@ def _lock_key(model: str, day: date) -> int:
     return int.from_bytes(digest[:8], signed=True)
 
 
-def _check_replaceable(cursor: psycopg.Cursor[tuple[Any, ...]], run: ForecastRun) -> datetime:
+def _check_replaceable(cursor: psycopg.Cursor[TupleRow], run: ForecastRun) -> datetime:
     """Return the creation time of ``run``, or raise if it may not replace the stored run.
 
     A forecast is live if it was made before the gate closure of its delivery day: no price can

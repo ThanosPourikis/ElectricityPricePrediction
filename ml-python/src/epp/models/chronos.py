@@ -26,10 +26,11 @@ import importlib.metadata
 import importlib.util
 import logging
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any, Final, Protocol
+from typing import Final, Protocol, TypedDict
 
 import numpy as np
 import numpy.typing as npt
@@ -70,16 +71,24 @@ class ChronosOutputError(EppError):
     """Chronos-2 returned a forecast that is not a finite number."""
 
 
+class Item(TypedDict):
+    """One series to forecast: its context and its covariates."""
+
+    target: npt.NDArray[np.float32]
+    past_covariates: dict[str, npt.NDArray[np.float32]]
+    future_covariates: dict[str, npt.NDArray[np.float32]]
+
+
 class Pipeline(Protocol):
     """What this module needs of a ``chronos.Chronos2Pipeline`` (a test passes a small fake)."""
 
     def predict_quantiles(
         self,
-        inputs: list[dict[str, Any]],
+        inputs: list[Item],
         prediction_length: int,
         quantile_levels: list[float],
         context_length: int,
-    ) -> tuple[list[Any], Any]:
+    ) -> tuple[Sequence[npt.ArrayLike], object]:
         """Return the quantiles of each input, shaped (variates, steps, quantiles)."""
         ...
 
@@ -121,7 +130,7 @@ def require_chronos() -> None:
         raise ChronosMissingError(msg)
 
 
-def settings() -> dict[str, Any]:
+def settings() -> dict[str, object]:
     """Return the weights, the package, the context and the device of Chronos-2, for the record.
 
     Raises ``ChronosMissingError`` if the package is not installed.
@@ -200,7 +209,7 @@ def forecast_day(
     forecast is not a finite number.
     """
     steps = len(known)
-    item = {
+    item: Item = {
         "target": target.astype(np.float32),
         "past_covariates": {name: past[:, k].astype(np.float32) for k, name in enumerate(names)},
         "future_covariates": {name: known[:, k].astype(np.float32) for k, name in enumerate(names)},

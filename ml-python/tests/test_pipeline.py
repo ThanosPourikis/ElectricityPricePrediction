@@ -1,10 +1,10 @@
 """The ingest flow with the database writes replaced by recorders."""
 
-from collections.abc import Sequence
-from contextlib import nullcontext
+from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 import pytest
 import responses
@@ -23,7 +23,7 @@ from test_henex import ARCHIVE_PAGE, _daily_page, _zip
 from epp.ingest import admie, henex, openmeteo, pipeline, ratelimit
 from epp.ingest.openmeteo import OpenMeteoClient, RunNotAvailableError, run_times
 from epp.ingest.ratelimit import HostLimits, RateBudgetExhaustedError
-from epp.ingest.web import make_session
+from epp.ingest.web import LimitedSession, make_session
 from epp.store.observations import Connection
 from epp.timegrid import Point, Vintage
 
@@ -35,7 +35,7 @@ VOLUME_SERIES = len(henex.SERIES_IDS)
 SOON = datetime(2026, 3, 31, 12, tzinfo=UTC)
 
 
-def _fixed_clock(moment: datetime = NOW) -> Any:
+def _fixed_clock(moment: datetime = NOW) -> Callable[[], datetime]:
     return lambda: moment
 
 
@@ -58,7 +58,7 @@ class FakeConn:
     def __init__(self) -> None:
         self.transactions = 0
 
-    def transaction(self) -> Any:
+    def transaction(self) -> AbstractContextManager[None]:
         self.transactions += 1
         return nullcontext()
 
@@ -149,7 +149,7 @@ def test_days_not_yet_due_without_a_file_are_a_warning(
     assert "no file for 2026-03-30 yet, skipped" in caplog.text
 
 
-def _henex_with_one_day(tmp_path: Path) -> tuple[Any, ...]:
+def _henex_with_one_day(tmp_path: Path) -> tuple[Connection, LimitedSession, date, date, Path]:
     archive = _zip({"Results/DAM/20241027_EL-DAM_Results_EN_v01.xlsx": henex_file("20241027")})
     responses.get(henex.ARCHIVE_PAGE, body=ARCHIVE_PAGE)
     responses.get(f"{henex.BASE_URL}/el/c/document_library/get_file", body=archive)
@@ -247,7 +247,9 @@ def test_a_recent_failed_check_writes_nothing_and_fails_the_run(
         )
 
 
-def _henex_with_a_mislabelled_file(tmp_path: Path) -> tuple[Any, ...]:
+def _henex_with_a_mislabelled_file(
+    tmp_path: Path,
+) -> tuple[Connection, LimitedSession, date, date, Path]:
     """The archive holds the file of 2024-10-27 and, under the name of 2024-10-26, the same."""
     raw = henex_file("20241027")
     archive = _zip(

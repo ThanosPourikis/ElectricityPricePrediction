@@ -3,11 +3,10 @@
 import warnings
 from datetime import UTC, date, datetime, timedelta
 from io import BytesIO
-from typing import Any
 
 import pandas as pd
 import pytest
-from helpers import ADMIE, edited
+from helpers import ADMIE, Cells, edited
 
 from epp.ingest import admie
 from epp.ingest.checks import run_checks
@@ -43,14 +42,14 @@ def _item(name: str, day: date | None = None) -> admie.ListedFile:
 
 
 def _requirements(
-    name: str, cells: dict[tuple[int, int], Any] | None = None, day: date | None = None
+    name: str, cells: Cells | None = None, day: date | None = None
 ) -> dict[str, Vintage]:
     raw = edited(_raw(name), cells) if cells else _raw(name)
     return admie.parse_requirements(raw, _item(name, day))
 
 
 def _availability(
-    name: str, cells: dict[tuple[int, int], Any] | None = None, day: date | None = None
+    name: str, cells: Cells | None = None, day: date | None = None
 ) -> dict[str, Vintage]:
     raw = edited(_raw(name), cells) if cells else _raw(name)
     return admie.parse_availability(raw, _item(name, day))
@@ -292,9 +291,7 @@ def test_the_unit_map_has_no_unit_twice() -> None:
         ({(2, 3): "01/11/2020"}, "not 'for DD/MM/YYYY'"),
     ],
 )
-def test_a_bad_availability_file_fails_with_a_clear_message(
-    cells: dict[tuple[int, int], Any], message: str
-) -> None:
+def test_a_bad_availability_file_fails_with_a_clear_message(cells: Cells, message: str) -> None:
     with pytest.raises(admie.AdmieError, match=message):
         _availability("20201101_ISP1UnitAvailabilities_01.xlsx", cells)
 
@@ -335,9 +332,7 @@ def test_a_requirements_file_must_hold_the_day_it_is_listed_for() -> None:
         ({(RESERVE_UP_FCR + 1, 1): "aFRR2"}, "no Up aFRR row"),
     ],
 )
-def test_a_bad_requirements_file_fails_with_a_clear_message(
-    cells: dict[tuple[int, int], Any], message: str
-) -> None:
+def test_a_bad_requirements_file_fails_with_a_clear_message(cells: Cells, message: str) -> None:
     with pytest.raises(admie.AdmieError, match=message):
         _requirements("20250330_ISP1Requirements_01.xlsx", cells)
 

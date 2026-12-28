@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any, LiteralString
+from typing import LiteralString
 
 import numpy as np
 import pandas as pd
@@ -20,6 +20,7 @@ import pytest
 from conftest import Database
 from helpers import advancing_clock
 from history import INPUTS, PRICE, Row, history, issued, snapshot, store, vintage
+from psycopg.rows import TupleRow
 
 from epp.backtest.provenance import git_state, lock_sha256
 from epp.backtest.run import Forecasts, compute_forecasts, run_backtest
@@ -137,14 +138,12 @@ def test_the_warm_up_is_not_counted_in_the_fallback_penalty_and_training_days_ta
     assert _rows(run.report, "Training days") == [["ridge", "148", "151.5"]]
 
 
-def _fetch(
-    url: str, query: LiteralString, parameters: tuple[Any, ...] = ()
-) -> list[tuple[Any, ...]]:
+def _fetch(url: str, query: LiteralString, parameters: tuple[object, ...] = ()) -> list[TupleRow]:
     with psycopg.connect(url) as connection:
         return connection.execute(query, parameters).fetchall()
 
 
-def _run_row(run: Run, folder: str) -> tuple[Any, ...]:
+def _run_row(run: Run, folder: str) -> TupleRow:
     rows = _fetch(run.database_url, "SELECT * FROM backtest_run WHERE folder = %s", (folder,))
     assert len(rows) == 1
     return rows[0]
@@ -232,7 +231,7 @@ def _late_vintages() -> Iterator[Row]:
                 yield (*row[:6], LATE)
 
 
-def _stored_scores(run: Run, folder: str) -> list[tuple[Any, ...]]:
+def _stored_scores(run: Run, folder: str) -> list[TupleRow]:
     return _fetch(
         run.database_url,
         "SELECT model, scope, days, mae, rmse, rmae, pinball_loss, coverage "

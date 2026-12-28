@@ -3,11 +3,11 @@
 import itertools
 import json
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta, tzinfo
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Self, cast, override
+from typing import Self, cast, override
 
 import pandas as pd
 import pytest
@@ -31,6 +31,10 @@ NO_CONNECTION = cast("Connection", None)  # ty: ignore[disjoint-cast]
 
 
 _HOURS_AHEAD = itertools.count(1)
+
+
+# The new value of each (row, column) cell of a workbook, None for a blank one.
+Cells = Mapping[tuple[int, int], str | float | None]
 
 
 def advancing_clock(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -127,8 +131,8 @@ def admie_workbook(day: date, missing: int | None = None) -> bytes:
     The value of position ``missing`` is left blank.
     """
     positions = [*range(1, 29), None, *range(29, 97)]
-    header: list[Any] = ["", "", "", "", *positions]
-    row: list[Any] = ["load", "", "", pd.Timestamp(day)]
+    header: list[object] = ["", "", "", "", *positions]
+    row: list[object] = ["load", "", "", pd.Timestamp(day)]
     row += [None if p is None or p == missing else 3000.0 + p for p in positions]
     buffer = BytesIO()
     pd.DataFrame([header, row]).to_excel(buffer, index=False, header=False)
@@ -155,7 +159,7 @@ def mock_admie_files(
         mock.add(responses.GET, entry["file_path"], body=raw)
 
 
-def edited(raw: bytes, cells: dict[tuple[int, int], Any]) -> bytes:
+def edited(raw: bytes, cells: Cells) -> bytes:
     """Return the workbook with the given ``(row, column)`` cells (0-based) set to new values.
 
     The sheet name and the other cells are kept. ``None`` blanks a cell.

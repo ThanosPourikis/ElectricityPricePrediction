@@ -14,10 +14,11 @@ import sys
 import types
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any, override
+from typing import override
 
 import httpx2
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 import pytest
 from fake_tabpfn import FakeRegressor
@@ -286,7 +287,9 @@ def test_fewer_than_90_complete_days_in_the_context_raise_the_error_of_ridge(
 def test_a_forecast_that_is_not_a_number_is_an_error() -> None:
     class Broken(FakeRegressor):
         @override
-        def predict(self, x: Any, *, output_type: str, quantiles: list[float]) -> list[Any]:
+        def predict(
+            self, x: npt.NDArray[np.float32], *, output_type: str, quantiles: list[float]
+        ) -> list[tabpfn.Floats]:
             found = super().predict(x, output_type=output_type, quantiles=quantiles)
             found[1][3] = np.nan
             return found
@@ -332,8 +335,8 @@ class _Package:
     def __init__(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, model_path: str = ""
     ) -> None:
-        self.downloads: list[dict[str, Any]] = []
-        self.created: list[dict[str, Any]] = []
+        self.downloads: list[dict[str, object]] = []
+        self.created: list[dict[str, object]] = []
         body = b"weights"
         monkeypatch.setattr(tabpfn, "WEIGHTS_SHA256", hashlib.sha256(body).hexdigest())
         self.body = body
@@ -344,13 +347,13 @@ class _Package:
             model_path = ""
 
             @staticmethod
-            def create_default_for_version(version: str, **kwargs: Any) -> Any:
+            def create_default_for_version(version: str, **kwargs: object) -> Regressor:
                 outer.created.append({"version": version, **kwargs})
                 found = Regressor()
-                found.model_path = outer.model_path or kwargs["model_path"]
+                found.model_path = outer.model_path or str(kwargs["model_path"])
                 return found
 
-        def download(repo: str, filename: str, **kwargs: Any) -> str:
+        def download(repo: str, filename: str, **kwargs: object) -> str:
             self.downloads.append({"repo": repo, "filename": filename, **kwargs})
             path = tabpfn.weights_file()
             path.parent.mkdir(parents=True)
