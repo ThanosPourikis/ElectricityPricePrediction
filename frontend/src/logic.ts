@@ -1,22 +1,30 @@
 // Pure logic of the site: the day's cheapest and most expensive hours, scores, periods of days,
 // correlation, model names and staleness.
-import { extent, greatest, least, max, mean, min, range } from "d3-array";
+import { extent, greatest, max, mean, min, range } from "d3-array";
 import { linearRegression, sampleCorrelation } from "simple-statistics";
 
 import {
   SOURCES,
   type Day,
   type MarketDaily,
+  type MarketRecent,
+  type ModelEntry,
+  type ModelForecasts,
   type Row,
   type Score,
+  type SeriesMap,
   type Status,
   type Values,
 } from "./data.ts";
-import { athensHour, athensOffset, HOUR_MS, QUARTER_MS, startOf } from "./time.ts";
+import { athensHour, athensOffset, DAY_MS, dayLong, HOUR_MS, QUARTER_MS, startOf } from "./time.ts";
 
 // The jobs run daily, so data older than a day and a half means a run was missed.
 export const STALE_AFTER_HOURS = 36;
 export const RECENT_SCORE_DAYS = 14;
+/** From this day only live forecasts are drawn (the holdout rule, DEC-021). */
+export const HOLDOUT = "2026-07-01";
+/** The most days that a chart draws every 15 minutes (DEC-063). */
+export const DETAIL_DAYS = 92;
 /** An hour in quarter-hours: the shortest stretch that "cheapest" and "most expensive" name. */
 export const WINDOW_POINTS = 4;
 /** Hours this close in mean price count as practically the same: 7.5 EUR/MWh is 0.75 c/kWh. */
@@ -129,6 +137,7 @@ const MODELS: Partial<Record<string, { name: string; color: string; line?: Line 
   tabpfn: { name: "TabPFN-2, prices and calendar", color: "--c2", line: "dashed" },
   chronos: { name: "Chronos-2", color: "--c3" },
   ddnn: { name: "Neural network (DDNN)", color: "--c3", line: "dashed" },
+  ddnn_long: { name: "Neural network, trained on longer history", color: "--c3", line: "dotted" },
   lightgbm_full: { name: "LightGBM, all inputs", color: "--c7" },
   lightgbm_henex: { name: "LightGBM with market volumes", color: "--c7", line: "dashed" },
   lightgbm: { name: "LightGBM", color: "--c7", line: "dashed" },
@@ -137,6 +146,7 @@ const MODELS: Partial<Record<string, { name: string; color: string; line?: Line 
   xgboost: { name: "XGBoost", color: "--c5", line: "dashed" },
   ridge_full: { name: "Ridge regression, all inputs", color: "--c6" },
   ridge: { name: "Ridge regression", color: "--c6", line: "dashed" },
+  ridge_henex: { name: "Ridge regression with market volumes", color: "--c6", line: "dotted" },
   lear: { name: "LEAR (benchmark)", color: "--c4" },
   epf_naive: { name: "Simple rule (EPF naive)", color: "--rule", line: "dashed" },
   yesterday: { name: "Yesterday's prices", color: "--yesterday", line: "dotted" },
@@ -364,50 +374,175 @@ export interface LatestDay {
   priceOnly: boolean;
 }
 
-/** The real price and the daily forecasts on one axis of times. */
-export interface Latest {
-  at: number[];
-  actual: Values;
+/** The line of one model on an axis of times. */
+export interface ModelLine {
+  model: string;
   p10: Values;
   p50: Values;
   p90: Values;
   /** Positions of the days whose forecast is not drawn. */
   hidden: boolean[];
+}
+
+/** The real price, the backtest and the live forecasts on one axis of times. */
+export interface History {
+  at: number[];
+  actual: Values;
+  lines: ModelLine[];
+  /** The days that have a forecast in the file of the daily forecasts. */
   days: LatestDay[];
 }
 
+/** The instants of the values of a model file. */
+export const fileTimes = ({ start, step_minutes, p50 }: ModelForecasts): number[] => {
+  const first = Date.parse(start);
+  return p50.map((_, i) => first + i * step_minutes * 60_000);
+};
+
+/** The values of yearly model files at the given instants; null where no file has one. */
+function onTimes(at: readonly number[], files: readonly ModelForecasts[], key: "p10" | "p50" | "p90"): Values {
+  const read = files.map((file) => ({
+    start: Date.parse(file.start),
+    step: file.step_minutes * 60_000,
+    values: file[key],
+  }));
+  return at.map((ms) => {
+    for (const { start, step, values } of read) {
+      const value = values[(ms - start) / step];
+      if (value !== null && value !== undefined) return value;
+    }
+    return null;
+  });
+}
+
 /**
- * Where there is a real price, a forecast that was not made in advance is left out (the holdout
- * rule, DEC-021). Without one every forecast is there.
+ * One line per model on the times of the market and of the daily forecasts. Backtest forecasts stop
+ * before the holdout. Where there is a real price, a daily forecast that was not made in advance is
+ * left out (the holdout rule, DEC-021); without one every daily forecast is there.
  */
-export function latest(days: readonly Day[], price?: { at: readonly number[]; values: Values }): Latest {
-  const ordered = oldestFirst(days);
-  const real = new Map(price?.at.map((ms, i) => [ms, price.values[i] ?? null]));
-  const stamps = new Set([...real.keys(), ...ordered.flatMap(times)]);
+export function history(
+  times_: readonly number[],
+  actual: Values | undefined,
+  live: { model: string; days: readonly Day[] } | undefined,
+  models: readonly { model: string; files: readonly ModelForecasts[] }[],
+): History {
+  const ordered = oldestFirst(live?.days ?? []);
+  const real = new Map(times_.map((ms, i) => [ms, actual?.[i] ?? null]));
+  const stamps = new Set([...times_, ...ordered.flatMap(times)]);
   const { at } = withGaps([...stamps].sort((a, b) => a - b));
   const where = new Map(at.map((ms, i) => [ms, i]));
-  const empty = (): Values => at.map(() => null);
-  const line: Latest = {
-    at,
-    actual: at.map((ms) => real.get(ms) ?? null),
-    p10: empty(),
-    p50: empty(),
-    p90: empty(),
-    hidden: at.map(() => false),
-    days: [],
-  };
-  for (const day of ordered) {
-    const priceOnly = price !== undefined && !day.live;
+  const held = at.map((ms) => delivery(ms).day >= HOLDOUT);
+  const lines = models.map(({ model, files }): ModelLine => {
+    const backtest = (key: "p10" | "p50" | "p90") => onTimes(at, files, key).map((v, i) => (held[i] ? null : v));
+    return { model, p10: backtest("p10"), p50: backtest("p50"), p90: backtest("p90"), hidden: at.map(() => false) };
+  });
+  const own = lines.find((line) => line.model === live?.model);
+  const days = ordered.map((day): LatestDay => {
+    const priceOnly = actual !== undefined && !day.live;
     const positions = times(day).map((ms) => where.get(ms) ?? 0);
     for (const [i, k] of positions.entries()) {
       const point = day.points[i];
-      if (priceOnly) line.hidden[k] = true;
-      else if (point) [line.p10[k], line.p50[k], line.p90[k]] = [point.p10, point.p50, point.p90];
+      if (!own || !point) continue;
+      if (priceOnly) own.hidden[k] = own.p50[k] === null;
+      else [own.p10[k], own.p50[k], own.p90[k]] = [point.p10, point.p50, point.p90];
     }
-    line.days.push({ day, from: positions[0] ?? 0, to: positions.at(-1) ?? 0, priceOnly });
-  }
-  return line;
+    return { day, from: positions[0] ?? 0, to: positions.at(-1) ?? 0, priceOnly };
+  });
+  return { at, actual: at.map((ms) => real.get(ms) ?? null), lines, days };
 }
+
+/** The mean forecast of each delivery day of a model, from its backtest files and the daily forecasts. */
+export function dayForecasts(
+  files: readonly ModelForecasts[],
+  live: readonly Day[],
+  withPrice: boolean,
+): Map<string, number> {
+  const found = new Map<string, number[]>();
+  for (const file of files) {
+    for (const [i, ms] of fileTimes(file).entries()) {
+      const value = file.p50[i] ?? null;
+      if (value === null) continue;
+      const { day } = delivery(ms);
+      if (day >= HOLDOUT) continue;
+      let values = found.get(day);
+      if (!values) found.set(day, (values = []));
+      values.push(value);
+    }
+  }
+  const means = new Map([...found].map(([day, values]) => [day, mean(values) ?? 0]));
+  for (const day of live) {
+    if (day.live || !withPrice) means.set(day.day, dayMean(day));
+  }
+  return means;
+}
+
+/**
+ * Why a chosen model has no line between two days, in words that follow its name. `live` is set for
+ * the model that makes the daily forecast, and `liveModel` names it.
+ */
+export function whyEmpty(
+  [from, to]: Dates,
+  entry: Pick<ModelEntry, "first_day" | "last_day"> | undefined,
+  live: boolean,
+  liveModel: string,
+): string {
+  if (!entry && !live) return "no forecasts of it are published here.";
+  if (entry && to < entry.first_day) return `its forecasts start on ${dayLong(entry.first_day)}.`;
+  if (from >= HOLDOUT) {
+    return live
+      ? "from 1 July 2026 only live forecasts are drawn, and none of these days is published here."
+      : `the backtest ends on 30 June 2026. After that only the live forecast, by ${modelName(liveModel)}, is drawn.`;
+  }
+  if (!entry) return "only its live forecasts of the latest days are published here.";
+  if (from > entry.last_day) return `its forecasts end on ${dayLong(entry.last_day)}.`;
+  return "it has no forecast of these days.";
+}
+
+/** The years of a model whose files hold days of a range. */
+export const yearsFor = (
+  entry: Pick<ModelEntry, "first_day" | "last_day" | "years"> | undefined,
+  [from, to]: Dates,
+): number[] =>
+  !entry || to < entry.first_day || from > entry.last_day
+    ? []
+    : entry.years.filter((year) => year >= Number(from.slice(0, 4)) && year <= Number(to.slice(0, 4)));
+
+/** The series of several month files on one axis of times, with a break where times are missing. */
+export function joined(parts: readonly Pick<MarketRecent, "ts" | "series">[]): { at: number[]; series: SeriesMap } {
+  const stamps = parts.flatMap((part) => part.ts.map((ts) => Date.parse(ts)));
+  const { at, index } = withGaps(stamps);
+  const series: SeriesMap = {};
+  const ids = new Set(parts.flatMap((part) => Object.keys(part.series)));
+  for (const id of ids) {
+    const found = parts.map((part) => part.series[id]).find((s) => s !== undefined);
+    if (!found) continue;
+    const all = parts.flatMap((part) => part.series[id]?.values ?? part.ts.map(() => null));
+    series[id] = { ...found, values: index.map((i) => (i === undefined ? null : (all[i] ?? null))) };
+  }
+  return { at, series };
+}
+
+/** The number of days from the first to the last, both included. */
+export const dayCount = ([from, to]: Dates): number => Math.round((Date.parse(to) - Date.parse(from)) / DAY_MS) + 1;
+
+/** The last `count` days of a range, or all of a shorter one. */
+export const lastDays = ([from, to]: Dates, count: number): Dates => {
+  const start = addDays(to, 1 - count);
+  return [start > from ? start : from, to];
+};
+
+export const daysBetween = ([from, to]: Dates): string[] =>
+  range(Math.max(0, dayCount([from, to]))).map((i) => addDays(from, i));
+
+/** The months, of those that exist, that hold days of a range. */
+export const monthsBetween = (months: readonly string[], [from, to]: Dates): string[] =>
+  months.filter((month) => month >= from.slice(0, 7) && month <= to.slice(0, 7));
+
+/** The whole months of a range, so that the days next to it are there too. */
+export const wholeMonths = ([from, to]: Dates): Dates => [
+  startOf(from, "month"),
+  addDays(startOf(addDays(startOf(to, "month"), 32), "month"), -1),
+];
 
 export type Dates = [from: string, to: string];
 
@@ -444,29 +579,6 @@ export function positions({ starts, ends }: Days, [from, to]: Dates): [number, n
   // Nothing in between: `last` is the data before the range and `first` the data after it.
   const day = apart(ends[last] ?? from, from) <= apart(starts[first] ?? to, to) ? ends[last] : starts[first];
   return [starts.indexOf(day ?? ""), ends.lastIndexOf(day ?? "")];
-}
-
-export interface InPeriod {
-  period: number;
-  dates: Dates;
-  /** The date that was asked for and has no data. */
-  missed?: string;
-}
-
-/**
- * Which period, as `[first, last]` days, holds a range: the one with the date that was set, or the
- * nearest one. The range is cut to it.
- */
-export function inPeriod(dates: Dates, edited: 0 | 1, periods: readonly Dates[]): InPeriod {
-  const date = dates[edited];
-  const distance = ([first, last]: Dates): number => {
-    if (date < first) return apart(date, first);
-    return date > last ? apart(date, last) : 0;
-  };
-  const period = periods.indexOf(least(periods, (a, b) => distance(a) - distance(b)) ?? ["", ""]);
-  const bounds = periods[period] ?? dates;
-  const cut = clampDates(dates, edited, dates, bounds);
-  return { period, dates: cut, ...(distance(bounds) > 0 ? { missed: date } : {}) };
 }
 
 /** The day `by` days after `day`. */

@@ -2,15 +2,36 @@
 import { range } from "d3-array";
 
 import type { SeriesOption } from "../charts/echarts.ts";
-import { categoryAxis, color, dayAxis, panel, timeAxis, type Axis, type Row, type Spec } from "../charts/panel.ts";
-import { load, type MarketDaily, type MarketRecent, type SeriesMap, type Values } from "../data.ts";
+import { categoryAxis, color, dayAxis, panel, timeAxis, type Axis, type Panel, type Row, type Spec } from "../charts/panel.ts";
+import { load, type MarketDaily, type SeriesMap, type Values } from "../data.ts";
 import { choices, h, select } from "../dom.ts";
 import { number } from "../format.ts";
-import { athensLabel, averages, bins, byDayHour, hourProfile, signed, total, type Bin, type Days, type Period } from "../logic.ts";
+import {
+  athensLabel,
+  averages,
+  bins,
+  byDayHour,
+  dayCount,
+  DETAIL_DAYS,
+  hourProfile,
+  lastDays,
+  positions,
+  signed,
+  total,
+  type Bin,
+  type Dates,
+  type Days,
+  type Period,
+} from "../logic.ts";
 import { athensStamp, dayLong, dayShort, monthName } from "../time.ts";
-import { daysOf, linkedDates } from "./dates.ts";
+import { datePicker, daysOf } from "./dates.ts";
 import { heatmapSpec, levelKey, type Level } from "./heatmap.ts";
 import { flag, intro, narrow, notShown, points } from "./parts.ts";
+import { clip, market, monthsOf, type Market, type Stretch } from "./stretch.ts";
+
+/** The days of the 15-minute charts, and of the average day and the heatmap, before any is chosen. */
+const QUARTER_DAYS = 7;
+const PROFILE_DAYS = 60;
 
 /** Bottom of the stack first. */
 const FUELS = [
@@ -60,20 +81,16 @@ interface Data {
   zoom: [number, number];
 }
 
-function recentData(market: MarketRecent): Data {
-  const at = market.ts.map((ts) => Date.parse(ts));
-  const demand = market.series[LOAD]?.values ?? [];
-  // The newest day can be ahead of the market: end where the volumes end.
-  const last = demand.findLastIndex((v) => v !== null);
+function quarterData({ at, series }: Stretch): Data {
   return {
     axis: (read) => timeAxis(at, read),
     at,
     title: (i) => athensStamp(at[i] ?? 0),
     days: daysOf(at),
-    fuels: fuels(market.series),
-    borders: borders(market.series),
-    load: demand,
-    zoom: [Math.max(0, last - 7 * 96 + 1), Math.max(0, last)],
+    fuels: fuels(series),
+    borders: borders(series),
+    load: series[LOAD]?.values ?? [],
+    zoom: [0, Math.max(0, at.length - 1)],
   };
 }
 
@@ -200,17 +217,21 @@ function borderSpec(data: Data): Spec {
   };
 }
 
-function profileSpec(data: Data): Spec {
+const stretchOf = ([from, to]: Dates): string => `${dayLong(from)} to ${dayLong(to)}`;
+const onlyLast = (asked: Dates): string =>
+  dayCount(asked) > DETAIL_DAYS ? ` Only the last ${DETAIL_DAYS} days of the range are used.` : "";
+
+function profileSpec(data: Data, dates: Dates, more: string): Spec {
   const at = data.at ?? [];
   const hours = range(24).map((h) => athensLabel((h + 23) % 24));
   const layers = [...data.fuels, imports(data)].map((l) => ({ ...l, values: hourProfile(at, l.values) }));
   const demand = hourProfile(at, data.load);
   return {
-    title: "The average day of the last 60 days",
+    title: `The average day, ${stretchOf(dates)}`,
     unit: "MW by hour, Athens time",
     note:
       "Each hour is its mean over those days, stacked as in the first chart: net imports on top, the line " +
-      "is the load. Below zero are batteries charging and net exports.",
+      `is the load. Below zero are batteries charging and net exports.${more}`,
     height: 320,
     keys: [
       ...layers.map((l) => ({ name: l.name, color: l.color, mark: "area" as const })),
@@ -253,112 +274,200 @@ function levels(colour: string, values: Values): Level[] {
 }
 
 /** When each source runs: a heatmap of the one chosen. */
-function hours(market: MarketRecent): HTMLElement {
-  const data = recentData(market);
-  const sources = [...data.fuels, imports(data), { name: "Load", color: "--c2", values: data.load }];
-  const spec = (name: string): { spec: Spec; levels: Level[] } => {
-    const source = sources.find((s) => s.name === name) ?? sources[0];
+function hours(first: Data): { element: HTMLElement; show: (data: Data) => void } {
+  let data = first;
+  const sources = () => [...data.fuels, imports(data), { name: "Load", color: "--c2", values: data.load }];
+  const names = sources().map((s) => s.name);
+  let chosen = sources().find((s) => s.color === "--renewables")?.name ?? names[0] ?? "";
+  const key = h("div");
+  const spec = (): Spec => {
+    const source = sources().find((s) => s.name === chosen) ?? sources()[0];
     const { days, cells } = byDayHour(data.at ?? [], source?.values ?? []);
     const scale = levels(source?.color ?? "--c2", cells.flat());
-    return {
+    key.replaceChildren(levelKey("Colours of the power, MW", scale));
+    return heatmapSpec({
+      title: `When it runs: ${source?.name ?? ""}`,
+      unit: "MW by hour and day",
+      note:
+        "Each column is one delivery day, read upwards from 01:00 Athens time. " +
+        "The stronger the colour, the more power.",
+      cells,
+      starts: days,
+      name: (i) => dayLong(days[i] ?? ""),
       levels: scale,
-      spec: heatmapSpec({
-        title: `When it runs: ${source?.name ?? ""}`,
-        unit: "MW by hour and day",
-        note:
-          "Each column is one delivery day, read upwards from 01:00 Athens time. " +
-          "The stronger the colour, the more power.",
-        cells,
-        starts: days,
-        name: (i) => dayLong(days[i] ?? ""),
-        levels: scale,
-        value: number,
-      }),
-    };
+      value: number,
+    });
   };
-  const chosen = sources.find((s) => s.color === "--renewables")?.name ?? sources[0]?.name ?? "";
-  const key = h("div");
-  const show = (name: string) => {
-    const next = spec(name);
-    key.replaceChildren(levelKey("Colours of the power, MW", next.levels));
-    return next.spec;
-  };
-  const picker = select(
-    "Source",
-    [{ options: sources.map((s) => ({ value: s.name, label: s.name })) }],
-    chosen,
-    (name) => {
-      map.update(show(name));
+  const picker = select("Source", [{ options: names.map((n) => ({ value: n, label: n })) }], chosen, (name) => {
+    chosen = name;
+    map.update(spec());
+  });
+  const map = panel(spec(), h("div", { class: "controls" }, picker), key);
+  return {
+    element: map.element,
+    show: (next) => {
+      data = next;
+      map.update(spec());
     },
-  );
-  const map = panel(show(chosen), h("div", { class: "controls" }, picker), key);
-  return map.element;
+  };
 }
 
 /** Without market volumes: the load and renewables that the grid operator forecasts. */
-function forecasts(market: MarketRecent): HTMLElement | undefined {
-  const demand = market.series["admie.load_forecast"];
-  const renewables = market.series["admie.res_forecast"];
-  if (!demand || !renewables) return undefined;
-  const at = market.ts.map((ts) => Date.parse(ts));
-  const dates = linkedDates(() => daysOf(at));
-  const chart = panel({
-    title: "Forecast load and renewables",
-    unit: "MW, ADMIE day-ahead forecasts",
-    note: "The gap between the two is the load left for other plants and imports.",
-    height: 360,
-    slider: true,
-    zoom: [Math.max(0, at.length - 7 * 96), at.length - 1],
-    keys: [
-      { name: "Load forecast", color: "--ink", mark: "line" },
-      { name: "Renewables forecast", color: "--renewables", mark: "area" },
-    ],
-    axis: timeAxis(at, (i) => ({
-      title: athensStamp(at[i] ?? 0),
-      rows: [
-        { name: "Load forecast", value: number(demand.values[i]), color: "--ink" },
-        { name: "Renewables forecast", value: number(renewables.values[i]), color: "--renewables" },
+async function forecasts(prices: Market): Promise<HTMLElement[]> {
+  const [first, last] = prices.days;
+  const note = h("p", { class: "note why" });
+  let chart: Panel | undefined;
+  let at: number[] = [];
+  let asked = 0;
+  const holder = h("div");
+  const picker = datePicker((dates) => void show(dates));
+  picker.bounds(first, last);
+
+  async function show(dates: Dates): Promise<void> {
+    const turn = ++asked;
+    const range = lastDays(dates, DETAIL_DAYS);
+    const stretch = await prices.read(monthsOf(range, prices.days));
+    if (turn !== asked) return;
+    at = stretch.at;
+    picker.show(range);
+    note.textContent = [onlyLast(dates).trim(), ...stretch.messages].join(" ").trim();
+    const demand = stretch.series["admie.load_forecast"]?.values ?? [];
+    const renewables = stretch.series["admie.res_forecast"]?.values ?? [];
+    const spec: Spec = {
+      title: "Forecast load and renewables",
+      unit: "MW, ADMIE day-ahead forecasts",
+      note: "The gap between the two is the load left for other plants and imports.",
+      height: 360,
+      slider: true,
+      zoom: positions(daysOf(at), range),
+      keys: [
+        { name: "Load forecast", color: "--ink", mark: "line" },
+        { name: "Renewables forecast", color: "--renewables", mark: "area" },
       ],
-    })),
-    option: () => ({
-      series: [
-        ...stacked([{ name: "Renewables forecast", color: "--renewables", values: renewables.values }], at),
-        line("Load forecast", demand.values, at),
-      ],
-    }),
-  });
-  dates.link(chart);
-  return h("div", {}, h("div", { class: "controls" }, dates.element), chart.element);
+      axis: timeAxis(at, (i) => ({
+        title: athensStamp(at[i] ?? 0),
+        rows: [
+          { name: "Load forecast", value: number(demand[i]), color: "--ink" },
+          { name: "Renewables forecast", value: number(renewables[i]), color: "--renewables" },
+        ],
+      })),
+      option: () => ({
+        series: [
+          ...stacked([{ name: "Renewables forecast", color: "--renewables", values: renewables }], stretch.at),
+          line("Load forecast", demand, stretch.at),
+        ],
+      }),
+    };
+    if (chart) chart.update(spec);
+    else {
+      chart = panel(spec);
+      holder.append(chart.element);
+      chart.onRange((from, to) => {
+        const { starts } = daysOf(at);
+        const [start, end] = [starts[from], starts[to]];
+        if (start !== undefined && end !== undefined) picker.show([start, end]);
+      });
+    }
+  }
+
+  await show(lastDays([first, last], QUARTER_DAYS));
+  return [h("div", { class: "controls" }, picker.element), note, holder];
 }
 
 export async function mix(root: HTMLElement): Promise<void> {
   const text = "Which plants and which neighbours supply mainland Greece, and when.";
-  const [recent, daily] = await Promise.all([load("market-recent"), load("market-daily")]);
-  if (!recent.ok) {
-    root.replaceChildren(intro("Power mix", text), flag(recent.message));
+  const [prices, daily] = await Promise.all([market(), load("market-daily")]);
+  if (!prices.ok) {
+    root.replaceChildren(intro("Power mix", text), flag(prices.message));
     return;
   }
-  const market = recent.data;
-  if (!daily.ok || fuels(market.series).length === 0) {
+  const [first, last] = daily.ok ? [daily.data.days[0], daily.data.days.at(-1)] : [];
+  if (!daily.ok || first === undefined || last === undefined) {
     const absent = daily.ok || daily.absent;
     root.replaceChildren(
       intro("Power mix", text),
       flag(absent ? notShown("The generation by source and the trade with the neighbours are") : daily.message),
-      ...[forecasts(market)].filter((e) => e !== undefined),
+      ...(await forecasts(prices.data)),
     );
     return;
   }
+  const bounds: Dates = [first, last];
   type Step = Period | "quarter";
-  const dataFor = (step: Step) => (step === "quarter" ? recentData(market) : longData(daily.data, step));
-  let data = dataFor("day");
+  let step: Step = "day";
+  let picked: Dates | undefined;
+  let data = longData(daily.data, "day");
+  let asked = 0;
+  const note = h("p", { class: "note why" });
+  const messages = h("div");
+
+  /** The 15-minute data of the days of a range, and nothing outside it. */
+  const read = async (dates: Dates) => {
+    const stretch = await prices.data.read(monthsOf(dates, bounds));
+    messages.replaceChildren(...stretch.messages.map(flag));
+    return stretch;
+  };
+
+  /** The data of the two charts along time, for the step and the chosen days. */
+  async function along(): Promise<Data> {
+    if (step !== "quarter") {
+      const long = longData(daily.ok ? daily.data : ({} as MarketDaily), step);
+      note.textContent = "";
+      return picked ? { ...long, zoom: positions(long.days, picked) } : long;
+    }
+    const dates = picked ?? lastDays(bounds, QUARTER_DAYS);
+    if (dayCount(dates) > DETAIL_DAYS) {
+      const long = longData(daily.ok ? daily.data : ({} as MarketDaily), "day");
+      note.textContent =
+        `${number(dayCount(dates))} days are more than the ${DETAIL_DAYS} that these charts draw every ` +
+        "15 minutes, so each point is one day. Choose a shorter range for every 15 minutes.";
+      return { ...long, zoom: positions(long.days, dates) };
+    }
+    note.textContent = "";
+    const around = lastDays([bounds[0], dates[1]], PROFILE_DAYS)[0];
+    const quarters = quarterData(await read([around < dates[0] ? around : dates[0], dates[1]]));
+    return { ...quarters, zoom: positions(quarters.days, dates) };
+  }
+
+  /** The days of the average day and the heatmap, and their data. */
+  async function chosenDays(): Promise<{ data: Data; dates: Dates; asked: Dates }> {
+    const wanted = picked ?? lastDays(bounds, PROFILE_DAYS);
+    const dates = lastDays(wanted, DETAIL_DAYS);
+    return { data: quarterData(clip(await read(dates), dates)), dates, asked: wanted };
+  }
+
+  const initial = await chosenDays();
   const chart = panel(mixSpec(data));
   const trade = panel(borderSpec(data));
-  const dates = linkedDates(() => data.days);
-  dates.link(chart);
+  const profile = panel(profileSpec(initial.data, initial.dates, onlyLast(initial.asked)));
+  const map = hours(initial.data);
+
+  const picker = datePicker((dates) => {
+    picked = dates;
+    void update(true);
+  });
+  picker.bounds(first, last);
+
+  async function update(days: boolean): Promise<void> {
+    const turn = ++asked;
+    const [next, chosen] = await Promise.all([along(), days ? chosenDays() : undefined]);
+    if (turn !== asked) return;
+    data = next;
+    chart.update(mixSpec(data));
+    trade.update(borderSpec(data));
+    if (chosen) {
+      profile.update(profileSpec(chosen.data, chosen.dates, onlyLast(chosen.asked)));
+      map.show(chosen.data);
+    }
+  }
+
+  chart.onRange((from, to) => {
+    const [start, end] = [data.days.starts[from], data.days.ends[to]];
+    if (start !== undefined && end !== undefined) picker.show([start, end]);
+  });
   root.replaceChildren(
     intro(
       "Power mix",
-      `${text} Up to ${dayShort(daily.data.days.at(-1) ?? "")}.`,
+      `${text} Up to ${dayShort(last)} ${last.slice(0, 4)}.`,
       choices<Step>(
         "One point per",
         [
@@ -367,18 +476,19 @@ export async function mix(root: HTMLElement): Promise<void> {
           { value: "week", label: "Week" },
           { value: "month", label: "Month" },
         ],
-        "day",
-        (step) => {
-          data = dataFor(step);
-          chart.update(mixSpec(data));
-          trade.update(borderSpec(data));
+        step,
+        (value) => {
+          step = value;
+          void update(false);
         },
       ),
-      dates.element,
+      picker.element,
     ),
+    note,
+    messages,
     chart.element,
     trade.element,
-    panel(profileSpec(recentData(market))).element,
-    hours(market),
+    profile.element,
+    map.element,
   );
 }

@@ -210,16 +210,18 @@ The host in `EPP_FORECAST_SSH_HOST` must be the name in the known-hosts file. Th
 
 ## Website
 
-`frontend/` is a static page (Vite and TypeScript) that explores the data and the models with zoomable Apache ECharts charts, drawn on canvas so that the Content-Security-Policy needs no exception. It has six views:
+`frontend/` is a static page (Vite and TypeScript) that explores the data and the models with zoomable Apache ECharts charts, drawn on canvas so that the Content-Security-Policy needs no exception. It has eight views:
 
-- **Forecast:** the real price and the forecast in one chart. The latest days show the price of the last 60 days, the daily forecasts that were made in advance with their P10-P90 band, the cheapest and most expensive hours, the load and renewables forecasts and the live scores. January to June 2026 shows any of the backtested models against the real price.
+- **Forecast:** the real price and the forecasts of the chosen models in one chart, over any range of days. It starts with the latest days: the daily forecasts that were made in advance with their P10-P90 band, the cheapest and most expensive hours, the load and renewables forecasts and the live scores. The real price reaches back to November 2020 and the backtest forecasts of the models to 2024. Up to June 2026 the model lines are backtest forecasts, which the page says are not live ones; from July 2026 only live forecasts are drawn. Days that a pretrained model may have seen in training are shaded.
 - **Prices:** the price range of each day, week or month since November 2020, a heatmap of hours, the average day of each year and the days with a price at or below zero.
 - **Mix:** generation by source against the load, trade with each neighbour, the average day and a heatmap of when each source runs.
-- **Inputs:** one chart for each input of the models, weather per city included, all moving together.
+- **Inputs:** one chart for each input of the models, weather per city and the availability per fuel included, all moving together.
 - **Drivers:** any input against the price, with a trend line and the correlation.
-- **Models:** each model's error from January to June 2026 by day, hour, month and kind of price, the coverage of its likely range, and the ranking.
+- **Models:** each model's error by day since 2024, and from January to June 2026 by hour, month and kind of price, the coverage of its likely range, and the ranking with RMSE and R².
+- **Plants:** the availability of each power plant by day, a heatmap per fuel.
+- **API:** every JSON file of the site with its fields, units, an example address and its schema.
 
-Every view with a time axis has From and To date fields, linked with the zoom. Each chart has a table of the same values and can be read with the keyboard. The page reads JSON files from `data/` next to it, described by the JSON Schemas in `schemas/`; each view loads only what it shows. An export without the data of the Hellenic Energy Exchange still works: each view says what is not shown. The repository has invented example files in `frontend/fixtures/`.
+The views with a time axis have From and To date fields, linked with the zoom. A chart draws at most 92 days every 15 minutes: the Forecast and Mix views show daily values for a longer range, and the Inputs and Drivers views use its last 92 days. Each chart has a table of the same values and can be read with the keyboard. The page reads JSON files from `data/` next to it, described by the JSON Schemas in `schemas/`; each view loads only what it shows, month by month and model year by model year. An export without the data of the Hellenic Energy Exchange still works: each view says what is not shown. The repository has invented example files in `frontend/fixtures/`.
 
 It needs Node (version in `frontend/.nvmrc`) and npm:
 

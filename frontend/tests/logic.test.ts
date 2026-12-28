@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { fixtures } from "../scripts/make-fixtures.ts";
-import type { Day, Forecasts, Leaderboard, Score, Scores, Status, Values } from "../src/data.ts";
+import type { Day, Forecasts, Leaderboard, ModelForecasts, Score, Scores, Status, Values } from "../src/data.ts";
+import { fieldsOf } from "../src/fields.ts";
 import { cents, price } from "../src/format.ts";
 import {
   accuracy,
@@ -13,7 +14,6 @@ import {
   closerThanSimpleRule,
   clampDates,
   combine,
-  inPeriod,
   positions,
   dailyMiss,
   delivery,
@@ -22,7 +22,14 @@ import {
   hourMeans,
   hourProfile,
   isStale,
-  latest,
+  dayCount,
+  dayForecasts,
+  history,
+  joined,
+  lastDays,
+  monthsBetween,
+  whyEmpty,
+  yearsFor,
   modelName,
   oldestFirst,
   recentScores,
@@ -360,45 +367,135 @@ describe("the stale line", () => {
   });
 });
 
-describe("the latest days", () => {
+/** A day of four quarter-hours whose first is `offset` quarter-hours after `start`. */
+const shortDay = (start: number, name: string, offset: number, live: boolean): Day => ({
+  day: name,
+  issued_at: "2026-10-19T07:00:00Z",
+  made_at: "2026-10-19T07:02:00Z",
+  live,
+  fallback: false,
+  points: Array.from({ length: 4 }, (_, i) => ({
+    ts: new Date(start + (offset + i) * QUARTER_MS).toISOString(),
+    p10: 1,
+    p50: 2,
+    p90: 3,
+  })),
+});
+
+/** A model file whose values all are `value`, from `start`. */
+const modelFile = (start: string, values: Values): ModelForecasts => ({
+  schema_version: 1,
+  generated_at: "2026-10-27T08:00:00Z",
+  model: "average_full",
+  year: Number(start.slice(0, 4)),
+  run: { name: "invented", data_cutoff: start },
+  start,
+  step_minutes: 15,
+  p10: values,
+  p50: values,
+  p90: values,
+});
+
+describe("the history", () => {
   const start = Date.parse("2026-10-20T22:00:00Z");
-  const day = (name: string, offset: number, live: boolean): Day => ({
-    day: name,
-    issued_at: "2026-10-19T07:00:00Z",
-    made_at: "2026-10-19T07:02:00Z",
-    live,
-    fallback: false,
-    points: Array.from({ length: 4 }, (_, i) => ({
-      ts: new Date(start + (offset + i) * QUARTER_MS).toISOString(),
-      p10: 1,
-      p50: 2,
-      p90: 3,
-    })),
-  });
-  const days = [day("2026-10-22", 4, true), day("2026-10-21", 0, false)];
-  const price = {
-    at: Array.from({ length: 6 }, (_, i) => start + i * QUARTER_MS),
-    values: [10, 11, 12, 13, 14, null],
-  };
+  const days = [shortDay(start, "2026-10-21", 4, true), shortDay(start, "2026-10-21", 0, false)];
+  const at = Array.from({ length: 6 }, (_, i) => start + i * QUARTER_MS);
+  const actual = [10, 11, 12, 13, 14, null];
+  const live = { model: "average_full", days };
+  const own = [{ model: "average_full", files: [] }];
 
-  it("never have the forecast of a day that was not forecast in advance beside a price", () => {
-    const line = latest(days, price);
-    expect(line.days.map((d) => d.priceOnly)).toEqual([true, false]);
-    for (const values of [line.p10, line.p50, line.p90]) {
-      expect(values.slice(0, 4)).toEqual([null, null, null, null]);
-    }
-    expect(line.p50.slice(4)).toEqual([2, 2, 2, 2]);
-    expect(line.hidden).toEqual([true, true, true, true, false, false, false, false]);
-    expect(line.actual).toEqual([10, 11, 12, 13, 14, null, null, null]);
+  it("never has a forecast that was not made in advance beside a price", () => {
+    const [line] = history(at, actual, live, own).lines;
+    expect(line?.p50).toEqual([null, null, null, null, 2, 2, 2, 2]);
+    expect(line?.hidden).toEqual([true, true, true, true, false, false, false, false]);
+    expect(history(at, actual, live, own).actual).toEqual([10, 11, 12, 13, 14, null, null, null]);
   });
 
-  it("have every forecast where there is no price", () => {
-    const line = latest(days);
-    expect(line.p50).toEqual(Array(8).fill(2));
-    expect(line.hidden).not.toContain(true);
-    expect(line.days.map((d) => [d.from, d.to, d.priceOnly])).toEqual([
-      [0, 3, false],
-      [4, 7, false],
+  it("has every daily forecast where there is no price", () => {
+    const found = history([], undefined, live, own);
+    expect(found.lines[0]?.p50).toEqual(Array(8).fill(2));
+    expect(found.lines[0]?.hidden).not.toContain(true);
+  });
+
+  it("draws no backtest forecast from 1 July 2026", () => {
+    // The last quarter-hour of 30 June and the first of 1 July, which starts at 22:00 UTC.
+    const from = "2026-06-30T21:45:00Z";
+    const times = [Date.parse(from), Date.parse(from) + QUARTER_MS];
+    const found = history(times, undefined, undefined, [{ model: "lear", files: [modelFile(from, [5, 6])] }]);
+    expect(found.lines[0]?.p50).toEqual([5, null]);
+  });
+
+  it("gives one mean per day of a model, the daily forecasts after the backtest", () => {
+    const files = [modelFile("2026-06-30T21:30:00Z", [4, 6, 100])];
+    expect(dayForecasts(files, [days[0] as Day], true)).toEqual(
+      new Map([
+        ["2026-06-30", 5],
+        ["2026-10-21", 2],
+      ]),
+    );
+    expect(dayForecasts([], [days[1] as Day], true).size).toBe(0);
+  });
+});
+
+describe("the months of a range", () => {
+  const months = ["2025-12", "2026-01", "2026-03"];
+
+  it("are those that exist and hold days of it", () => {
+    expect(monthsBetween(months, ["2025-12-31", "2026-02-10"])).toEqual(["2025-12", "2026-01"]);
+  });
+
+  it("join on one axis with a break where times are missing", () => {
+    const part = (ts: string, id: string) => ({
+      ts: [ts],
+      series: { [id]: { label: id, unit: "MW", group: "load" as const, values: [1] } },
+    });
+    const found = joined([part("2026-01-01T00:00:00Z", "a"), part("2026-02-01T00:00:00Z", "b")]);
+    expect(found.at).toHaveLength(3);
+    expect(found.series.a?.values).toEqual([1, null, null]);
+    expect(found.series.b?.values).toEqual([null, null, 1]);
+  });
+
+  it("are cut to the last days where a chart takes no more", () => {
+    expect(dayCount(["2026-01-01", "2026-12-31"])).toBe(365);
+    expect(lastDays(["2026-01-01", "2026-12-31"], 2)).toEqual(["2026-12-30", "2026-12-31"]);
+    expect(lastDays(["2026-12-31", "2026-12-31"], 7)).toEqual(["2026-12-31", "2026-12-31"]);
+  });
+});
+
+describe("the years of a model", () => {
+  const entry = { first_day: "2024-01-01", last_day: "2026-06-30", years: [2024, 2025, 2026] };
+
+  it("are those whose files hold days of a range", () => {
+    expect(yearsFor(entry, ["2025-12-30", "2026-01-02"])).toEqual([2025, 2026]);
+    expect(yearsFor(entry, ["2026-07-01", "2026-12-31"])).toEqual([]);
+    expect(yearsFor(undefined, ["2025-01-01", "2025-01-01"])).toEqual([]);
+  });
+});
+
+describe("why a model has no line", () => {
+  const entry = { first_day: "2024-01-01", last_day: "2026-06-30" };
+
+  it.each([
+    ["2023-01-01", entry, false, "start on"],
+    ["2026-08-01", entry, false, "the backtest ends on 30 June 2026"],
+    ["2026-08-01", entry, true, "only live forecasts"],
+    ["2025-01-01", undefined, false, "no forecasts of it are published"],
+    ["2025-01-01", entry, false, "no forecast of these days"],
+  ] as const)("says it for %s", (day, found, live, words) => {
+    expect(whyEmpty([day, day], found, live, "average_full")).toContain(words);
+  });
+});
+
+describe("the fields of a schema", () => {
+  it("are listed with their path, type and presence", () => {
+    const schema = {
+      properties: { days: { type: "array", items: { properties: { at: { $ref: "#/$defs/utc" } } } } },
+      required: ["days"],
+      $defs: { utc: { type: "string", format: "date-time" } },
+    };
+    expect(fieldsOf(schema)).toEqual([
+      { name: "days", type: "list of object", required: true, about: "" },
+      { name: "days[].at", type: "time in UTC", required: false, about: "" },
     ]);
   });
 });
@@ -426,30 +523,5 @@ describe("the date fields", () => {
     expect(positions(days, ["2026-01-01", "2026-01-02"])).toEqual([0, 2]);
     expect(positions(days, ["2026-01-03", "2026-01-04"])).toEqual([2, 2]);
     expect(positions(days, ["2026-01-07", "2026-01-08"])).toEqual([3, 3]);
-  });
-
-  const periods: [string, string][] = [
-    ["2026-01-01", "2026-06-30"],
-    ["2026-10-31", "2026-12-29"],
-  ];
-
-  it("choose the period of the date that was set", () => {
-    expect(inPeriod(["2026-03-15", "2026-12-29"], 0, periods)).toEqual({
-      period: 0,
-      dates: ["2026-03-15", "2026-06-30"],
-    });
-    expect(inPeriod(["2026-03-15", "2026-11-02"], 1, periods)).toEqual({
-      period: 1,
-      dates: ["2026-10-31", "2026-11-02"],
-    });
-  });
-
-  it("go to the nearest day with data, and say which date has none", () => {
-    expect(inPeriod(["2026-07-05", "2026-07-05"], 1, periods)).toEqual({
-      period: 0,
-      dates: ["2026-06-30", "2026-06-30"],
-      missed: "2026-07-05",
-    });
-    expect(inPeriod(["2026-10-20", "2026-10-20"], 0, periods).dates).toEqual(["2026-10-31", "2026-10-31"]);
   });
 });

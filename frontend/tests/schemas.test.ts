@@ -15,14 +15,17 @@ const names = [
   "leaderboard",
   "status",
   "market-recent",
+  "market-months",
   "market-daily",
   "model-errors",
   "model",
+  "models-index",
+  "plants",
 ] as const;
 const read = (path: string): string => readFileSync(join(root, path), "utf8");
-// The files of the models share one schema.
-const fixture = (name: string): object =>
-  JSON.parse(read(`fixtures/${name === "model" ? "model-average_full" : name}.json`)) as object;
+// Where the fixture of a schema has another name: the files of the models and the months share one.
+const FIXTURES: Record<string, string> = { model: "model-average_full-2026", "market-recent": "market-2026-10" };
+const fixture = (name: string): object => JSON.parse(read(`fixtures/${FIXTURES[name] ?? name}.json`)) as object;
 
 // Strict mode also checks the schema files themselves, which the Python export will use too.
 const ajv = new Ajv2020({ strict: true, allowUnionTypes: true });

@@ -174,13 +174,17 @@ nav a[aria-current] {
   font-weight: 620;
   border-color: var(--mark);
 }
-/* Six views in one row of the narrowest phones. */
-@media (max-width: 23rem) {
+/* Eight views: the row scrolls where a phone is too narrow for it. */
+nav {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+@media (max-width: 30rem) {
   nav {
     padding: 0;
   }
   nav a {
-    padding-inline: 0.3rem;
+    padding-inline: 0.2rem;
     font-size: 0.8125rem;
   }
 }
@@ -652,6 +656,44 @@ th:first-child {
 }
 .note.why {
   padding-bottom: 0.6rem;
+}
+/* The data files of the API view. */
+.rules {
+  max-width: 85ch;
+  margin: 0 0 1rem 1.1rem;
+  font-size: 0.875rem;
+}
+.file {
+  padding: 1rem 0;
+  border-top: 1px solid var(--line);
+}
+.file h2 {
+  font-size: 1rem;
+  font-weight: 620;
+}
+.file p {
+  max-width: 85ch;
+  font-size: 0.875rem;
+}
+.file dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.15rem 0.9rem;
+  margin: 0.4rem 0;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+.file dt {
+  color: var(--ink-2);
+}
+.file td {
+  text-align: left;
+  white-space: normal;
+  min-width: 5rem;
+  vertical-align: top;
+}
+.file th {
+  text-align: left;
 }
 .ranking {
   padding-top: 1rem;

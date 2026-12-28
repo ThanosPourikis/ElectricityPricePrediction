@@ -4,9 +4,12 @@ import { Validator, type Schema } from "@cfworker/json-schema";
 import forecastsSchema from "../../schemas/forecasts.schema.json";
 import leaderboardSchema from "../../schemas/leaderboard.schema.json";
 import marketDailySchema from "../../schemas/market-daily.schema.json";
+import marketMonthsSchema from "../../schemas/market-months.schema.json";
 import marketRecentSchema from "../../schemas/market-recent.schema.json";
 import modelErrorsSchema from "../../schemas/model-errors.schema.json";
 import modelSchema from "../../schemas/model.schema.json";
+import modelsIndexSchema from "../../schemas/models-index.schema.json";
+import plantsSchema from "../../schemas/plants.schema.json";
 import scoresSchema from "../../schemas/scores.schema.json";
 import statusSchema from "../../schemas/status.schema.json";
 
@@ -58,6 +61,8 @@ export interface Row {
   model: string;
   days: number;
   mae: number;
+  rmse: number;
+  r2: number | null;
   rmae: number;
   pinball_loss: number;
   coverage: number;
@@ -82,7 +87,7 @@ export type Values = (number | null)[];
 export interface Series {
   label: string;
   unit: string;
-  group: "price" | "load" | "mix" | "border" | "forecast" | "system" | "weather";
+  group: "price" | "load" | "mix" | "border" | "forecast" | "system" | "availability" | "weather";
   values: Values;
 }
 
@@ -102,13 +107,50 @@ export interface MarketDaily extends Document {
   price_by_hour: Values[];
 }
 
+/** One model in the delivery days of one year: value i starts step_minutes times i after start. */
 export interface ModelForecasts extends Document {
   model: string;
-  ts: string[];
+  year: number;
+  run: { name: string; data_cutoff: string };
+  start: string;
+  step_minutes: 15;
   p10: Values;
   p50: Values;
   p90: Values;
   actual?: Values;
+}
+
+export interface MarketMonths extends Document {
+  /** YYYY-MM, in order. */
+  months: string[];
+}
+
+export interface ModelEntry {
+  first_day: string;
+  last_day: string;
+  years: number[];
+  missing_days: string[];
+  /** Before this day a pretrained model may have seen the prices in training. */
+  unseen_from: string | null;
+}
+
+export interface ModelsIndex extends Document {
+  models: Partial<Record<string, ModelEntry>>;
+}
+
+export const PLANT_FUELS = ["lignite", "gas", "hydro"] as const;
+
+export interface Plant {
+  label: string;
+  fuel: (typeof PLANT_FUELS)[number];
+  max: number;
+  /** Available MW of each day of the file. */
+  values: Values;
+}
+
+export interface Plants extends Document {
+  days: string[];
+  plants: Partial<Record<string, Plant>>;
 }
 
 export interface Errors {
@@ -136,9 +178,12 @@ interface Files {
   "market-daily": MarketDaily;
   "model-errors": ModelErrors;
   model: ModelForecasts;
+  "market-months": MarketMonths;
+  "models-index": ModelsIndex;
+  plants: Plants;
 }
 
-const schemas: Record<keyof Files, unknown> = {
+export const schemas: Record<keyof Files, unknown> = {
   forecasts: forecastsSchema,
   scores: scoresSchema,
   leaderboard: leaderboardSchema,
@@ -147,6 +192,9 @@ const schemas: Record<keyof Files, unknown> = {
   "market-daily": marketDailySchema,
   "model-errors": modelErrorsSchema,
   model: modelSchema,
+  "market-months": marketMonthsSchema,
+  "models-index": modelsIndexSchema,
+  plants: plantsSchema,
 };
 
 /** `absent` is true when the export does not have the file, which can be on purpose. */
@@ -199,5 +247,9 @@ function once<K extends keyof Files>(name: K, file: string): Promise<Loaded<File
 export const load = <K extends Exclude<keyof Files, "model">>(name: K): Promise<Loaded<Files[K]>> =>
   once(name, name);
 
-export const loadModel = (model: string): Promise<Loaded<ModelForecasts>> =>
-  once("model", `model-${model}`);
+export const loadModel = (model: string, year: number): Promise<Loaded<ModelForecasts>> =>
+  once("model", `model-${model}-${year}`);
+
+/** The market series of one month, in the format of market-recent. */
+export const loadMonth = (month: string): Promise<Loaded<MarketRecent>> =>
+  once("market-recent", `market-${month}`);

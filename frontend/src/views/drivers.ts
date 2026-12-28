@@ -2,14 +2,15 @@
 import { extent } from "d3-array";
 
 import { color, panel, type Spec } from "../charts/panel.ts";
-import { load, type MarketRecent, type Values } from "../data.ts";
+import { load, type Forecasts, type Values } from "../data.ts";
 import { choices, h, press, select } from "../dom.ts";
 import { number, price, unitName } from "../format.ts";
-import { across, combine, fit, positions, type Dates } from "../logic.ts";
+import { across, combine, dayCount, delivery, DETAIL_DAYS, fit, lastDays, type Dates } from "../logic.ts";
 import { athensHour, athensStamp } from "../time.ts";
-import { datePicker, daysOf } from "./dates.ts";
+import { datePicker } from "./dates.ts";
 import { CITIES, VARIABLES, weatherId } from "./inputs.ts";
 import { flag, intro, notShown } from "./parts.ts";
+import { clip, market, monthsOf, type Stretch } from "./stretch.ts";
 
 interface Input {
   id: string;
@@ -19,9 +20,6 @@ interface Input {
   values: Values;
 }
 
-/** The first and last position of the quarter-hours shown. */
-type Range = [number, number];
-
 const PARTS = [
   { name: "Night, 00 to 06", color: "--p1" },
   { name: "Morning, 06 to 12", color: "--p2" },
@@ -30,7 +28,7 @@ const PARTS = [
 ];
 
 /** The inputs that have values, with the two that matter most first. */
-function inputsOf(market: MarketRecent): Input[] {
+function inputsOf(market: Stretch): Input[] {
   const of = (id: string) => market.series[id]?.values ?? [];
   const system = (id: string, name: string): Input => ({
     id,
@@ -80,18 +78,12 @@ interface Data {
   inputs: Input[];
 }
 
-/** The positions of the last `days` days up to the last price. */
-function recent(data: Data, days: number): Range {
-  const last = data.price.findLastIndex((v) => v !== null);
-  return [Math.max(0, last - days * 96 + 1), last];
-}
-
-const within = ([from, to]: Range): number[] => Array.from({ length: to - from + 1 }, (_, i) => from + i);
-
 const STEPS: Partial<Record<string, number>> = { MW: 100, "W/m\u00b2": 100, "%": 10 };
 
-function scatterSpec(data: Data, input: Input, range: Range): Spec {
-  const shown = within(range).filter((i) => (input.values[i] ?? null) !== null && (data.price[i] ?? null) !== null);
+function scatterSpec(data: Data, input: Input): Spec {
+  const shown = data.at.flatMap((_, i) =>
+    (input.values[i] ?? null) !== null && (data.price[i] ?? null) !== null ? [i] : [],
+  );
   const x = shown.map((i) => input.values[i] ?? null);
   const y = shown.map((i) => data.price[i] ?? null);
   const line = fit(x, y);
@@ -176,14 +168,12 @@ function scatterSpec(data: Data, input: Input, range: Range): Spec {
 }
 
 /** Which inputs move with the price most, at a glance. */
-function ranking(data: Data, range: Range): Spec {
-  const shown = within(range);
-  const pick = (values: Values) => shown.map((i) => values[i] ?? null);
+function ranking(data: Data): Spec {
   const found = data.inputs
     // The single cities repeat their mean.
     .filter((input) => !input.id.startsWith("openmeteo."))
     .flatMap((input) => {
-      const line = fit(pick(input.values), pick(data.price));
+      const line = fit(input.values, data.price);
       return line ? [{ name: input.name, r: line.r }] : [];
     })
     // The strongest at the top of the chart, which is drawn from the bottom.
@@ -233,87 +223,108 @@ function ranking(data: Data, range: Range): Spec {
   };
 }
 
-/** The price, or without it our own forecasts at the same times. */
-async function dataOf(market: MarketRecent): Promise<Data | undefined> {
-  const at = market.ts.map((ts) => Date.parse(ts));
-  const inputs = inputsOf(market);
-  const real = market.series["henex.day_ahead_price"]?.values;
+/** The price of a stretch of days, or without it our own forecasts at the same times. */
+function dataOf(stretch: Stretch, forecasts: Forecasts | undefined): Data {
+  const { at } = stretch;
+  const inputs = inputsOf(stretch);
+  const real = stretch.series["henex.day_ahead_price"]?.values;
   if (real) return { at, price: real, what: "price", inputs };
-  const loaded = await load("forecasts");
-  if (!loaded.ok) return undefined;
-  const p50 = new Map(loaded.data.days.flatMap((d) => d.points.map((p) => [Date.parse(p.ts), p.p50])));
-  const values = at.map((ms) => p50.get(ms) ?? null);
-  return values.some((v) => v !== null) ? { at, price: values, what: "forecast price", inputs } : undefined;
+  const p50 = new Map(forecasts?.days.flatMap((d) => d.points.map((p) => [Date.parse(p.ts), p.p50])));
+  return { at, price: at.map((ms) => p50.get(ms) ?? null), what: "forecast price", inputs };
 }
+
+const SPANS = [
+  { value: 7, label: "1 week" },
+  { value: 30, label: "1 month" },
+  { value: 60, label: "60 days" },
+];
+const DEFAULT_DAYS = 30;
 
 export async function drivers(root: HTMLElement): Promise<void> {
   const title = "What moves the price";
   const text = "One input of the models against the price at the same time.";
-  const loaded = await load("market-recent");
-  if (!loaded.ok) {
-    root.replaceChildren(intro(title, text), flag(loaded.message));
+  const prices = await market();
+  if (!prices.ok) {
+    root.replaceChildren(intro(title, text), flag(prices.message));
     return;
   }
-  const data = await dataOf(loaded.data);
-  const missing = loaded.data.series["henex.day_ahead_price"]
+  const source = prices.data;
+  const [first] = source.days;
+  const recent = await source.read(monthsOf(lastDays(source.days, Math.max(...SPANS.map((s) => s.value))), source.days));
+  const hasPrice = recent.series["henex.day_ahead_price"] !== undefined;
+  const loaded = hasPrice ? undefined : await load("forecasts");
+  const forecasts = loaded?.ok ? loaded.data : undefined;
+  const whole = dataOf(recent, forecasts);
+  // The days with a price: the rest has nothing to set against an input.
+  const priced = whole.price.findLastIndex((v) => v !== null);
+  const missing = hasPrice
     ? []
-    : [flag(`${notShown("Market prices are")}${data ? " The charts use our forecast price instead." : ""}`)];
-  let input = data?.inputs[0];
-  if (!data || !input) {
+    : [flag(`${notShown("Market prices are")}${priced < 0 ? "" : " The charts use our forecast price instead."}`)];
+  let id = whole.inputs[0]?.id;
+  if (priced < 0 || id === undefined) {
     root.replaceChildren(intro(title, text), ...missing);
     return;
   }
-  let range = recent(data, 30);
-  const scatter = panel(scatterSpec(data, input, range));
-  const bars = panel(ranking(data, range));
-  const groups = [...new Set(data.inputs.map((i) => i.group))].map((name) => ({
+  const last = delivery(whole.at[priced] ?? 0).day;
+  const listed = whole.inputs;
+  let range = lastDays([first, last], DEFAULT_DAYS);
+  let data = dataOf(clip(recent, range), forecasts);
+  let asked = 0;
+  const chosen = (): Input => {
+    const found = data.inputs.find((i) => i.id === id);
+    if (found) return found;
+    // An input without a value in these days keeps its name.
+    return { ...(listed.find((i) => i.id === id) as Input), values: [] };
+  };
+  const scatter = panel(scatterSpec(data, chosen()));
+  const bars = panel(ranking(data));
+  const groups = [...new Set(listed.map((i) => i.group))].map((name) => ({
     name,
-    options: data.inputs.filter((i) => i.group === name).map((i) => ({ value: i.id, label: i.name })),
+    options: listed.filter((i) => i.group === name).map((i) => ({ value: i.id, label: i.name })),
   }));
-  // The days with a price: the rest has nothing to set against an input.
-  const days = daysOf(data.at.slice(0, data.price.findLastIndex((v) => v !== null) + 1));
-  const update = () => {
-    if (input) scatter.update(scatterSpec(data, input, range));
-    bars.update(ranking(data, range));
-  };
+  const note = h("p", { class: "note why" });
+  const messages = h("div", {}, ...recent.messages.map(flag));
+
+  async function choose(dates: Dates): Promise<void> {
+    const turn = ++asked;
+    const wanted = lastDays(dates, DETAIL_DAYS);
+    const stretch = await source.read(monthsOf(wanted, source.days));
+    if (turn !== asked) return;
+    range = wanted;
+    data = dataOf(clip(stretch, range), forecasts);
+    messages.replaceChildren(...stretch.messages.map(flag));
+    note.textContent =
+      dayCount(dates) > DETAIL_DAYS
+        ? `These charts use at most ${DETAIL_DAYS} days of 15-minute values, so only the last ${DETAIL_DAYS} of the range are used.`
+        : "";
+    picked();
+    scatter.update(scatterSpec(data, chosen()));
+    bars.update(ranking(data));
+  }
+
+  const periods = choices("Period", SPANS, DEFAULT_DAYS, (days) => void choose(lastDays([first, last], days)));
+  const picker = datePicker((dates: Dates) => void choose(dates));
   const picked = () => {
-    picker.show([days.starts[range[0]] ?? "", days.ends[range[1]] ?? ""]);
-  };
-  const spans = [
-    { value: 7, label: "1 week" },
-    { value: 30, label: "1 month" },
-    { value: 60, label: "All 60 days" },
-  ];
-  const periods = choices(
-    "Period",
-    spans,
-    30,
-    (value) => {
-      range = recent(data, value);
-      picked();
-      update();
-    },
-  );
-  const picker = datePicker((dates: Dates) => {
-    range = positions(days, dates);
+    picker.show(range);
     // A button is highlighted only while its range is the one shown.
-    press(periods, spans.findIndex((s) => recent(data, s.value).join() === range.join()));
-    update();
-  });
-  picker.bounds(days.starts[0] ?? "", days.ends.at(-1) ?? "");
+    press(periods, SPANS.findIndex((s) => lastDays([first, last], s.value).join() === range.join()));
+  };
+  picker.bounds(first, last);
   picked();
   root.replaceChildren(
     intro(
       title,
       text,
-      select("Input", groups, input.id, (id) => {
-        input = data.inputs.find((i) => i.id === id) ?? input;
-        if (input) scatter.update(scatterSpec(data, input, range));
+      select("Input", groups, id, (value) => {
+        id = value;
+        scatter.update(scatterSpec(data, chosen()));
       }),
       periods,
       picker.element,
     ),
     ...missing,
+    note,
+    messages,
     scatter.element,
     bars.element,
   );

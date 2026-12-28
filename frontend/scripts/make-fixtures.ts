@@ -108,6 +108,8 @@ export function fixtures(): Record<string, unknown> {
     model,
     days: 365,
     mae,
+    rmse: round(mae * 1.6),
+    r2: model === "yesterday" ? null : Math.round((1 - (mae / 45) ** 2) * 100) / 100,
     rmae,
     pinball_loss,
     coverage,
@@ -129,12 +131,19 @@ export function fixtures(): Record<string, unknown> {
     row("average_full", 14.1, 0.57, 5, 80.3),
   ];
   return {
-    "market-recent.json": { ...head, ...marketRecent() },
+    "market-months.json": { ...head, months: ["2025-10", "2026-06", "2026-10"] },
+    "market-2025-10.json": { ...head, ...marketPast("2025-10-29T23:00:00Z") },
+    "market-2026-06.json": { ...head, ...marketPast("2026-06-28T22:00:00Z") },
+    "market-2026-10.json": { ...head, ...marketRecent() },
     "market-daily.json": { ...head, ...marketDaily() },
     "model-errors.json": { ...head, ...modelErrors(rows) },
     ...Object.fromEntries(
-      rows.map(({ model, mae }) => [`model-${model}.json`, { ...head, ...modelFile(model, mae) }]),
+      rows.flatMap(({ model, mae }) =>
+        yearsOf(model).map((year) => [`model-${model}-${year}.json`, { ...head, ...modelFile(model, mae, year) }]),
+      ),
     ),
+    "models-index.json": { ...head, ...modelsIndex(rows.map((r) => r.model)) },
+    "plants.json": { ...head, ...plants() },
     "forecasts.json": forecasts(DAYS),
     "forecasts-clock-changes.json": forecasts(CLOCK_CHANGE_DAYS),
     "scores.json": {
@@ -201,7 +210,7 @@ const BORDERS = [
   ["tr", "Turkey", 50],
 ] as const;
 
-type Group = "price" | "load" | "mix" | "border" | "forecast" | "system" | "weather";
+type Group = "price" | "load" | "mix" | "border" | "forecast" | "system" | "availability" | "weather";
 const entry = (label: string, unit: string, group: Group, values: (number | null)[]) => ({
   label,
   unit,
@@ -228,6 +237,31 @@ function volumes(hours: number[], seed: number) {
     ]),
   ];
   return Object.fromEntries(layers);
+}
+
+/** One value per day in the market, repeated over its quarter-hours. */
+function availability(length: number) {
+  const of = (label: string, base: number) =>
+    entry(label, "MW", "availability", Array.from({ length }, (_, i) => base + 50 * Math.floor(i / 96)));
+  return {
+    "admie.available_lignite": of("Lignite available", 1100),
+    "admie.available_gas": of("Natural gas available", 5200),
+    "admie.available_hydro": of("Hydro available", 2400),
+  };
+}
+
+/** Two earlier delivery days with a few series, for the ranges that reach back. */
+function marketPast(start: string) {
+  const ts = Array.from({ length: 192 }, (_, i) => Date.parse(start) + i * QUARTER_MS);
+  const day = (base: number, bySun: number) => ts.map((ms) => round(base + bySun * sun(new Date(ms).getUTCHours())));
+  return {
+    ts: ts.map(utc),
+    series: {
+      "henex.day_ahead_price": entry("Day-ahead price", "EUR/MWh", "price", day(140, -130)),
+      "admie.load_forecast": entry("Load forecast", "MW", "load", day(5500, 900)),
+      "admie.res_forecast": entry("RES forecast", "MW", "forecast", day(1500, 4500)),
+    },
+  };
 }
 
 /** Every 15 minutes of the delivery days 21 to 28 October 2026; the price of the 28th is not out. */
@@ -260,6 +294,7 @@ function marketRecent() {
       "admie.commissioning": system("Units in commissioning", "system", 300, 0),
       "admie.reserve_up": system("Upward reserve", "system", 2000, 0),
       "admie.reserve_down": system("Downward reserve", "system", 400, 0),
+      ...availability(ts.length),
       ...Object.fromEntries(
         CITIES.flatMap((city) =>
           WEATHER.map(([variable, label, unit, base, bySun]) => [
@@ -301,20 +336,72 @@ function marketDaily() {
   };
 }
 
-/** Two days of a model's forecast around the same invented price. */
-function modelFile(model: string, miss: number) {
-  const from = Date.parse("2026-06-28T22:00:00Z");
-  const ts = Array.from({ length: 192 }, (_, i) => from + i * QUARTER_MS);
-  const base = ts.map((ms) => 140 - 130 * sun(new Date(ms).getUTCHours()));
-  const noise = seeded(miss / 100);
+const PRETRAINED = ["chronos", "tabpfn", "tabpfn_full", "average", "average_full"];
+/** The variants with all inputs start later. */
+const yearsOf = (model: string): number[] => (model.endsWith("_full") ? [2026] : [2025, 2026]);
+const STARTS: Record<number, string> = { 2025: "2025-10-29T23:00:00Z", 2026: "2026-06-28T22:00:00Z" };
+
+/** Two days of a model's forecast in a year, around the same invented price. */
+function modelFile(model: string, miss: number, year: number) {
+  const start = STARTS[year] ?? "";
+  const base = Array.from(
+    { length: 192 },
+    (_, i) => 140 - 130 * sun(new Date(Date.parse(start) + i * QUARTER_MS).getUTCHours()),
+  );
+  const noise = seeded(miss / 100 + year / 10_000);
   const p50 = base.map((v) => round(v + noise() * miss));
   return {
     model,
-    ts: ts.map(utc),
+    year,
+    run: { name: "invented", data_cutoff: "2026-10-01T00:00:00Z" },
+    start,
+    step_minutes: 15,
     p10: p50.map((v) => round(v - 20)),
     p50,
     p90: p50.map((v) => round(v + 20)),
     actual: base.map(round),
+  };
+}
+
+function modelsIndex(models: string[]) {
+  return {
+    models: Object.fromEntries(
+      models.map((model) => {
+        const years = yearsOf(model);
+        return [
+          model,
+          {
+            first_day: years[0] === 2025 ? "2025-10-30" : "2026-06-29",
+            last_day: "2026-06-30",
+            years,
+            missing_days: [],
+            unseen_from: PRETRAINED.includes(model) ? "2025-11-01" : null,
+          },
+        ];
+      }),
+    ),
+  };
+}
+
+/** Invented plants over the hundred days up to 28 October 2026, with a stop and days without data. */
+function plants() {
+  const days = Array.from({ length: 100 }, (_, i) => new Date(Date.UTC(2026, 6, 21 + i)).toISOString().slice(0, 10));
+  const plant = (label: string, fuel: "lignite" | "gas" | "hydro", max: number, seed: number) => {
+    const noise = seeded(seed);
+    const values = days.map((_, i) => {
+      if (i >= 40 && i < 45) return seed > 0.5 ? null : 0;
+      return Math.min(max, Math.max(0, Math.round(max * (0.85 + noise() * 0.2))));
+    });
+    return { label, fuel, max, values };
+  };
+  return {
+    days,
+    plants: {
+      lignite_one: plant("INVENTED_LIGNITE1", "lignite", 300, 0.2),
+      gas_one: plant("INVENTED_GAS1", "gas", 420, 0.4),
+      gas_two: plant("INVENTED_GAS2", "gas", 800, 0.6),
+      hydro_one: plant("INVENTED_HYDRO1", "hydro", 210, 0.8),
+    },
   };
 }
 
