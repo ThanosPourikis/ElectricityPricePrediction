@@ -632,3 +632,15 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Decision: one series per unit of `FUEL_BY_UNIT`, `admie.available_unit.<unit in lower case>` (MW, one value per delivery day), from the same file and with the same availability and gate closure rules as the per-fuel series. The per-fuel series stay and are what the models read. A unit that a file does not list has no row. A file counts as stored when any unit series has it, so a rerun of the ingest over a range downloads each availability file stored without units once more, and inserts no row that exists.
 - Evidence: the parser adds each row to its unit and its fuel, so they agree; tests check it on the recorded files and in Postgres. The feature columns and values are the same with and without the unit rows. Old days are filled only when the ingest is run over them.
 - Revisit when: a model is tried with per-unit inputs, or a plant is renamed and its two series should read as one.
+
+### DEC-062: A forecast run stores every model it computes
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: ml
+- Context: `average_full` computes its two members and the baselines, but only the average was stored, so they could not be compared on live days, which are the true holdout.
+- Decision: one `epp forecast` stores, in one transaction, a `forecast_run` for the asked model, each member of an average and `yesterday`, `last_week` and `epf_naive`. No model runs twice. Each run has its own `fallback` flag and config: a member that fell back is marked, a baseline is not a fallback. The live record is kept per model: a run that may not be replaced is kept with a warning and the others are still stored; only if the kept one is the asked model's does the command fail, after storing the others. A member or a baseline with a missing value is left out with a warning. If the asked model cannot run, its EPF naive fallback and the baselines are stored, but no member. The band of a baseline is widened where needed to hold its forecast, which the table requires. The daily job and the export still look only at `average_full`, so no public file changes (DEC-056).
+- Alternatives: storing only the members and `epf_naive` (the other two baselines need no special case); storing every member as a fallback when the computation fails (a member that did not fail would be marked as if it had).
+- Consequences: six runs a day instead of one. `epp score` scores all of them. The scores of the other models are only in the database.
+- Evidence: integration tests that each stored model equals the backtest, that each model is loaded once, and for a member fallback, a kept run, a rerun before the gate closure, the scores and the export.
+- Revisit when: the site shows other models, or the daily job runs a model that does not compute these.

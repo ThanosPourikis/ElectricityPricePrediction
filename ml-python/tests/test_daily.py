@@ -179,6 +179,16 @@ def test_the_time_limits_leave_room_for_the_naive_forecast_before_the_gate() -> 
     assert daily.TIMEOUTS["remote"] >= 2 * (remote.CALL_TIMEOUT + remote.STOP_TIMEOUT)
 
 
+def test_only_the_scheduled_model_says_whether_a_day_has_its_forecast(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    asked: list[str] = []
+    monkeypatch.setattr(daily, "connect", lambda _: nullcontext())
+    monkeypatch.setattr(daily, "read_runs", lambda _, model: asked.append(model) or [])
+    assert daily._stored_run(Settings(data_dir=tmp_path), TOMORROW) is None
+    assert asked == ["average_full"]
+
+
 LATE = datetime(2026, 12, 28, 15, 0, tzinfo=UTC)  # 17:00 Athens, after the gate closure
 
 

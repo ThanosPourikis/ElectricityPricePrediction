@@ -7,7 +7,7 @@ by one made after, nor, unless it is a fallback itself, by a fallback.
 """
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 
@@ -202,6 +202,29 @@ def replace_forecast(conn: Connection, run: ForecastRun, values: pd.DataFrame) -
         msg = f"replace_forecast failed: {type(exc).__name__}: {exc}"
         raise StoreError(msg) from exc
     return run_id
+
+
+def replace_forecasts(
+    conn: Connection, forecasts: Sequence[tuple[ForecastRun, pd.DataFrame]]
+) -> dict[str, int | LiveForecastError]:
+    """``replace_forecast`` several models of one day in one transaction.
+
+    Returns the run id of each model, or why its stored run was kept: that does not stop the
+    others. Any other error stores nothing.
+    """
+    stored: dict[str, int | LiveForecastError] = {}
+    try:
+        with conn.transaction():
+            # By name, so that two runs at once take the locks in the same order.
+            for run, values in sorted(forecasts, key=lambda item: item[0].model):
+                try:
+                    stored[run.model] = replace_forecast(conn, run, values)
+                except LiveForecastError as exc:
+                    stored[run.model] = exc
+    except psycopg.Error as exc:
+        msg = f"replace_forecasts failed: {type(exc).__name__}: {exc}"
+        raise StoreError(msg) from exc
+    return stored
 
 
 def read_forecasts(conn: Connection, day: date) -> pd.DataFrame:
