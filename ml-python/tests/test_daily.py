@@ -43,7 +43,10 @@ def test_tomorrow_follows_the_athens_calendar(now: datetime, day: date) -> None:
 
 
 class Steps:
-    """Stands in for ``run_step``: records the steps and fails the ones asked to."""
+    """Stands in for ``run_step``: records the steps and fails the ones asked to.
+
+    A step is named by its limit or its command, a remote forecast also by its place.
+    """
 
     def __init__(self, *failing: str) -> None:
         self.ran: list[str] = []
@@ -51,7 +54,8 @@ class Steps:
 
     def __call__(self, *args: str, limit: str | None = None) -> bool:
         self.ran.append(" ".join(args))
-        return (limit or args[0]) not in self._failing
+        names = {limit or args[0]} | ({args[-1]} if limit == "remote" else set())
+        return names.isdisjoint(self._failing)
 
 
 def _stored(*rows: tuple[str, datetime]) -> pd.DataFrame:
@@ -84,7 +88,7 @@ def _run(  # noqa: PLR0913
     steps: Steps,
     world: World,
     *,
-    on: ForecastOn = "local",
+    on: tuple[ForecastOn, ...] = ("local",),
 ) -> list[str]:
     monkeypatch.setattr(daily, "run_step", steps)
     monkeypatch.setattr(daily, "connect", lambda _: nullcontext())
@@ -162,7 +166,7 @@ def test_a_remote_forecast_that_fails_is_made_on_this_machine_then_naive(  # noq
 ) -> None:
     caplog.set_level(logging.WARNING)
     steps = Steps(*failing)
-    assert _run(monkeypatch, tmp_path, job, steps, World(), on="colab") == failed
+    assert _run(monkeypatch, tmp_path, job, steps, World(), on=("colab",)) == failed
     forecast = "forecast --day 2026-12-29 --model average_full "
     assert [step for step in steps.ran if step.startswith("forecast")] == [
         forecast + how for how in expected
@@ -170,10 +174,29 @@ def test_a_remote_forecast_that_fails_is_made_on_this_machine_then_naive(  # noq
     assert ("the forecast on colab failed" in caplog.text) is bool(failing)
 
 
+@pytest.mark.parametrize(
+    ("failing", "expected"),
+    [
+        ((), ["colab"]),
+        (("colab",), ["colab", "desktop"]),
+        (("colab", "desktop"), ["colab", "desktop", "local"]),
+    ],
+)
+def test_the_places_of_a_forecast_are_tried_in_order(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failing: tuple[str, ...], expected: list[str]
+) -> None:
+    steps = Steps(*failing)
+    failed = _run(monkeypatch, tmp_path, "forecast", steps, World(), on=("colab", "desktop"))
+    assert failed == []
+    tried = [step.split()[-1] for step in steps.ran if step.startswith("forecast")]
+    assert tried == expected
+
+
 def test_the_time_limits_leave_room_for_the_naive_forecast_before_the_gate() -> None:
     window = (admie.gate_closure(TOMORROW) - issue_time(TOMORROW)).total_seconds()
     # The margin is for the 09:45 ingest, which may still hold the lock at 10:00.
-    needed = sum(daily.TIMEOUTS[step] for step in ("ingest", "remote", "forecast", "naive"))
+    steps = ("ingest", "remote", "remote", "forecast", "naive")
+    needed = sum(daily.TIMEOUTS[step] for step in steps)
     assert needed + 900 <= window
     # Both calls of a remote forecast can time out within the limit of its step.
     assert daily.TIMEOUTS["remote"] >= 2 * (remote.CALL_TIMEOUT + remote.STOP_TIMEOUT)

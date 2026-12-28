@@ -706,3 +706,14 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Alternatives: renew the login (it expires again, and this project needs no private image); vendoring the binaries (one more thing to update by hand).
 - Evidence: both digests resolve on Docker Hub without a login.
 - Revisit when: a project stops publishing there, or the pull limit of Docker Hub is reached.
+
+### DEC-066: The places of the daily forecast are tried in order
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: engineering
+- Context: `EPP_FORECAST_ON` named one place (DEC-053), with the home server as its fallback. That server is a small laptop: its CPU takes far longer than a GPU, and it should only schedule. A free Colab GPU is not guaranteed.
+- Decision: `EPP_FORECAST_ON` takes several places separated by commas. `epp daily` tries each in order until one makes the forecast, and this machine stays the last. `colab,desktop` is the setting of the home server. Each place has the same time limit (15 minutes), so the limit of the local forecast goes from 120 to 105 minutes: ingest, two remote places, the local forecast and the naive one still end before the gate closure.
+- Alternatives: trying both places at once (two GPUs for one forecast, and a race over which is stored); a second setting for the failover (two names for one order).
+- Evidence: tests of each order of failures and of the sum of the time limits.
+- Revisit when: a third remote place is added, or the local forecast needs more than its limit.
