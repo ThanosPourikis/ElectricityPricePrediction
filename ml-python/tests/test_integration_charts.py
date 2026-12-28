@@ -2,20 +2,21 @@
 
 import json
 from collections.abc import Iterator, Sequence
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
 import pytest
-from history import HENEX, PRICE, history, later_vintages, store
+from history import HENEX, PRICE, Row, history, later_vintages, store
 
 from epp.backtest.leaderboard import LeaderboardError
 from epp.ingest import admie, henex, openmeteo
+from epp.ingest.availability import available_at
 from epp.jobs import charts
 from epp.jobs.export import ExportError, run_export
 from epp.slots import intervals
 from epp.store.observations import Connection as Conn
-from epp.timegrid import issue_time
+from epp.timegrid import MARKET_TZ, day_bounds, issue_time
 
 pytestmark = pytest.mark.integration
 
@@ -90,25 +91,34 @@ def test_without_the_flag_no_henex_value_is_in_any_file(conn: Conn, tmp_path: Pa
     run_export(conn, site, leaderboard_runs=[run])
     assert {n for n in _names(site) if n.startswith(("market", "model"))} == {
         "market-recent",
+        "market-months",
+        "market-2025-11",
+        "models-index",
         "model-errors",
-        "model-lear",
+        "model-lear-2025",
     }
     recent = _read(site, "market-recent")
     series = recent["series"]
     assert isinstance(series, dict)
     assert not [key for key in series if key.startswith("henex.")]
     assert any(value is not None for value in series[LOAD_FORECAST]["values"])
-    assert "actual" not in _read(site, "model-lear")
+    assert "actual" not in _read(site, "model-lear-2025")
+    month = _read(site, "market-2025-11")["series"]
+    assert isinstance(month, dict)
+    assert not [key for key in month if key.startswith("henex.")]
     for path in site.iterdir():
         if path.stem not in ("model-errors", "leaderboard"):  # errors, which are large here
             assert max(_numbers(json.loads(path.read_text())), default=0) < MARK / 2, path.name
 
     run_export(conn, site, with_actuals=True, leaderboard_runs=[run])
-    assert {"market-daily", "model-epf_naive", "model-yesterday"} <= _names(site)
+    assert {"market-daily", "model-epf_naive-2025", "model-yesterday-2025"} <= _names(site)
     series = _read(site, "market-recent")["series"]
     assert isinstance(series, dict)
     assert max(v for v in series[PRICE]["values"] if v is not None) > MARK
-    actual = _read(site, "model-lear")["actual"]
+    month = _read(site, "market-2025-11")["series"]
+    assert isinstance(month, dict)
+    assert max(v for v in month[PRICE]["values"] if v is not None) > MARK
+    actual = _read(site, "model-lear-2025")["actual"]
     assert isinstance(actual, list)
     assert min(actual) > MARK / 2
 
@@ -126,7 +136,7 @@ def test_without_the_flag_a_fallback_day_has_no_forecast(conn: Conn, tmp_path: P
 
     site = tmp_path / "site"
     run_export(conn, site, leaderboard_runs=[run])
-    model = _read(site, "model-lear")
+    model = _read(site, "model-lear-2025")
     count = int(first.sum())
     for column in ("p10", "p50", "p90"):
         values = model[column]
@@ -135,7 +145,7 @@ def test_without_the_flag_a_fallback_day_has_no_forecast(conn: Conn, tmp_path: P
         assert None not in values[count:]
 
     run_export(conn, site, with_actuals=True, leaderboard_runs=[run])
-    p50 = _read(site, "model-lear")["p50"]
+    p50 = _read(site, "model-lear-2025")["p50"]
     assert isinstance(p50, list)
     assert p50[:count] == [MARK] * count
 
@@ -149,7 +159,7 @@ def test_without_the_flag_a_run_without_epf_naive_is_refused(conn: Conn, tmp_pat
         run_export(conn, site, leaderboard_runs=[run, other])
     assert not site.exists()
     run_export(conn, site, with_actuals=True, leaderboard_runs=[run, other])
-    assert "model-lear" in _names(site)
+    assert "model-lear-2025" in _names(site)
 
 
 def test_files_with_prices_of_an_earlier_run_are_removed(conn: Conn, tmp_path: Path) -> None:
@@ -157,21 +167,29 @@ def test_files_with_prices_of_an_earlier_run_are_removed(conn: Conn, tmp_path: P
     run = _recorded_run(tmp_path / "run", NOVEMBER, 1, {"epf_naive": 102.0, "lear": 101.0})
     site = tmp_path / "site"
     run_export(conn, site, with_actuals=True, leaderboard_runs=[run])
+    # A file of the older layout goes in any case.
+    (site / "model-lear.json").write_text("{}")
     # Without the runs a flagged export leaves the model files.
     run_export(conn, site, with_actuals=True)
-    assert {"market-daily", "model-epf_naive", "model-lear", "model-errors"} <= _names(site)
+    flagged = {"market-daily", "market-2025-11", "model-epf_naive-2025", "model-lear-2025"}
+    assert flagged | {"model-errors", "models-index"} <= _names(site)
+    assert "model-lear" not in _names(site)
 
     run_export(conn, site)
-    assert not {"market-daily", "model-epf_naive", "model-lear"} & _names(site)
-    assert {"model-errors", "leaderboard", "market-recent"} <= _names(site)
+    # There is no series but the price, so no month is left.
+    assert not (flagged | {"models-index"}) & _names(site)
+    assert {"model-errors", "leaderboard", "market-recent", "market-months"} <= _names(site)
 
     # A model file without prices stays when there are no runs, and goes when they lack it.
     run_export(conn, site, leaderboard_runs=[run])
     run_export(conn, site)
-    assert "model-lear" in _names(site)
+    assert {"model-lear-2025", "models-index"} <= _names(site)
     other = _recorded_run(tmp_path / "other", NOVEMBER, 1, {"epf_naive": 103.0, "chronos": 99.0})
     run_export(conn, site, leaderboard_runs=[other])
-    assert {n for n in _names(site) if n.startswith("model-")} == {"model-errors", "model-chronos"}
+    assert {n for n in _names(site) if n.startswith("model-")} == {
+        "model-errors",
+        "model-chronos-2025",
+    }
 
 
 def test_a_model_name_that_is_no_file_name_is_refused(conn: Conn, tmp_path: Path) -> None:
@@ -279,8 +297,288 @@ def test_the_errors_by_hour_month_and_regime(conn: Conn, tmp_path: Path) -> None
     assert lear["mae_by_month"] == [mean]
     assert lear["mae_by_regime"] == [114, 4, 96]
     assert lear["coverage_by_hour"] == [33.3] * 24
-    model = _read(tmp_path / "site", "model-lear")
-    p50, ts = model["p50"], model["ts"]
+    model = _read(tmp_path / "site", "model-lear-2025")
+    p50 = model["p50"]
     assert isinstance(p50, list)
+    assert (p50[0], model["start"], model["step_minutes"]) == (104, "2025-10-31T23:00:00Z", 15)
+
+
+def _months(directory: Path) -> list[str]:
+    months = _read(directory, "market-months")["months"]
+    assert isinstance(months, list)
+    return [str(month) for month in months]
+
+
+def _stamp(directory: Path, name: str) -> object:
+    """Return when the file was generated, which changes only when it is written again."""
+    return _read(directory, name)["generated_at"]
+
+
+def _series_of(directory: Path, name: str) -> dict[str, dict[str, object]]:
+    series = _read(directory, name)["series"]
+    assert isinstance(series, dict)
+    return {str(key): dict[str, object](block) for key, block in series.items()}
+
+
+def _ts(directory: Path, name: str) -> list[object]:
+    ts = _read(directory, name)["ts"]
     assert isinstance(ts, list)
-    assert (p50[0], ts[0]) == (104, "2025-10-31T23:00:00Z")
+    return list[object](ts)
+
+
+def test_only_months_that_can_change_are_written_again(conn: Conn, tmp_path: Path) -> None:
+    old = date(2025, 9, 30)
+    store(conn, history(old, old + timedelta(days=2), only=(LOAD_FORECAST,)))
+    today = datetime.now(MARKET_TZ).date()
+    store(conn, history(today, today + timedelta(days=1), only=(LOAD_FORECAST,)))
+    run_export(conn, tmp_path)
+    months = _months(tmp_path)
+    assert months[:3] == ["2025-09", "2025-10", "2025-11"]
+    assert months[-1] == f"{today:%Y-%m}"
+    assert {f"market-{month}" for month in months} <= _names(tmp_path)
+    first = _stamp(tmp_path, "market-2025-09")
+    assert len(_ts(tmp_path, "market-2025-09")) == 30 * 96
+    current = _stamp(tmp_path, f"market-{today:%Y-%m}")
+
+    (tmp_path / "market-2019-01.json").write_text("{}")
+    short = _read(tmp_path, "market-2025-10")
+    short["ts"] = _ts(tmp_path, "market-2025-10")[:96]
+    (tmp_path / "market-2025-10.json").write_text(json.dumps(short))
+    run_export(conn, tmp_path)
+    assert "market-2019-01" not in _names(tmp_path)
+    assert _stamp(tmp_path, "market-2025-09") == first
+    assert len(_ts(tmp_path, "market-2025-10")) == 31 * 96 + 4
+    assert _stamp(tmp_path, f"market-{today:%Y-%m}") != current
+
+    run_export(conn, tmp_path, all_months=True)
+    assert _stamp(tmp_path, "market-2025-09") != first
+
+
+def test_a_month_kept_from_a_flagged_export_loses_its_prices(conn: Conn, tmp_path: Path) -> None:
+    _store_marked(conn, NOVEMBER, NOVEMBER + timedelta(days=1), (PRICE, *HENEX, LOAD_FORECAST))
+    run_export(conn, tmp_path, with_actuals=True)
+    assert PRICE in _series_of(tmp_path, "market-2025-11")
+
+    run_export(conn, tmp_path)
+    assert not [k for k in _series_of(tmp_path, "market-2025-11") if k.startswith("henex.")]
+    for path in tmp_path.glob("market*.json"):
+        assert max(_numbers(json.loads(path.read_text())), default=0) < MARK / 2, path.name
+
+    # And back: the month gets its prices again.
+    run_export(conn, tmp_path, with_actuals=True)
+    assert PRICE in _series_of(tmp_path, "market-2025-11")
+
+
+def test_the_availability_is_in_the_market_files(conn: Conn, tmp_path: Path) -> None:
+    store(conn, history(NOVEMBER, NOVEMBER + timedelta(days=1), only=(admie.GAS_SERIES,)))
+    value = conn.execute("SELECT value FROM observation").fetchone()
+    assert value is not None
+    run_export(conn, tmp_path)
+    for name in ("market-recent", "market-2025-11"):
+        gas = _series_of(tmp_path, name)[admie.GAS_SERIES]
+        assert (gas["group"], gas["unit"]) == ("availability", "MW")
+        values = gas["values"]
+        assert isinstance(values, list)
+        # One value per day, repeated over its quarter-hours.
+        assert [v for v in values if v is not None] == [pytest.approx(value[0], abs=0.06)] * 96
+
+
+LONG = date(2025, 12, 31)
+
+
+def _history_and_leaderboard(conn: Conn, tmp_path: Path) -> tuple[Path, Path]:
+    """Return a history run of two days, one per year, and a leaderboard run of the second."""
+    _constant_prices(conn, LONG, LONG + timedelta(days=2), 100.0)
+    long = _recorded_run(
+        tmp_path / "long", LONG, 2, {"epf_naive": 104.0, "lear": 101.0, "ddnn": 102.0}
+    )
+    short = _recorded_run(
+        tmp_path / "short",
+        LONG + timedelta(days=1),
+        1,
+        {"epf_naive": 104.0, "lear": 99.0, "chronos": 98.0},
+    )
+    return long, short
+
+
+def test_the_model_files_by_year(conn: Conn, tmp_path: Path) -> None:
+    long, short = _history_and_leaderboard(conn, tmp_path)
+    site = tmp_path / "site"
+    run_export(conn, site, with_actuals=True, leaderboard_runs=[short], history_runs=[long])
+    found = {n for n in _names(site) if n.startswith("model-")} - {"model-errors"}
+    assert found == {
+        "model-chronos-2026",
+        "model-ddnn-2025",
+        "model-ddnn-2026",
+        "model-epf_naive-2025",
+        "model-epf_naive-2026",
+        "model-lear-2025",
+        "model-lear-2026",
+    }
+    old, new = _read(site, "model-lear-2025"), _read(site, "model-lear-2026")
+    assert (old["run"], old["start"], old["year"]) == (
+        {"name": "long", "data_cutoff": "2099-01-01T00:00:00Z"},
+        "2025-12-30T23:00:00Z",
+        2025,
+    )
+    # The year of the leaderboard run comes from it, so it matches the scores.
+    assert new["run"] == {"name": "short", "data_cutoff": "2099-01-01T00:00:00Z"}
+    assert new["p50"] == [99] * 96
+    assert new["actual"] == [100] * 96
+    models = _read(site, "models-index")["models"]
+    assert isinstance(models, dict)
+    assert models["lear"] == {
+        "first_day": "2025-12-31",
+        "last_day": "2026-01-01",
+        "years": [2025, 2026],
+        "missing_days": [],
+        "unseen_from": None,
+    }
+    assert models["chronos"]["unseen_from"] == "2025-11-01"
+    assert models["chronos"]["first_day"] == "2026-01-01"
+
+
+def test_a_year_of_a_model_has_gaps_as_nulls(conn: Conn, tmp_path: Path) -> None:
+    _constant_prices(conn, NOVEMBER, NOVEMBER + timedelta(days=3), 100.0)
+    run = _recorded_run(tmp_path / "run", NOVEMBER, 3, {"epf_naive": 104.0, "lear": 101.0})
+    frame = pd.read_csv(run / "forecasts.csv")
+    second = (NOVEMBER + timedelta(days=1)).isoformat()
+    frame[frame["day"] != second].to_csv(run / "forecasts.csv", index=False)
+    site = tmp_path / "site"
+    run_export(conn, site, with_actuals=True, leaderboard_runs=[run])
+    model = _read(site, "model-lear-2025")
+    assert model["p50"] == [101] * 96 + [None] * 96 + [101] * 96
+    # The price of a day without a forecast is there all the same.
+    assert model["actual"] == [100] * 288
+    models = _read(site, "models-index")["models"]
+    assert isinstance(models, dict)
+    assert models["lear"]["missing_days"] == [second]
+
+
+def test_without_the_flag_the_years_hold_no_prices(conn: Conn, tmp_path: Path) -> None:
+    long, short = _history_and_leaderboard(conn, tmp_path)
+    frame = pd.read_csv(long / "forecasts.csv")
+    frame.loc[frame["day"] == LONG.isoformat(), "ddnn"] = 104.0  # the fallback
+    frame.to_csv(long / "forecasts.csv", index=False)
+    site = tmp_path / "site"
+    run_export(conn, site, leaderboard_runs=[short], history_runs=[long])
+    assert not {n for n in _names(site) if "epf_naive" in n}
+    for path in site.glob("model-*-*.json"):
+        assert "actual" not in _read(site, path.stem)
+    old = _read(site, "model-ddnn-2025")
+    assert [old[key] for key in ("p10", "p50", "p90")] == [[None] * 96] * 3
+    models = _read(site, "models-index")["models"]
+    assert isinstance(models, dict)
+    assert "epf_naive" not in models
+    assert models["ddnn"]["missing_days"] == [LONG.isoformat()]
+
+
+def test_runs_that_do_not_settle_the_model_files_are_refused(conn: Conn, tmp_path: Path) -> None:
+    long, short = _history_and_leaderboard(conn, tmp_path)
+    site = tmp_path / "site"
+    with pytest.raises(ExportError, match="need the leaderboard runs"):
+        run_export(conn, site, history_runs=[long])
+    before = LONG - timedelta(days=1)
+    other = _recorded_run(tmp_path / "other", before, 2, {"epf_naive": 104.0, "lear": 101.0})
+    with pytest.raises(LeaderboardError, match="pass one of them"):
+        run_export(conn, site, leaderboard_runs=[short], history_runs=[long, other])
+    different = _recorded_run(tmp_path / "different", LONG, 2, {"lear": 90.0})
+    with pytest.raises(LeaderboardError, match="differs between"):
+        run_export(conn, site, leaderboard_runs=[short], history_runs=[long, different])
+    # The leaderboard run lacks a day of its year that the history run has.
+    wide = _recorded_run(
+        tmp_path / "wide", LONG + timedelta(days=1), 2, {"epf_naive": 104.0, "lear": 99.0}
+    )
+    with pytest.raises(LeaderboardError, match="that the leaderboard run"):
+        run_export(conn, site, leaderboard_runs=[short], history_runs=[wide])
+    assert not site.exists()
+
+
+def test_the_leaderboard_has_rmse_and_r2(conn: Conn, tmp_path: Path) -> None:
+    for offset, price in enumerate((90.0, 110.0)):
+        day = NOVEMBER + timedelta(days=offset)
+        _constant_prices(conn, day, day + timedelta(days=1), price)
+    run = _recorded_run(tmp_path / "run", NOVEMBER, 2, {"epf_naive": 100.0, "lear": 93.0})
+    run_export(conn, tmp_path / "site", leaderboard_runs=[run])
+    rows = _read(tmp_path / "site", "leaderboard")["rows"]
+    assert isinstance(rows, list)
+    found = {row["model"]: (row["rmse"], row["r2"]) for row in rows}
+    assert found["epf_naive"] == (pytest.approx(10), pytest.approx(0))
+    # Errors of 3 and 17 against a variance of 100.
+    assert found["lear"] == (pytest.approx(149**0.5), pytest.approx(-0.49))
+
+
+def _plant_rows(
+    unit: str, day: date, value: float, *, issued: datetime | None = None
+) -> Iterator[Row]:
+    """Yield the daily value of ``unit`` for ``day``, published before the issue time."""
+    start, end = day_bounds(day, MARKET_TZ)
+    series = admie.unit_series_id(unit)
+    issued = issued or issue_time(day) - timedelta(minutes=20)
+    minutes = int((end - start) / timedelta(minutes=1))
+    yield (series, start, available_at(series, issued), value, minutes, issued, issued)
+
+
+def _plants(directory: Path) -> tuple[list[object], dict[str, object]]:
+    found = _read(directory, "plants")
+    days, plants = found["days"], found["plants"]
+    assert isinstance(days, list)
+    assert isinstance(plants, dict)
+    return list[object](days), {str(key): plant for key, plant in plants.items()}
+
+
+@pytest.mark.parametrize("day", [SPRING, AUTUMN])
+def test_the_plants_have_one_value_per_day(conn: Conn, tmp_path: Path, day: date) -> None:
+    before, after = day - timedelta(days=1), day + timedelta(days=2)
+    late = issue_time(day) + timedelta(hours=1)
+    store(
+        conn,
+        iter(
+            [
+                *_plant_rows("AG_DIMITRIOS5", before, 300.04),
+                *_plant_rows("AG_DIMITRIOS5", day, 0.0),
+                *_plant_rows("AG_DIMITRIOS5", after, 342.0),
+                # Published after the issue time of the day: not known then.
+                *_plant_rows("AG_DIMITRIOS5", day, 999.0, issued=late),
+                *_plant_rows("KREMASTA", day, 437.2),
+            ]
+        ),
+    )
+    run_export(conn, tmp_path)
+    days, plants = _plants(tmp_path)
+    assert days == [(before + timedelta(days=n)).isoformat() for n in range(4)]
+    assert plants == {
+        "ag_dimitrios5": {
+            "label": "AG_DIMITRIOS5",
+            "fuel": "lignite",
+            "max": 342,
+            "values": [300, 0, None, 342],
+        },
+        "kremasta": {
+            "label": "KREMASTA",
+            "fuel": "hydro",
+            "max": 437.2,
+            "values": [None, 437.2, None, None],
+        },
+    }
+
+
+def test_the_plants_are_the_same_without_the_flag_and_hold_no_henex_value(
+    conn: Conn, tmp_path: Path
+) -> None:
+    _store_marked(conn, NOVEMBER, NOVEMBER + timedelta(days=1), (PRICE, *HENEX))
+    store(conn, iter(list(_plant_rows("HERON1", NOVEMBER, 150.0))))
+    run_export(conn, tmp_path / "without")
+    run_export(conn, tmp_path / "with", with_actuals=True)
+    without = _read(tmp_path / "without", "plants")
+    assert max(_numbers(without)) < MARK / 2
+    for key in ("days", "plants"):
+        assert _read(tmp_path / "with", "plants")[key] == without[key]
+    assert without["plants"] == {
+        "heron1": {"label": "HERON1", "fuel": "gas", "max": 150, "values": [150]}
+    }
+
+
+def test_no_plant_value_gives_an_empty_document(conn: Conn, tmp_path: Path) -> None:
+    run_export(conn, tmp_path)
+    assert _plants(tmp_path) == ([], {})

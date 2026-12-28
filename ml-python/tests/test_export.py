@@ -98,19 +98,32 @@ def test_a_failing_rename_names_the_replaced_files(tmp_path: Path) -> None:
 def test_export_passes_the_directory_and_the_flag(
     monkeypatch: pytest.MonkeyPatch, flags: list[str], wanted: bool
 ) -> None:
-    calls: list[tuple[Path, bool, list[Path]]] = []
+    calls: list[tuple[Path, bool, list[Path], list[Path], bool]] = []
 
     def record(
-        _conn: object, directory: Path, *, with_actuals: bool, leaderboard_runs: list[Path]
+        _conn: object,
+        directory: Path,
+        *,
+        with_actuals: bool,
+        leaderboard_runs: list[Path],
+        history_runs: list[Path],
+        all_months: bool,
     ) -> None:
-        calls.append((directory, with_actuals, leaderboard_runs))
+        calls.append((directory, with_actuals, leaderboard_runs, history_runs, all_months))
 
     monkeypatch.setattr(cli, "connect", lambda _settings: nullcontext())
     monkeypatch.setattr(cli, "run_export", record)
     runs = ["--leaderboard-run", "a", "--leaderboard-run", "b"]
     assert cli.main(["export", "--output", "site", *flags]) == 0
     assert cli.main(["export", "--output", "site", *flags, *runs]) == 0
-    assert calls == [(Path("site"), wanted, []), (Path("site"), wanted, [Path("a"), Path("b")])]
+    more = ["--history-run", "c", "--all-months"]
+    assert cli.main(["export", "--output", "site", *flags, *runs, *more]) == 0
+    both = [Path("a"), Path("b")]
+    assert calls == [
+        (Path("site"), wanted, [], [], False),
+        (Path("site"), wanted, both, [], False),
+        (Path("site"), wanted, both, [Path("c")], True),
+    ]
 
 
 def test_numbers_are_rounded_and_whole_ones_have_no_decimals() -> None:
@@ -118,13 +131,17 @@ def test_numbers_are_rounded_and_whole_ones_have_no_decimals() -> None:
     assert json.dumps(charts._numbers(values, 2)) == "[1.23, 5, 0, null]"
 
 
+_PRICED = {"market-daily", "model-epf_naive-2025", "model-lear-2025", "models-index"}
+_OLD = {"model-lear", "market-2020-01"}
+
+
 @pytest.mark.parametrize(
     ("with_actuals", "all_models", "stale"),
     [
-        (False, False, {"market-daily", "model-epf_naive", "model-lear"}),
-        (False, True, {"market-daily", "model-epf_naive", "model-lear", "model-ridge"}),
-        (True, False, set()),
-        (True, True, {"model-epf_naive", "model-lear", "model-ridge"}),
+        (False, False, _OLD | _PRICED),
+        (False, True, _OLD | _PRICED | {"model-ridge-2025"}),
+        (True, False, _OLD),
+        (True, True, _OLD | {"model-epf_naive-2025", "model-lear-2025", "model-ridge-2025"}),
     ],
 )
 def test_the_stale_files(
@@ -132,14 +149,24 @@ def test_the_stale_files(
 ) -> None:
     for name, text in {
         "market-daily": "{}",
+        "market-recent": "{}",
+        "market-months": "{}",
+        "market-2020-01": "{}",
+        "market-2025-01": "{}",
+        "models-index": "{}",
         "model-errors": "{}",
-        "model-epf_naive": "{}",
-        "model-lear": '{"actual":[1]}',
-        "model-ridge": "{}",
-        "model-written": "{}",
+        "model-lear": "{}",  # without a year: an older layout
+        "model-epf_naive-2025": "{}",
+        "model-lear-2025": '{"actual":[1]}',
+        "model-ridge-2025": "{}",
+        "model-written-2025": "{}",
     }.items():
         (tmp_path / f"{name}.json").write_text(text)
     found = export._stale(
-        tmp_path, {"model-written": ""}, with_actuals=with_actuals, all_models=all_models
+        tmp_path,
+        {"model-written-2025": ""},
+        ["2025-01"],
+        with_actuals=with_actuals,
+        all_models=all_models,
     )
     assert {path.stem for path in found} == stale

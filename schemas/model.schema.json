@@ -1,13 +1,16 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "The forecasts of one model of the backtest runs, in EUR/MWh, every 15 minutes. All arrays have the length of ts. actual is there only with --with-actuals. Without it, p10, p50 and p90 are null on the fallback days of the model, whose forecast is a copy of earlier prices.",
+  "title": "The forecasts of one model in the delivery days of one year, from one backtest run, in EUR/MWh. Value i of each array is for the interval that starts step_minutes times i after start; the arrays have the same length, and null is no forecast. actual is there only with --with-actuals. Without it, p10, p50 and p90 are null on the fallback days of the model, whose forecast is a copy of earlier prices.",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "schema_version",
     "generated_at",
     "model",
-    "ts",
+    "year",
+    "run",
+    "start",
+    "step_minutes",
     "p10",
     "p50",
     "p90"
@@ -23,12 +26,6 @@
       "type": "string",
       "pattern": "^[a-z0-9_]+$"
     },
-    "ts": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/utc"
-      }
-    },
     "p10": {
       "$ref": "#/$defs/values"
     },
@@ -40,6 +37,32 @@
     },
     "actual": {
       "$ref": "#/$defs/values"
+    },
+    "year": {
+      "type": "integer"
+    },
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "data_cutoff"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "data_cutoff": {
+          "$ref": "#/$defs/utc"
+        }
+      }
+    },
+    "start": {
+      "$ref": "#/$defs/utc"
+    },
+    "step_minutes": {
+      "const": 15
     }
   },
   "$defs": {

@@ -38,14 +38,15 @@ LOCK_FILE: Final = "daily.lock"
 # Seconds. On the CPU average_full takes about 20 minutes on 4 threads, longer on a slow machine,
 # and the first one also downloads the weights. From 10:00, ingest, a forecast on another machine
 # ("remote"), one on this machine and the EPF naive forecast that replaces a killed one end before
-# the gate closure at 13:00 (a test checks it).
+# the gate closure at 13:00 (a test checks it). The export runs after the forecast is stored: its
+# first run builds the file of every month, which takes about 7 minutes on a fast machine.
 TIMEOUTS: Final = {
     "ingest": 1200,
     "remote": 900,
     "forecast": 7200,
     "naive": 600,
     "score": 600,
-    "export": 600,
+    "export": 1800,
 }
 
 

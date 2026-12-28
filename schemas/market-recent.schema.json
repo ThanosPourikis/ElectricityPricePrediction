@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "The market series of the last 60 delivery days with data, every 15 minutes. ts and each values array have the same length. Forecast and weather series are as known at the issue time of their day. Groups price, mix, border and the HEnEx load are there only with --with-actuals.",
+  "title": "The market series, every 15 minutes: market-recent.json has the last 60 delivery days with data, market-YYYY-MM.json the delivery days of one month. ts and each values array have the same length. Forecast, availability and weather series are as known at the issue time of their day. Groups price, mix, border and the HEnEx load are there only with --with-actuals.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -48,6 +48,7 @@
               "border",
               "forecast",
               "system",
+              "availability",
               "weather"
             ]
           },

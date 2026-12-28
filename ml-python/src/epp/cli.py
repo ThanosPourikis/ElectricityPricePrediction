@@ -116,7 +116,20 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         action="append",
         default=[],
-        help="folder of an epp backtest run for leaderboard.json (repeatable)",
+        help="folder of an epp backtest run for leaderboard.json and the model files (repeatable)",
+    )
+    export.add_argument(
+        "--history-run",
+        type=Path,
+        action="append",
+        default=[],
+        help="folder of a longer backtest run for the model files of the years the leaderboard "
+        "runs do not cover (repeatable)",
+    )
+    export.add_argument(
+        "--all-months",
+        action="store_true",
+        help="write every market-YYYY-MM.json again, for data that was backfilled",
     )
 
     daily = subparsers.add_parser("daily", help="run a job of the daily schedule for today")
@@ -190,6 +203,8 @@ def _run_job(settings: Settings, args: argparse.Namespace) -> int:
                     args.output,
                     with_actuals=args.with_actuals or settings.export_with_actuals,
                     leaderboard_runs=args.leaderboard_run,
+                    history_runs=args.history_run,
+                    all_months=args.all_months,
                 )
     except EppError:
         logger.exception("%s failed", args.command)

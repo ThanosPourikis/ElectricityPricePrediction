@@ -150,7 +150,7 @@ make down                          # the volumes stay
 | every 30 min, 10:15 to 23:45 | `epp daily catch-up` | the same as 10:00, only if tomorrow has no forecast yet, or before 13:00 a fallback |
 | 14:30, 16:30, 20:00 | `epp daily score` | ingest, score the live forecasts whose prices are out, export |
 
-Every step is a process of its own with a time limit: a failed ingest does not stop the forecast, and a failed forecast does not stop the export. If the forecast step stored nothing (it was killed or ran out of memory), the EPF naive forecast is stored in a short step after it. Until 13:00 the catch-up tries a fallback again, and a fallback never replaces a live forecast that is not one. A job with a failed step exits non-zero and logs which. A forecast made after 13:00 (the machine was off or asleep) is stored as made afterwards: the site says so and it is never scored (DEC-040).
+Every step is a process of its own with a time limit (the export has 30 minutes, because its first run builds the file of every month and takes several minutes): a failed ingest does not stop the forecast, and a failed forecast does not stop the export. If the forecast step stored nothing (it was killed or ran out of memory), the EPF naive forecast is stored in a short step after it. Until 13:00 the catch-up tries a fallback again, and a fallback never replaces a live forecast that is not one. A job with a failed step exits non-zero and logs which. A forecast made after 13:00 (the machine was off or asleep) is stored as made afterwards: the site says so and it is never scored (DEC-040).
 
 The jobs connect as the database role `epp_jobs`. It is granted `SELECT` on the tables, `INSERT` on `observation` and `INSERT`, `UPDATE` and `DELETE` on the three forecast tables; it owns nothing, and, like every Postgres role, it can still change its own password and settings. `make jobs-role` (part of `make up`) writes its password to `deploy/secrets/` (gitignored). The containers hold on to the file they started with: after replacing it, run `make down`, then `make up`. The weights, the HEnEx archives, the request counts and the logs are on the `jobs-data` volume, and the export goes to the `export-data` volume that the web server reads. The first forecast downloads the weights (about 500 MB). The image records the git commit it was built from.
 
@@ -210,16 +210,18 @@ The host in `EPP_FORECAST_SSH_HOST` must be the name in the known-hosts file. Th
 
 ## Website
 
-`frontend/` is a static page (Vite and TypeScript) that explores the data and the models with zoomable Apache ECharts charts, drawn on canvas so that the Content-Security-Policy needs no exception. It has six views:
+`frontend/` is a static page (Vite and TypeScript) that explores the data and the models with zoomable Apache ECharts charts, drawn on canvas so that the Content-Security-Policy needs no exception. It has eight views:
 
-- **Forecast:** the real price and the forecast in one chart. The latest days show the price of the last 60 days, the daily forecasts that were made in advance with their P10-P90 band, the cheapest and most expensive hours, the load and renewables forecasts and the live scores. January to June 2026 shows any of the backtested models against the real price.
+- **Forecast:** the real price and the forecasts of the chosen models in one chart, over any range of days. It starts with the latest days: the daily forecasts that were made in advance with their P10-P90 band, the cheapest and most expensive hours, the load and renewables forecasts and the live scores. The real price reaches back to November 2020 and the backtest forecasts of the models to 2024. Up to June 2026 the model lines are backtest forecasts, which the page says are not live ones; from July 2026 only live forecasts are drawn. Days that a pretrained model may have seen in training are shaded.
 - **Prices:** the price range of each day, week or month since November 2020, a heatmap of hours, the average day of each year and the days with a price at or below zero.
 - **Mix:** generation by source against the load, trade with each neighbour, the average day and a heatmap of when each source runs.
-- **Inputs:** one chart for each input of the models, weather per city included, all moving together.
+- **Inputs:** one chart for each input of the models, weather per city and the availability per fuel included, all moving together.
 - **Drivers:** any input against the price, with a trend line and the correlation.
-- **Models:** each model's error from January to June 2026 by day, hour, month and kind of price, the coverage of its likely range, and the ranking.
+- **Models:** each model's error by day since 2024, and from January to June 2026 by hour, month and kind of price, the coverage of its likely range, and the ranking with RMSE and R².
+- **Plants:** the availability of each power plant by day, a heatmap per fuel.
+- **API:** every JSON file of the site with its fields, units, an example address and its schema.
 
-Every view with a time axis has From and To date fields, linked with the zoom. Each chart has a table of the same values and can be read with the keyboard. The page reads JSON files from `data/` next to it, described by the JSON Schemas in `schemas/`; each view loads only what it shows. An export without the data of the Hellenic Energy Exchange still works: each view says what is not shown. The repository has invented example files in `frontend/fixtures/`.
+The views with a time axis have From and To date fields, linked with the zoom. A chart draws at most 92 days every 15 minutes: the Forecast and Mix views show daily values for a longer range, and the Inputs and Drivers views use its last 92 days. Each chart has a table of the same values and can be read with the keyboard. The page reads JSON files from `data/` next to it, described by the JSON Schemas in `schemas/`; each view loads only what it shows, month by month and model year by model year. An export without the data of the Hellenic Energy Exchange still works: each view says what is not shown. The repository has invented example files in `frontend/fixtures/`.
 
 It needs Node (version in `frontend/.nvmrc`) and npm:
 
@@ -260,26 +262,32 @@ The website is static and reads JSON files. Write them from the database, after 
 make export OUTPUT=data/site
 make export OUTPUT=data/site WITH_ACTUALS=1
 make export OUTPUT=data/site LEADERBOARD_RUNS="ml-python/data/backtests/RUN_A ml-python/data/backtests/RUN_B"
+make export OUTPUT=data/site LEADERBOARD_RUNS="ml-python/data/backtests/RUN_A" HISTORY_RUNS="ml-python/data/backtests/LONG_A"
+make export OUTPUT=data/site ALL_MONTHS=1
 ```
 
 `forecasts.json` has the last 14 delivery days that the `average_full` model has a forecast for, with the time each was made (`made_at`), the information cut-off (`issued_at`) and whether it was made before the gate closure of its day (`live`). `scores.json` has the live scores of that model, and `status.json` the last time new data arrived per source, the last forecast and the recent fallback days. Each file is checked against its schema in `schemas/` before any file is replaced, and a failing check leaves the old files. Each file is replaced atomically, the set of files is not. An empty database gives valid files with no days.
 
 For the charts there are also:
 
-- `market-recent.json`: the market series of the last 60 delivery days with data, every 15 minutes: price, load, volumes by fuel, border flows, forecasts, ISP system requirements and weather. Forecasts and weather are as known at the issue time of their day.
+- `market-recent.json`: the market series of the last 60 delivery days with data, every 15 minutes: price, load, volumes by fuel, border flows, forecasts, ISP system requirements, available lignite, gas and hydro capacity, and weather. Forecasts, availability and weather are as known at the issue time of their day.
+- `plants.json`: the available capacity of each lignite, gas and hydro unit per delivery day, as known at the issue time of the day, with its highest value. It is ADMIE data, so it is written with and without `WITH_ACTUALS=1`, and in full every time.
 - `market-daily.json`: one row per delivery day from 2020-11-01, with the open, high, low, close and mean price, the quarter-hours at or below 0, the mean load, fuels and borders, and the price of each hour. It is HEnEx data only, so it is written only with `WITH_ACTUALS=1`.
-- With `LEADERBOARD_RUNS`, one `model-<name>.json` per model of the runs (forecast, band and, with `WITH_ACTUALS=1`, the actual price) and `model-errors.json` (MAE by hour, month and price regime, coverage by hour).
+- `market-YYYY-MM.json`: the same series and layout for every delivery day of one month, from 2020-11, and `market-months.json`, the months there are. A month file is written when the month has a day of the last 7 days (or later), when it is missing, ends early or has other series, and every month with `ALL_MONTHS=1` (`--all-months`): use that after a backfill or a revision of older data.
+- With `LEADERBOARD_RUNS`, one `model-<name>-<year>.json` per model and year (forecast, band and, with `WITH_ACTUALS=1`, the actual price, the run it comes from and its data cut-off), `models-index.json` (per model the first and last day, the days without a forecast, the years, and before which day a pretrained model may have seen the prices) and `model-errors.json` (MAE by hour, month and price regime, coverage by hour). Value `i` of a model file is for the interval that starts `i` times 15 minutes after its `start`.
 
-Without `WITH_ACTUALS=1` the price, volume, border and HEnEx load series are not in `market-recent.json`, the `yesterday`, `last_week` and `epf_naive` model files (copies of prices) are not written, the other model files have null `p10`, `p50` and `p90` on their fallback days (a fallback forecast is a copy of earlier prices), and files of an earlier export that hold prices are removed from the directory.
+Which runs to pass: `LEADERBOARD_RUNS` are the runs that are scored against each other, all with the same data cut-off and started on 1 January (today `--start 2026-01-01 --end 2026-07-01`). `HISTORY_RUNS` (`--history-run`) are the long runs (`--start 2024-01-01`), which only fill the model files: a year that a leaderboard run has of a model comes from it, so the file matches the scores, and the other years come from a history run. Do not pass a long run as a leaderboard run: a trained model forecasts differently in it, because the weeks of its retraining are counted from the first day of the run, and the export refuses the two. It also refuses history runs without leaderboard runs, two history runs that differ in a model or its days, and a run without the data cut-off line in its report.
+
+Without `WITH_ACTUALS=1` the price, volume, border and HEnEx load series are not in `market-recent.json`, the `yesterday`, `last_week` and `epf_naive` model files (copies of prices) are not written, the other model files have no `actual` and null `p10`, `p50` and `p90` on their fallback days (a fallback forecast is a copy of earlier prices), and files of an earlier export that hold prices are removed from the directory.
 
 The actual prices are left out unless `WITH_ACTUALS=1` (`epp export --with-actuals`), because the HEnEx terms prohibit republishing them. A fallback forecast is a copy of earlier prices, so without the flag its day is not in `forecasts.json`. With the flag, `forecasts.json` has the actual prices and fallback days only for live days (the market files hold the raw prices of every day, with no forecast next to them): next to a forecast made afterwards they would be an unofficial look at the holdout, which `make score` refuses too.
 
-`leaderboard.json` is written only with `LEADERBOARD_RUNS` (`epp export --leaderboard-run DIR`, repeatable), the folders of recorded `epp backtest` runs, merged as `make report` does: the common days from 2025-11-01, which the pretrained weights cannot have seen. Without it the file is left as it is, because it changes only when a backtest does.
+`leaderboard.json` (MAE, RMSE, R2, rMAE, pinball loss and coverage per model) is written only with `LEADERBOARD_RUNS` (`epp export --leaderboard-run DIR`, repeatable), the folders of recorded `epp backtest` runs, merged as `make report` does: the common days from 2025-11-01, which the pretrained weights cannot have seen. Without it the file is left as it is, because it changes only when a backtest does.
 
-In Docker, the scheduled jobs (above) write the other three files to the volume of the web server after every forecast and score. `EPP_EXPORT_WITH_ACTUALS=true` in `deploy/.env` (then `make up` again) makes them write the actual prices too, under the rules above. The jobs never write `leaderboard.json`; put it on the volume once, and again after a new backtest, with the run folders mounted read-only (they must be readable by other users, and were made with the database the jobs use or one with the same prices):
+In Docker, the scheduled jobs (above) write the files that need no backtest run to the volume of the web server after every forecast and score. `EPP_EXPORT_WITH_ACTUALS=true` in `deploy/.env` (then `make up` again) makes them write the actual prices too, under the rules above. The jobs never write `leaderboard.json` or the model files; put them on the volume once, and again after a new backtest, with the run folders mounted read-only (they must be readable by other users, and were made with the database the jobs use or one with the same prices):
 
 ```sh
-make jobs-leaderboard RUNS="ml-python/data/backtests/RUN_A ml-python/data/backtests/RUN_B"
+make jobs-leaderboard RUNS="ml-python/data/backtests/RUN_A ml-python/data/backtests/RUN_B" HISTORY_RUNS="ml-python/data/backtests/LONG_A"
 ```
 
 ## Data sources

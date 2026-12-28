@@ -27,7 +27,7 @@ from epp.backtest.leaderboard import (
     recorded_actuals,
     score_table,
 )
-from epp.backtest.metrics import UNSEEN_START, daily_abs_errors, model_names
+from epp.backtest.metrics import UNSEEN_START, daily_abs_errors, model_names, scored_errors
 from epp.backtest.run import NoScoredDaysError, actual_prices
 from epp.errors import EppError
 from epp.ingest import admie
@@ -53,8 +53,9 @@ _SCHEMA_VERSION = 1
 # Readable by the web server, which runs as another user.
 _FILE_MODE = 0o644
 _DIRECTORY_MODE = 0o755
-# A model name becomes a file name. "errors" is taken by model-errors.json.
-_MODEL_NAME = re.compile(r"(?!errors$)[a-z0-9_]+")
+# A model name becomes a file name.
+_MODEL_NAME = re.compile(r"[a-z0-9_]+")
+_MODEL_FILE = re.compile(r"model-(?P<model>[a-z0-9_]+)-\d{4}")
 
 
 class ExportError(EppError):
@@ -129,6 +130,8 @@ class Row(TypedDict):
     model: str
     days: int
     mae: float
+    rmse: float
+    r2: float | None
     rmae: float
     pinball_loss: float
     coverage: float
@@ -260,7 +263,16 @@ def _leaderboard(
         msg = "no common day of the runs has its actual prices"
         raise NoScoredDaysError(msg)
     table = score_table(forecasts, actual)
-    numbers = table[["mae", "rmae", "pinball", "coverage", "days"]].to_numpy(dtype=float).tolist()
+    columns = ["mae", "rmse", "rmae", "pinball", "coverage", "days"]
+    numbers = table[columns].to_numpy(dtype=float).tolist()
+    # R2 is on the intervals that every model is scored on, as MAE and RMSE are.
+    errors = scored_errors(forecasts, actual)
+    price = errors["ts_utc"].map(actual).to_numpy(dtype=float)
+    total = float(((price - price.mean()) ** 2).sum())
+    r2 = {
+        model: None if total == 0 else 1 - float((errors[model] ** 2).sum()) / total
+        for model in model_names(forecasts)
+    }
     return {
         "schema_version": _SCHEMA_VERSION,
         "generated_at": _utc(now),
@@ -274,11 +286,13 @@ def _leaderboard(
                 "model": str(model),
                 "days": int(scored),
                 "mae": mae,
+                "rmse": rmse,
+                "r2": r2[str(model)],
                 "rmae": rmae,
                 "pinball_loss": pinball,
                 "coverage": coverage,
             }
-            for model, (mae, rmae, pinball, coverage, scored) in zip(
+            for model, (mae, rmse, rmae, pinball, coverage, scored) in zip(
                 table.index, numbers, strict=True
             )
         ],
@@ -316,22 +330,45 @@ def _serialise(name: str, document: Mapping[str, object], schema_name: str | Non
 
 
 def _stale(
-    directory: Path, written: Mapping[str, str], *, with_actuals: bool, all_models: bool
+    directory: Path,
+    written: Mapping[str, str],
+    months: Sequence[str],
+    *,
+    with_actuals: bool,
+    all_models: bool,
 ) -> list[Path]:
     """Return the files of earlier runs in ``directory`` that must not stay.
 
-    Without ``with_actuals``: every file with prices that this run does not replace. With
-    ``all_models`` (the models of this run are known): every other model file.
+    Month files that are not in ``months``. Without ``with_actuals``: every file with prices that
+    this run does not replace. With ``all_models`` (the models of this run are known): every other
+    model file. Model files without a year are of an older layout and always go.
     """
     stale = [] if with_actuals else [directory / "market-daily.json"]
+    wanted = {f"market-{month}" for month in months}
+    stale += [
+        path
+        for path in sorted(directory.glob("market-*.json"))
+        if charts.MONTH_FILE.fullmatch(path.stem) and path.stem not in wanted
+    ]
+    lost_prices = False
     for path in sorted(directory.glob("model-*.json")):
         if path.stem in written or path.stem == "model-errors":
             continue
-        copy = path.stem.removeprefix("model-") in charts.PRICE_COPIES
-        if all_models or (
-            not with_actuals and (copy or '"actual":' in path.read_text("utf-8", "replace"))
-        ):
+        match = _MODEL_FILE.fullmatch(path.stem)
+        priced = (
+            match is not None
+            and not with_actuals
+            and (
+                match["model"] in charts.PRICE_COPIES
+                or '"actual":' in path.read_text("utf-8", "replace")
+            )
+        )
+        lost_prices |= priced
+        if match is None or all_models or priced:
             stale.append(path)
+    # The index would list the files that go.
+    if lost_prices and "models-index" not in written:
+        stale.append(directory / "models-index.json")
     return stale
 
 
@@ -373,20 +410,46 @@ def _write(directory: Path, documents: Mapping[str, str]) -> None:
             source.unlink(missing_ok=True)
 
 
-def run_export(
+def _load_runs(
+    leaderboard_runs: Sequence[Path], history_runs: Sequence[Path]
+) -> tuple[list[RecordedRun], list[RecordedRun]]:
+    """Read the run folders and refuse a model whose name no file can have."""
+    if history_runs and not leaderboard_runs:
+        msg = "history runs need the leaderboard runs, which decide the years they cover"
+        raise ExportError(msg)
+    recorded = [load_run(folder) for folder in leaderboard_runs]
+    history = [load_run(folder) for folder in history_runs]
+    unfit = {
+        name
+        for run in (*recorded, *history)
+        for name in model_names(run.forecasts)
+        if not _MODEL_NAME.fullmatch(name)
+    }
+    if unfit:
+        msg = f"no file can be named after the model {', '.join(map(repr, sorted(unfit)))}"
+        raise ExportError(msg)
+    return recorded, history
+
+
+def run_export(  # noqa: PLR0913 (one parameter per option of the command)
     conn: Connection,
     directory: Path,
     *,
     with_actuals: bool = False,
     leaderboard_runs: Sequence[Path] = (),
+    history_runs: Sequence[Path] = (),
+    all_months: bool = False,
 ) -> None:
     """Write ``forecasts``, ``scores``, ``status`` and the market files to ``directory``.
 
     With ``leaderboard_runs``, the folders of recorded backtest runs, ``leaderboard.json``,
-    ``model-errors.json`` and one ``model-<name>.json`` per model too. Without them existing ones
-    are left alone: they change only when a backtest does. ``market-daily.json`` is written only
-    with ``with_actuals``; without it, files of an earlier run that hold prices are removed.
-    Every document is read in one transaction and checked before a file is removed or written.
+    ``model-errors.json``, ``models-index.json`` and one ``model-<name>-<year>.json`` per model
+    and year too. ``history_runs`` are longer runs for the model files of the other years.
+    Without them existing ones are left alone: they change only when a backtest does.
+    ``market-daily.json`` is written only with ``with_actuals``; without it, files of an earlier
+    run that hold prices are removed. A month file that cannot change any more is kept, unless
+    ``all_months``. Every document is read in one transaction and checked before a file is removed
+    or written.
     """
     if with_actuals:
         logger.warning(
@@ -394,15 +457,10 @@ def run_export(
         )
     now = datetime.now(UTC)
     generated_at = _utc(now)
-    recorded = [load_run(folder) for folder in leaderboard_runs]
+    recorded, history = _load_runs(leaderboard_runs, history_runs)
     merged = merge_runs(recorded) if recorded else None
-    if merged is not None:
-        unfit = [name for name in model_names(merged) if not _MODEL_NAME.fullmatch(name)]
-        if unfit:
-            msg = f"no file can be named after the model {', '.join(map(repr, unfit))}"
-            raise ExportError(msg)
-    leaderboard = errors = None
-    models: list[charts.ModelForecasts] = []
+    leaderboard = errors = index = None
+    models: dict[str, charts.ModelForecasts] = {}
     with consistent_read(conn):
         runs = read_runs(conn, SITE_MODEL)
         recent = runs[-RECENT_DAYS:]
@@ -411,11 +469,20 @@ def run_export(
         status = _status(conn, runs, recent, now)
         recent_market = charts.market_recent(conn, now, generated_at, with_actuals=with_actuals)
         daily_market = charts.market_daily(conn, now, generated_at) if with_actuals else None
+        plants = charts.plants(conn, now, generated_at)
+        months, month_documents = charts.market_months(
+            conn,
+            directory,
+            now,
+            generated_at,
+            with_actuals=with_actuals,
+            all_months=all_months,
+        )
         if merged is not None:
             leaderboard = _leaderboard(conn, recorded, merged, now)
             errors = charts.model_errors(conn, recorded, merged, generated_at)
-            models = charts.model_files(
-                conn, recorded, merged, generated_at, with_actuals=with_actuals
+            index, models = charts.model_files(
+                conn, recorded, history, generated_at, with_actuals=with_actuals
             )
     _check_days("forecasts.json", [day["day"] for day in forecasts["days"]])
     _check_days("scores.json", [score["day"] for score in scores["scores"]])
@@ -426,17 +493,26 @@ def run_export(
         "status": _serialise("status", status),
     }
     documents["market-recent"] = _serialise("market-recent", recent_market)
+    documents["plants"] = _serialise("plants", plants)
     if daily_market is not None:
         documents["market-daily"] = _serialise("market-daily", daily_market)
     if leaderboard is not None and errors is not None:
         documents["leaderboard"] = _serialise("leaderboard", leaderboard)
         documents["model-errors"] = _serialise("model-errors", errors)
-    for document in models:
-        name = f"model-{document['model']}"
-        documents[name] = _serialise(name, document, "model")
+    documents["market-months"] = _serialise("market-months", months)
+    for name, month in month_documents.items():
+        documents[name] = _serialise(name, month, "market-recent")
+    if index is not None:
+        documents["models-index"] = _serialise("models-index", index)
+    for name, model in models.items():
+        documents[name] = _serialise(name, model, "model")
     try:
         for path in _stale(
-            directory, documents, with_actuals=with_actuals, all_models=merged is not None
+            directory,
+            documents,
+            months["months"],
+            with_actuals=with_actuals,
+            all_models=merged is not None,
         ):
             path.unlink(missing_ok=True)
     except OSError as exc:

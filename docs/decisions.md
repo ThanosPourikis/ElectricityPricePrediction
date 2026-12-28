@@ -644,6 +644,16 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Evidence: the parser adds each row to its unit and its fuel, so they agree; tests check it on the recorded files and in Postgres. The feature columns and values are the same with and without the unit rows. Old days are filled only when the ingest is run over them.
 - Revisit when: a model is tried with per-unit inputs, or a plant is renamed and its two series should read as one.
 
+### DEC-061: Long history in monthly market files and yearly model files
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: data
+- Context: the site lets the reader pick any dates. `market-recent.json` has 60 days, and the model files had only the days that every 2026 run scored. A full year of one model with a time stamp per value is about 1.7 MB.
+- Decision: `market-YYYY-MM.json` has the layout of `market-recent.json` for one month, 15 minutes everywhere, and `market-months.json` lists them. A month is written again only when it can still change (a day of the last 7 days), when its file is missing, ends early or has other series (which covers a switch of `--with-actuals`, DEC-056), or with `--all-months`. A model file is `model-<name>-<year>.json`, from one run, which it names with its cut-off, with `start` and a step of 15 minutes instead of time stamps; `models-index.json` lists the days of each model. A year that a leaderboard run has of a model comes from that run, the other years from a history run (`--history-run`): a long run retrains in other weeks than a 2026 run, so its 2026 forecasts of a trained model differ and would not match the scores. Runs that do not settle this are refused. `ridge_long` and `lear_short` are left out: their runs record no data cut-off. The leaderboard rows also have RMSE and R2 (1 - SSE/SST on the scored intervals). `plants.json` is one document of its own with one value per unit and delivery day, as known at the issue time, written in full on every export: it is ADMIE data, so `--with-actuals` does not change it. The export step of the daily run has 30 minutes instead of 10, because the first export builds every month and took 6 to 7 minutes; it runs after the forecast is stored, so it cannot make a forecast late.
+- Evidence: integration tests of both kinds of file and of each leak rule. On the recorded runs of 2026-12-16 the forecasts of `ridge`, `lear`, `xgboost` and `lightgbm` differed between the long and the 2026 runs by 1.4 to 2.8 EUR/MWh on average, and those of `chronos`, `tabpfn` and the baselines were equal.
+- Revisit when: backtest forecasts are stored in the database, or a month or year file grows past 1.5 MB.
+
 ### DEC-062: A forecast run stores every model it computes
 
 - Status: Accepted
@@ -655,3 +665,22 @@ Append-only record of consequential decisions: architecture, ML method, data, se
 - Consequences: six runs a day instead of one. `epp score` scores all of them. The scores of the other models are only in the database.
 - Evidence: integration tests that each stored model equals the backtest, that each model is loaded once, and for a member fallback, a kept run, a rerun before the gate closure, the scores and the export.
 - Revisit when: the site shows other models, or the daily job runs a model that does not compute these.
+
+### DEC-063: Any range of days, with at most 92 days every 15 minutes
+
+- Status: Accepted
+- Date: 2026-12-28
+- Area: frontend
+- Context: the export has every month of the market and every year of the models (DEC-061), and the reader should be able to pick any dates. This replaces the two periods of the forecast view and the use of `market-recent.json` in DEC-059.
+- Decision: the site reads `market-YYYY-MM.json` and `model-<name>-<year>.json` for the days of a range, and no more. A chart draws at most 92 days every 15 minutes. For a longer range the forecast view draws the average of each day (`market-daily.json` and the means of the model files) and the mix view the daily values, both saying so; the inputs and drivers views, whose series have no daily file, use the last 92 days of the range and say so. Backtest forecasts and live forecasts are told apart in words; from 2026-07-01 only live forecasts are drawn (DEC-021). The availability per plant has its own view, because it is about what could run rather than what was sold, has its own file and is tall. An API view lists the data files with the fields read from their schemas.
+- Evidence: measured with the real export of 2026-12-28, served by the web image to Chromium on the desktop machine, as the time from a change of the dates to the charts drawn. Whole months are loaded, so a range of 92 days holds four months.
+
+  | 15-minute days | Forecast view | Inputs view (11 charts) | Forecast, CPU slowed 4 times | Inputs, CPU slowed 4 times |
+  |---|---|---|---|---|
+  | 92 | 0.6 s (723 KB sent) | 1.0 s (539 KB) | 2.4 s | 4.4 s |
+  | 186 | 1.0 s (1.1 MB) | 2.1 s (927 KB) | 4.0 s | 13 s |
+  | 366 | 1.7 s (1.4 MB) | 3.5 s (1.6 MB) | 6.8 s | 21 s |
+  | 2000 | 8.8 s (5.2 MB) | 17 s (5.0 MB) | 38 s | 89 s |
+
+  A slowed CPU stands for a phone, which was not measured itself. 92 days keeps a change of dates near a second on the desktop and under five seconds slowed.
+- Revisit when: the files get a coarser resolution or a daily file of the inputs, or a phone measures slower than this.

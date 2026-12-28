@@ -16,6 +16,8 @@ const VIEWS = {
   inputs: { title: "Inputs", open: async () => (await import("./views/inputs.ts")).inputs },
   drivers: { title: "Drivers", open: async () => (await import("./views/drivers.ts")).drivers },
   models: { title: "Models", open: async () => (await import("./views/models.ts")).models },
+  plants: { title: "Plants", open: async () => (await import("./views/plants.ts")).plants },
+  api: { title: "API", open: async () => (await import("./views/api.ts")).api },
 } satisfies Record<string, { title: string; open: () => Promise<View> }>;
 
 function byId(id: string): HTMLElement {

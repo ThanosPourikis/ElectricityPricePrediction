@@ -2,10 +2,10 @@
 // their forecasts against the real price.
 import type { SeriesOption } from "../charts/echarts.ts";
 import { color, timeAxis, type Key, type Spec } from "../charts/panel.ts";
-import type { ModelForecasts, Values } from "../data.ts";
+import type { Values } from "../data.ts";
 import { h } from "../dom.ts";
 import { price } from "../format.ts";
-import { modelStyle, withGaps, type Line } from "../logic.ts";
+import { modelStyle, type Line } from "../logic.ts";
 import { athensStamp } from "../time.ts";
 import { band, points } from "./parts.ts";
 
@@ -26,46 +26,41 @@ export interface Forecast extends Chosen {
   p10: Values;
   p50: Values;
   p90: Values;
+  /** Positions whose forecast is not drawn, as against one that is missing. */
+  hidden: boolean[];
 }
 
-export interface Timeline {
+/** A stretch of an axis that is shaded and labelled, from one position to another. */
+export interface Shade {
+  from: number;
+  to: number;
+  label: string;
+}
+
+export const shaded = ({ from, to, label }: Shade) => ({
+  silent: true,
+  itemStyle: { color: color("--hover") },
+  label: { show: true, position: "insideTopLeft" as const, formatter: label, color: color("--ink-2") },
+  data: [[{ xAxis: from }, { xAxis: to }] as [{ xAxis: number }, { xAxis: number }]],
+});
+
+export type PriceChart = Pick<Spec, "title" | "zoom" | "group"> & {
   at: number[];
   actual: Values | undefined;
   lines: Forecast[];
-}
-
-/** The models of a backtest on the times of the first of them. */
-export function timeline(files: ModelForecasts[]): Timeline {
-  const first = files[0]?.ts.map((ts) => Date.parse(ts)) ?? [];
-  const { at } = withGaps(first);
-  const read = files.map((file) => {
-    const where = new Map(file.ts.map((ts, i) => [Date.parse(ts), i]));
-    const on = (values: Values): Values => at.map((ms) => values[where.get(ms) ?? -1] ?? null);
-    return { file, on };
-  });
-  const lines = read.map(({ file, on }) => ({
-    ...styled(file.model),
-    p10: on(file.p10),
-    p50: on(file.p50),
-    p90: on(file.p90),
-  }));
-  const withActual = read.find(({ file }) => file.actual);
-  return { at, lines, actual: withActual?.on(withActual.file.actual ?? []) };
-}
-
-export type PriceChart = Timeline &
-  Pick<Spec, "title" | "zoom" | "group"> & {
-    note: string;
-    /** Positions whose forecast is not drawn, as against one that is missing. */
-    hidden?: boolean[];
-    /** Instants where one delivery day ends and the next begins. */
-    boundaries?: number[];
-  };
+  note: string;
+  /** What is special about a position, such as that its forecast is from the backtest. */
+  tag?: (i: number) => string | undefined;
+  /** Instants where one delivery day ends and the next begins. */
+  boundaries?: number[];
+  shade?: Shade | undefined;
+};
 
 /** The real price and one line per model, with the likely range when there is only one. */
-export function priceSpec({ at, actual, lines, hidden, boundaries = [], ...chart }: PriceChart): Spec {
+export function priceSpec({ at, actual, lines, tag, boundaries = [], shade, ...chart }: PriceChart): Spec {
   const [only] = lines.length === 1 ? lines : [];
-  const value = (i: number, v: number | null | undefined) => (hidden?.[i] ? "not shown" : price(v));
+  const value = (line: Forecast, i: number, v: number | null | undefined) =>
+    line.hidden[i] ? "not shown" : price(v);
   const shared = { type: "line", symbol: "none", step: "end" } as const;
   return {
     title: chart.title,
@@ -73,7 +68,7 @@ export function priceSpec({ at, actual, lines, hidden, boundaries = [], ...chart
     note:
       chart.note +
       (only
-        ? " The shaded range is where the model expected the price 8 times out of 10."
+        ? " The shaded band is where the model expected the price 8 times out of 10."
         : " Choose a single model to see its likely range."),
     height: 430,
     slider: true,
@@ -84,22 +79,25 @@ export function priceSpec({ at, actual, lines, hidden, boundaries = [], ...chart
       ...keys(lines),
       ...(only ? [{ name: "Likely range", color: "--band", mark: "area" as const }] : []),
     ],
-    axis: timeAxis(at, (i) => ({
-      title: athensStamp(at[i] ?? 0),
-      rows: [
-        ...(actual ? [{ name: "Real price", value: price(actual[i]), color: "--actual" }] : []),
-        ...lines.map((l) => ({ name: l.name, value: value(i, l.p50[i]), color: l.color })),
-        ...(only
-          ? [
-              {
-                name: "Likely range",
-                value: hidden?.[i] ? "not shown" : `${price(only.p10[i])} to ${price(only.p90[i])}`,
-                color: "--band",
-              },
-            ]
-          : []),
-      ],
-    })),
+    axis: timeAxis(at, (i) => {
+      const about = tag?.(i);
+      return {
+        title: athensStamp(at[i] ?? 0) + (about ? ` (${about})` : ""),
+        rows: [
+          ...(actual ? [{ name: "Real price", value: price(actual[i]), color: "--actual" }] : []),
+          ...lines.map((l) => ({ name: l.name, value: value(l, i, l.p50[i]), color: l.color })),
+          ...(only
+            ? [
+                {
+                  name: "Likely range",
+                  value: only.hidden[i] ? "not shown" : `${price(only.p10[i])} to ${price(only.p90[i])}`,
+                  color: "--band",
+                },
+              ]
+            : []),
+        ],
+      };
+    }),
     option: () => {
       // The real price first, so that the slider shows its shape.
       const series: SeriesOption[] = [
@@ -132,6 +130,7 @@ export function priceSpec({ at, actual, lines, hidden, boundaries = [], ...chart
           data: boundaries.map((ms) => ({ xAxis: ms })),
         };
       }
+      if (head?.type === "line" && shade) head.markArea = shaded(shade);
       return { series: [...series, ...(only ? band(at, only.p10, only.p90) : [])] };
     },
   };

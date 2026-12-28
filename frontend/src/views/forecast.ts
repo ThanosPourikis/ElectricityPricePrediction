@@ -1,44 +1,53 @@
-// The forecast: the real price and the forecasts in one chart, over the latest days or over the
-// backtest, and below it, for the latest days, key figures, the inputs that shape the day and the
-// score of each past day.
+// The forecast: the real price and the forecasts of the chosen models in one chart, over any range
+// of days, and below it, for the latest days, the inputs that shape them and the score of each day.
 //
-// The holdout rule (DEC-021): a forecast made after the prices of its day were known is never drawn
-// next to the real price.
+// The holdout rule (DEC-021): from 2026-07-01 only live forecasts are drawn, and a forecast made
+// after the prices of its day were known is never drawn next to the real price.
 import { max, mean, min } from "d3-array";
 
-import { color, dayAxis, disposeAll, panel, timeAxis, type Panel, type Row, type Spec } from "../charts/panel.ts";
+import { color, dayAxis, panel, timeAxis, type Panel, type Row, type Spec } from "../charts/panel.ts";
 import {
   load,
   loadModel,
-  type Day,
   type Forecasts,
-  type MarketRecent,
+  type Loaded,
+  type MarketDaily,
+  type ModelForecasts,
+  type ModelsIndex,
   type Scores,
   type Values,
 } from "../data.ts";
-import { choices, h, press } from "../dom.ts";
+import { h } from "../dom.ts";
 import { cents, number, price } from "../format.ts";
 import {
   accuracy,
-  byMae,
   addDays,
+  byMae,
+  clampDates,
+  dayCount,
+  dayForecasts,
+  daysBetween,
+  delivery,
+  DETAIL_DAYS,
   extremeWindows,
-  inPeriod,
-  latest,
+  fileTimes,
+  HOLDOUT,
+  history,
   meanMiss,
   modelName,
   positions,
   SIMPLE_RULE,
-  times,
+  whyEmpty,
   WINDOW_POINTS,
+  yearsFor,
   type Dates,
   type Days,
-  type Latest,
+  type History,
+  type ModelLine,
 } from "../logic.ts";
 import {
   athensMoment,
   athensStamp,
-  athensTime,
   clock,
   dayLong,
   dayName,
@@ -48,30 +57,48 @@ import {
   relativeDay,
 } from "../time.ts";
 import { datePicker, daysOf } from "./dates.ts";
-import { modelChips, priceSpec, styled, timeline } from "./compare.ts";
+import { keys, lineStyle, modelChips, priceSpec, shaded, styled, type Forecast, type Shade } from "./compare.ts";
 import { figures, flag, intro, notShown, points, type Figure } from "./parts.ts";
+import { market, monthsOf, type Market, type Stretch } from "./stretch.ts";
 
 const GROUP = "forecast";
 /** The model that makes the daily forecast, where the file of the forecasts is not there to say. */
 const DEFAULT_MODEL = "average_full";
-const BACKTEST_DAYS = 14;
 const LATEST_DAYS = 7;
+/** The days that the slider of the chart can reach without loading more. */
+const AROUND_DAYS = 60;
+const PRICE = "henex.day_ahead_price";
 const ONLY_FORECASTS = " Only forecasts are drawn.";
 
 const known = (values: Values): number[] => values.filter((v) => v !== null);
+const and = (names: string[]): string => names.join(", ").replace(/, ([^,]*)$/, " and $1");
 
-/** Figures of one delivery day, from its forecast or, where that is not shown, from the real price. */
-function dayFigures(date: string, line: Latest): Figure[] {
-  const [from, to] = positions(daysOf(line.at), [date, date]);
-  const found = line.days.find((d) => d.day.day === date);
-  const day = found?.priceOnly ? undefined : found?.day;
-  const actual = line.actual.slice(from, to + 1);
-  const shown = day ? day.points.map((p) => p.p50) : actual;
+/** What a chart of 15 minutes holds. */
+interface Quarters {
+  detail: true;
+  history: History;
+  hasPrice: boolean;
+  files: Map<string, ModelForecasts[]>;
+}
+
+/** The same, one value per day, for a range that is too long for 15 minutes. */
+interface Daily {
+  detail: false;
+  days: string[];
+  actual: Values | undefined;
+  lines: { model: string; values: Values }[];
+}
+
+/** Figures of one delivery day, from a forecast of it or, where there is none, from the real price. */
+function dayFigures(date: string, data: History, main: ModelLine | undefined): Figure[] {
+  const [from, to] = positions(daysOf(data.at), [date, date]);
+  const actual = data.actual.slice(from, to + 1);
+  const shown = main ? main.p50.slice(from, to + 1) : actual;
   const values = known(shown);
   if (values.length !== shown.length || values.length < WINDOW_POINTS) {
     return [{ label: "Real price", value: "Not complete" }];
   }
-  const at = day ? times(day) : line.at.slice(from, to + 1);
+  const at = data.at.slice(from, to + 1);
   const { low, high, flat } = extremeWindows({ points: values.map((p50) => ({ p50 })) });
   const stretch = (label: string, w: typeof low): Figure => ({
     label,
@@ -88,54 +115,128 @@ function dayFigures(date: string, line: Latest): Figure[] {
       detail: `EUR/MWh, from ${price(min(values) ?? 0)} to ${price(max(values) ?? 0)}`,
     },
   ];
-  if (!day) return shape;
-  const width = mean(day.points, (p) => p.p90 - p.p10) ?? 0;
+  if (!main) return shape;
+  const width = mean(shown, (_, i) => (main.p90[from + i] ?? NaN) - (main.p10[from + i] ?? NaN));
   const missed = meanMiss(shown, actual);
   return [
     ...shape,
-    { label: "Width of the likely range", value: price(width), detail: "EUR/MWh on average" },
+    ...(width === undefined
+      ? []
+      : [{ label: "Width of the likely range", value: price(width), detail: "EUR/MWh on average" }]),
     ...(missed === null
       ? []
       : [{ label: "Missed the real price by", value: price(missed), detail: "EUR/MWh on average" }]),
   ];
 }
 
-/** Figures of several days together: of the real price, or of the forecast without one. */
-function rangeFigures(dates: Dates, line: Latest, hasPrice: boolean): Figure[] {
-  const [from, to] = positions(daysOf(line.at), dates);
-  const values = known((hasPrice ? line.actual : line.p50).slice(from, to + 1));
-  const of = hasPrice ? "EUR/MWh, real price" : "EUR/MWh, forecast";
+/** Figures of several days together: of the real price, or of a forecast without one. */
+function rangeFigures(actual: Values, forecast: Values, daily: boolean): Figure[] {
+  const real = known(actual);
+  const values = real.length > 0 ? real : known(forecast);
+  if (values.length === 0) return [];
+  const of = `EUR/MWh, ${real.length > 0 ? "real price" : "forecast"}`;
+  const each = daily ? " day average" : "";
   return [
     { label: "Average of the days", value: price(mean(values) ?? 0), detail: of },
-    { label: "Lowest", value: price(min(values) ?? 0), detail: of },
-    { label: "Highest", value: price(max(values) ?? 0), detail: of },
+    { label: `Lowest${each}`, value: price(min(values) ?? 0), detail: of },
+    { label: `Highest${each}`, value: price(max(values) ?? 0), detail: of },
   ];
 }
 
 /** The name of the chosen day or days, and what is special about them. */
-function heading([from, to]: Dates, line: Latest, now: number): HTMLElement {
-  const name = (date: string) => `${dayWeekday(date)} ${dayShort(date)}`;
-  const found = from === to ? line.days.find((d) => d.day.day === from) : undefined;
-  const notes = from === to ? [relativeDay(from, now)] : [];
-  if (found) {
-    const { day, priceOnly } = found;
-    if (priceOnly) notes.push("real price only");
-    else notes.push(day.live ? undefined : "made later", day.fallback ? "fallback" : undefined);
-  }
-  const about = notes.filter((n) => n !== undefined).join(", ");
+function heading([from, to]: Dates, notes: (string | undefined)[]): HTMLElement {
+  const name = (date: string) => `${dayWeekday(date)} ${dayShort(date)} ${date.slice(0, 4)}`;
+  const said = notes.filter((n) => n !== undefined).join(", ");
   return h(
     "h2",
     { class: "chosen" },
-    from === to ? name(from) : `${dayShort(from)} to ${dayShort(to)}`,
-    ...(about ? [" ", h("span", {}, about)] : []),
+    from === to ? name(from) : `${dayLong(from)} to ${dayLong(to)}`,
+    ...(said ? [" ", h("span", {}, said)] : []),
   );
 }
 
-function shape(line: Latest, market: MarketRecent, zoom: [number, number]): Spec | undefined {
-  const at = new Map(market.ts.map((ts, i) => [Date.parse(ts), i]));
+/** What is said about the chosen day or days, and their figures. */
+function chosenDays(
+  [from, to]: Dates,
+  data: Quarters,
+  live: Forecasts | undefined,
+  now: number,
+): { side: HTMLElement[]; text: string } {
+  const line = data.history;
+  const [start, end] = positions(daysOf(line.at), [from, to]);
+  const complete = line.lines.find((l) => known(l.p50.slice(start, end + 1)).length === end - start + 1);
+  if (from !== to) {
+    const first = line.lines.find((l) => known(l.p50.slice(start, end + 1)).length > 0);
+    const list = rangeFigures(line.actual.slice(start, end + 1), first?.p50.slice(start, end + 1) ?? [], false);
+    return {
+      side: [heading([from, to], []), figures(list)],
+      text: "Choose one day to see its cheapest and most expensive hours.",
+    };
+  }
+  const found = line.days.find((d) => d.day.day === from);
+  // A day of the daily forecasts speaks for the model that makes them, the others for the first line.
+  const liveLine = found && !found.priceOnly ? line.lines.find((l) => l.model === live?.model) : undefined;
+  const main = liveLine ?? complete;
+  const notes = [relativeDay(from, now)];
+  let text: string;
+  if (found && !found.priceOnly && liveLine) {
+    const { day } = found;
+    notes.push(day.live ? "live forecast" : "made later", day.fallback ? "fallback" : undefined);
+    const published = known(line.actual.slice(start, end + 1)).length > 0;
+    text =
+      (day.live
+        ? `Made ${athensMoment(day.made_at)}, before the prices of the day were known, `
+        : `Made afterwards, on ${athensMoment(day.made_at)}, with the data known at ${athensMoment(day.issued_at)}, `) +
+      (day.fallback ? "by a simple rule, because the model could not run." : `by ${modelName(liveLine.model)}.`) +
+      (data.hasPrice && !published ? " The real price is not published yet." : "");
+  } else if (main && from < HOLDOUT) {
+    notes.push("backtest, not a live forecast");
+    text =
+      `The figures are of the backtest forecast by ${modelName(main.model)}: computed afterwards on past data ` +
+      "to compare the models, not a forecast that was made at the time.";
+  } else if (found?.priceOnly) {
+    notes.push("real price only");
+    text =
+      `Real price only. The forecast of this day was made afterwards, on ${athensMoment(found.day.made_at)}, ` +
+      "when its prices were already known, so it is not drawn.";
+  } else {
+    notes.push("real price only");
+    text = "No forecast of this day is drawn here. Real price only.";
+  }
+  return { side: [heading([from, to], notes), figures(dayFigures(from, line, main))], text };
+}
+
+/** The days of an axis on which a line may be of prices that its model saw in training. */
+function unseen(
+  index: ModelsIndex | undefined,
+  lines: readonly { model: string; values: Values }[],
+  [from]: Dates,
+  days: readonly string[],
+): { shade: Shade; text: string } | undefined {
+  const marked = lines.flatMap(({ model, values }) => {
+    const until = index?.models[model]?.unseen_from;
+    if (!until) return [];
+    const start = values.findIndex((v, i) => v !== null && (days[i] ?? "") >= from && (days[i] ?? "") < until);
+    return start < 0 ? [] : [{ model, until, start }];
+  });
+  const until = marked.map((m) => m.until).sort().at(-1);
+  if (until === undefined) return undefined;
+  const to = days.findLastIndex((day) => day < until);
+  if (to < 0) return undefined;
+  return {
+    // From the first forecast on, not over the years before the models start.
+    shade: { from: Math.min(...marked.map((m) => m.start)), to, label: "may be known to the model" },
+    text:
+      `Shaded, before ${dayLong(until)}: ${and(marked.map((m) => modelName(m.model)))} ` +
+      "may have seen those prices in training, so a close forecast there proves little.",
+  };
+}
+
+function shapeSpec(at: number[], market: Stretch, zoom: [number, number]): Spec | undefined {
+  const where = new Map(market.at.map((ms, i) => [ms, i]));
   const over = (id: string): Values => {
     const values = market.series[id]?.values ?? [];
-    return line.at.map((ms) => values[at.get(ms) ?? -1] ?? null);
+    return at.map((ms) => values[where.get(ms) ?? -1] ?? null);
   };
   const demand = over("admie.load_forecast");
   const renewables = over("admie.res_forecast");
@@ -159,24 +260,75 @@ function shape(line: Latest, market: MarketRecent, zoom: [number, number]): Spec
       { name: "Load forecast", color: "--ink", mark: "line" },
       { name: "Renewables forecast", color: "--renewables", mark: "area" },
     ],
-    axis: timeAxis(line.at, (i) => ({ title: athensStamp(line.at[i] ?? 0), rows: read(i) })),
+    axis: timeAxis(at, (i) => ({ title: athensStamp(at[i] ?? 0), rows: read(i) })),
     option: () => ({
       series: [
         {
           type: "line",
           name: "Load forecast",
           symbol: "none",
-          data: points(line.at, demand),
+          data: points(at, demand),
           lineStyle: { color: color("--ink"), width: 2 },
         },
         {
           type: "line",
           name: "Renewables forecast",
           symbol: "none",
-          data: points(line.at, renewables),
+          data: points(at, renewables),
           lineStyle: { color: color("--renewables"), width: 1.5 },
           areaStyle: { color: color("--renewables"), opacity: 0.35 },
         },
+      ],
+    }),
+  };
+}
+
+/** One value per day, for a long range. */
+function dailySpec({ days, actual, lines }: Daily, shade: Shade | undefined): Spec {
+  const named = lines.map((l) => ({ ...styled(l.model), values: l.values }));
+  return {
+    title: actual ? "Forecasts against the real price, day by day" : "Forecasts, day by day",
+    unit: "EUR/MWh, average of each day",
+    note:
+      `${number(days.length)} days are more than the ${DETAIL_DAYS} that this chart draws every 15 minutes, ` +
+      "so each point is the average of one day. Choose a shorter range for every 15 minutes. " +
+      "Up to 30 June 2026 the model lines are backtest forecasts, not live ones.",
+    height: 430,
+    slider: true,
+    group: GROUP,
+    zoom: [0, days.length - 1],
+    keys: [...(actual ? [{ name: "Real price", color: "--actual", mark: "line" as const }] : []), ...keys(named)],
+    axis: dayAxis(days, (i) => ({
+      title: dayLong(days[i] ?? ""),
+      rows: [
+        ...(actual ? [{ name: "Real price", value: price(actual[i]), color: "--actual" }] : []),
+        ...named.map((l) => ({ name: l.name, value: price(l.values[i]), color: l.color })),
+      ],
+    })),
+    option: () => ({
+      series: [
+        ...(actual
+          ? [
+              {
+                type: "line" as const,
+                name: "Real price",
+                symbol: "none",
+                z: 5,
+                data: actual,
+                lineStyle: { color: color("--actual"), width: 1.5 },
+                ...(shade ? { markArea: shaded(shade) } : {}),
+              },
+            ]
+          : []),
+        ...named.map((l, i) => ({
+          type: "line" as const,
+          name: l.name,
+          symbol: "none",
+          z: 4,
+          data: l.values,
+          lineStyle: lineStyle(l, 1.25),
+          ...(!actual && i === 0 && shade ? { markArea: shaded(shade) } : {}),
+        })),
       ],
     }),
   };
@@ -223,363 +375,356 @@ function scoreSpec(scores: Scores, model: string): Spec | undefined {
   };
 }
 
-const madeBy = (day: Day, model: string): string =>
-  (day.live
-    ? `Made ${athensMoment(day.made_at)}, before the prices of the day were known, `
-    : `Made afterwards, on ${athensMoment(day.made_at)}, with the data known at ${athensMoment(day.issued_at)}, `) +
-  (day.fallback ? "by a simple rule, because the model could not run." : `by ${modelName(model)}.`);
-
-/** What the line under the chart says about the chosen days. */
-function about([from, to]: Dates, line: Latest, model: string, days: Day[], hasPrice: boolean): string {
-  if (from !== to) {
-    return (
-      `Forecasts by ${modelName(model)}, each day from the data known at ` +
-      `${athensTime(days[0]?.issued_at ?? 0)} the day before.`
-    );
-  }
-  const found = line.days.find((d) => d.day.day === from);
-  if (!found) return "No forecast was made for this day. Real price only.";
-  const { day, priceOnly } = found;
-  if (priceOnly) {
-    return (
-      `Real price only. The forecast of this day was made afterwards, on ${athensMoment(day.made_at)}, ` +
-      "when its prices were already known, so it is not drawn."
-    );
-  }
-  const unpublished = hasPrice && known(line.actual.slice(found.from, found.to + 1)).length === 0;
-  return madeBy(day, model) + (unpublished ? " The real price is not published yet." : "");
+/** The range and the chosen day of the address, `#/forecast/<from>/<to>`, that other views link to. */
+function addressed(bounds: Dates): Dates | undefined {
+  const [, , from = "", to = ""] = location.hash.split("/");
+  const date = /^\d{4}-\d{2}-\d{2}$/;
+  return date.test(from) && date.test(to) ? clampDates([from, to], 1, bounds, bounds) : undefined;
 }
-
-/** What the controls above the chart work on: the period that is drawn. */
-interface Drawn {
-  days: () => Days;
-  chart: () => Panel | undefined;
-  /** Say which days were chosen. */
-  chose: (dates: Dates) => void;
-}
-
-/** The latest days: the price of the last two months and the forecasts of the export. */
-function drawLatest(
-  root: HTMLElement,
-  { model, days }: Forecasts,
-  market: MarketRecent | undefined,
-  compare: boolean,
-): Drawn {
-  const found = priceOf(market);
-  const line = latest(
-    days,
-    found && market ? { at: market.ts.map((ts) => Date.parse(ts)), values: found.values } : undefined,
-  );
-  const hasPrice = found !== undefined;
-  const newest = line.days.at(-1);
-  const zoom: [number, number] = [Math.max(0, (newest?.to ?? 0) - LATEST_DAYS * 96 + 1), newest?.to ?? 0];
-
-  // Only the model of the daily forecast has forecasts for these days.
-  const chips = modelChips([model], new Set([model]), () => undefined);
-
-  const chart = panel(
-    priceSpec({
-      at: line.at,
-      actual: hasPrice ? line.actual : undefined,
-      lines: [{ ...styled(model), p10: line.p10, p50: line.p50, p90: line.p90 }],
-      hidden: line.hidden,
-      boundaries: line.days.slice(1).map(({ from }) => line.at[from] ?? 0),
-      title: hasPrice ? "Forecast and real price" : "Forecast price",
-      note:
-        (hasPrice
-          ? "The strong line is the real price. A forecast made after the prices were known is not drawn. "
-          : "") +
-        "Drag the slider or the chart to move through the days. 100 EUR/MWh is 10 cents per kWh, " +
-        "before network charges, taxes and the supplier's margin.",
-      zoom,
-      group: GROUP,
-    }),
-  );
-  const side = h("div");
-  const made = h("p", { class: "note", id: "made" });
-  const chose = (dates: Dates) => {
-    const [from, to] = dates;
-    side.replaceChildren(
-      heading(dates, line, Date.now()),
-      figures(from === to ? dayFigures(from, line) : rangeFigures(dates, line, hasPrice)),
-    );
-    made.textContent = about(dates, line, model, days, hasPrice);
-  };
-  if (newest) chose([newest.day.day, newest.day.day]);
-  root.append(
-    chips.element,
-    ...(compare
-      ? [
-          h(
-            "p",
-            { class: "note why" },
-            "Compare other models in ",
-            h("a", { href: HASH.backtest }, "January to June 2026"),
-            ".",
-          ),
-        ]
-      : []),
-    h("div", { class: "beside" }, h("div", {}, chart.element, made), side),
-  );
-
-  // Beneath the forecast.
-  const below = h("div");
-  const record = h("div");
-  root.append(below, record);
-  const inputs = market ? shape(line, market, zoom) : undefined;
-  if (inputs) below.append(panel(inputs).element);
-  void load("scores").then((scores) => {
-    if (!record.isConnected) return;
-    if (!scores.ok) {
-      record.append(flag(scores.message));
-      return;
-    }
-    const spec = scoreSpec(scores.data, model);
-    record.append(
-      spec
-        ? panel(spec).element
-        : h(
-            "p",
-            { class: "note" },
-            "Live scores start after the first scored day. The Models page shows how the models did on past days.",
-          ),
-    );
-  });
-  const axis = daysOf(line.at);
-  return { days: () => axis, chart: () => chart, chose };
-}
-
-/** January to June 2026: any of the models of the backtest against the real price. */
-function drawBacktest(
-  root: HTMLElement,
-  names: readonly string[],
-  chosen: Set<string>,
-  drew: (chart: Panel) => void,
-): Drawn {
-  const notes = h("div");
-  const below = h("div");
-  const absent = new Set<string>();
-  let drawn: Panel | undefined;
-  let axis: Days = { starts: [], ends: [] };
-  let asked = 0;
-
-  async function draw(): Promise<void> {
-    const turn = ++asked;
-    const picked = names.filter((m) => chosen.has(m));
-    const loaded = await Promise.all(picked.map(async (model) => ({ model, file: await loadModel(model) })));
-    // A newer choice was made in the meantime.
-    if (turn !== asked || !below.isConnected) return;
-    const files = loaded.flatMap(({ file }) => (file.ok ? [file.data] : []));
-    const failed = loaded.flatMap(({ model, file }) => {
-      if (file.ok) return [];
-      // An export may leave a model out on purpose.
-      if (!file.absent) return [flag(file.message)];
-      absent.add(model);
-      chosen.delete(model);
-      chips.disable(model);
-      return [];
-    });
-    const line = timeline(files);
-    notes.replaceChildren(
-      ...failed,
-      ...(absent.size > 0
-        ? [h("p", { class: "note why" }, `Not published here: ${[...absent].map(modelName).join(", ")}.`)]
-        : []),
-      ...(files.length > 0 && !line.actual ? [flag(notShown("The real prices are") + ONLY_FORECASTS)] : []),
-    );
-    if (files.length === 0) return;
-    axis = daysOf(line.at);
-    const spec = priceSpec({
-      ...line,
-      title: line.actual ? "Forecasts against the real price" : "Forecasts",
-      note: `Drag the slider to move from ${dayLong(axis.starts[0] ?? "")} to ${dayLong(axis.ends.at(-1) ?? "")}.`,
-      zoom: drawn ? undefined : [Math.max(0, line.at.length - BACKTEST_DAYS * 96), line.at.length - 1],
-    });
-    if (drawn) drawn.update(spec);
-    else {
-      drawn = panel(spec);
-      below.append(drawn.element);
-      drew(drawn);
-    }
-  }
-
-  const chips = modelChips(names, chosen, () => void draw());
-  root.append(chips.element, notes, below);
-  void draw();
-  return { days: () => axis, chart: () => drawn, chose: () => undefined };
-}
-
-const priceOf = (market: MarketRecent | undefined) =>
-  Object.values(market?.series ?? {}).find((s) => s?.group === "price");
-
-type Period = "latest" | "backtest";
-
-const HASH: Record<Period, string> = { latest: "#/forecast", backtest: "#/forecast/2026" };
-const PERIODS: Period[] = ["latest", "backtest"];
-/** The period of an address of this view. */
-const periodOf = (hash: string): Period => (hash.startsWith(HASH.backtest) ? "backtest" : "latest");
 
 export async function forecast(root: HTMLElement): Promise<void> {
-  const body = h("div");
-  const status = h("p", { class: "note", role: "status" });
-  let period = periodOf(location.hash);
-  const chosen = new Set([DEFAULT_MODEL, SIMPLE_RULE]);
-  let asked = 0;
-  let drawn: Drawn | undefined;
-  // The days that can be chosen, the backtest first, as far as the files are there.
-  const periods: { period: Period; days: Dates }[] = [];
-  /** The range shown, the day or days that were chosen, and a choice that waits for its period. */
-  let shown: Dates = ["", ""];
-  let day: Dates = ["", ""];
-  let waiting: Dates | undefined;
+  const head = intro(
+    "Forecast",
+    "The day-ahead price of electricity in Greece, forecast the morning before. Athens time.",
+  );
+  const [forecasts, prices, daily, board, index] = await Promise.all([
+    load("forecasts"),
+    market(),
+    load("market-daily"),
+    load("leaderboard"),
+    load("models-index"),
+  ]);
+  const live = forecasts.ok && forecasts.data.days.length > 0 ? forecasts.data : undefined;
+  const models = index.ok ? index.data : undefined;
+  const liveModel = live?.model ?? DEFAULT_MODEL;
+  const liveDays = (live?.days ?? []).map((d) => d.day).sort();
+  const entries = Object.values(models?.models ?? {}).flatMap((e) => (e ? [e] : []));
 
-  const bounds = (): Dates | undefined => periods.find((p) => p.period === period)?.days;
-  const say = (dates: Dates) => {
-    day = dates;
-    drawn?.chose(dates);
-    const [first = "", last = ""] = bounds() ?? [];
-    previous.disabled = dates[1] <= first;
-    next.disabled = dates[1] >= last;
-  };
-  const apply = (dates: Dates) => {
-    const chart = drawn?.chart();
-    if (!drawn || !chart) return;
-    picker.show(dates);
-    say(dates);
-    chart.zoom(...positions(drawn.days(), dates));
-  };
-  const choose = (dates: Dates, edited: 0 | 1) => {
-    // The period that is shown is kept where it has the date.
-    const ordered = [...periods].sort((a, b) => Number(b.period === period) - Number(a.period === period));
-    const found = inPeriod(dates, edited, ordered.map((p) => p.days));
-    const target = ordered[found.period]?.period ?? period;
-    status.textContent = found.missed
-      ? `No data for ${dayLong(found.missed)}. Showing ${dayLong(found.dates[edited])}.`
-      : "";
-    if (target === period) apply(found.dates);
-    else {
-      waiting = found.dates;
-      location.hash = HASH[target];
-    }
-  };
-  const picker = datePicker(choose);
-  const link = (chart: Panel) => {
-    chart.onRange((from, to) => {
-      const { starts, ends } = drawn?.days() ?? { starts: [], ends: [] };
-      const [start, end] = [starts[from], ends[to]];
-      if (start === undefined || end === undefined) return;
-      shown = [start, end];
-      picker.show(shown);
-    });
-  };
-  const step = (label: string, by: number) => {
-    const button = h("button", { type: "button" }, label);
-    button.addEventListener("click", () => {
-      const to = addDays(day[1] || shown[1], by);
-      choose([to, to], 1);
-    });
-    return button;
-  };
-  const previous = step("Previous day", -1);
-  const next = step("Next day", 1);
-  const whole = h("button", { type: "button" }, "All days");
-  whole.addEventListener("click", () => {
-    const all = bounds();
-    if (all) choose(all, 1);
+  const firsts = [...(prices.ok ? [prices.data.days[0]] : []), ...entries.map((e) => e.first_day), ...liveDays];
+  const lasts = [...(prices.ok ? [prices.data.days[1]] : []), ...entries.map((e) => e.last_day), ...liveDays];
+  const [first, last] = [firsts.sort()[0], lasts.sort().at(-1)];
+  // A file that is left out on purpose is not an error.
+  const problems = [forecasts, prices, board, index, daily].flatMap((l: Loaded<unknown>) =>
+    l.ok || l.absent ? [] : [flag(l.message)],
+  );
+  if (first === undefined || last === undefined) {
+    root.replaceChildren(head, ...problems, flag("No forecast has been published yet."));
+    return;
+  }
+  draw(root, head, problems, {
+    live,
+    liveModel,
+    liveDays,
+    models,
+    board: board.ok ? byMae(board.data.rows).map((r) => r.model) : [],
+    prices: prices.ok ? prices.data : undefined,
+    daily: daily.ok ? daily.data : undefined,
+    bounds: [first, last],
   });
+}
 
-  async function show(): Promise<void> {
-    const turn = ++asked;
-    const current = () => turn === asked && root.isConnected;
-    disposeAll();
-    drawn = undefined;
-    body.replaceChildren(h("p", {}, "Loading"));
-    const [loaded, market, board] = await Promise.all([
-      load("forecasts"),
-      load("market-recent"),
-      load("leaderboard"),
+interface Sources {
+  live: Forecasts | undefined;
+  liveModel: string;
+  liveDays: string[];
+  models: ModelsIndex | undefined;
+  /** The models of the leaderboard, the closest first. */
+  board: string[];
+  prices: Market | undefined;
+  daily: MarketDaily | undefined;
+  bounds: Dates;
+}
+
+function draw(root: HTMLElement, head: HTMLElement, problems: HTMLElement[], sources: Sources): void {
+  const { live, liveModel, liveDays, models, prices, bounds } = sources;
+  const [first, last] = bounds;
+  const newest = liveDays.at(-1) ?? last;
+  const fit = ([from, to]: Dates): Dates => [from < first ? first : from, to > last ? last : to];
+  const latestDays = fit([addDays(newest, 1 - LATEST_DAYS), newest]);
+
+  const names = [...new Set([...(live ? [liveModel] : []), ...sources.board, ...Object.keys(models?.models ?? {})])];
+  const published = names.filter((m) => models?.models[m] !== undefined || (live && m === liveModel));
+  const chosen = new Set([published.includes(liveModel) ? liveModel : (published[0] ?? liveModel)]);
+
+  const given = addressed(bounds);
+  /** The days asked for, and those that the figures beside the chart are about. */
+  let range: Dates = given ?? latestDays;
+  let focus: Dates = given ?? [newest, newest];
+  let axis: Days = { starts: [], ends: [] };
+  let drawn: (Quarters | Daily) | undefined;
+  let chart: Panel | undefined;
+  let shape: Panel | undefined;
+  let asked = 0;
+
+  const side = h("div");
+  const made = h("p", { class: "note", id: "made" });
+  const holder = h("div");
+  const below = h("div");
+  const notes = h("div");
+  const problemsOfRange = h("div");
+
+  const picker = datePicker((dates) => {
+    choose(dates);
+  });
+  picker.bounds(first, last);
+  picker.show(range);
+  const button = (label: string, choice: () => void) => {
+    const element = h("button", { type: "button" }, label);
+    element.addEventListener("click", choice);
+    return element;
+  };
+  const step = (by: number) => () => {
+    const [day] = clampDates(
+      [addDays(focus[1], by), addDays(focus[1], by)],
+      1,
+      focus,
+      bounds,
+    );
+    choose([day, day]);
+  };
+  const previous = button("Previous day", step(-1));
+  const next = button("Next day", step(1));
+  const whole = button("All days", () => {
+    choose(bounds);
+  });
+  const latestButton = button("Latest", () => {
+    choose(latestDays, [newest, newest]);
+  });
+  function choose(dates: Dates, day: Dates = dates): void {
+    range = dates;
+    focus = day;
+    picker.show(range);
+    void update();
+  }
+
+  /** The files of the chosen models for the years of a stretch of days. */
+  async function filesOf([from, to]: Dates, picked: string[]) {
+    const messages: string[] = [];
+    const found = await Promise.all(
+      picked.map(async (model) => {
+        const years = yearsFor(models?.models[model], [from, to]);
+        const loaded = await Promise.all(years.map((year) => loadModel(model, year)));
+        messages.push(...loaded.flatMap((l) => (l.ok ? [] : [l.message])));
+        return [model, loaded.flatMap((l) => (l.ok ? [l.data] : []))] as const;
+      }),
+    );
+    return { files: new Map(found), messages };
+  }
+
+  async function quarters(window: Dates, picked: string[]) {
+    const [{ files, messages }, stretch] = await Promise.all([
+      filesOf(window, picked),
+      prices ? prices.read(window) : Promise.resolve({ at: [], series: {}, messages: [] } as Stretch),
     ]);
-    if (!current()) return;
-    body.replaceChildren();
-    const names = board.ok ? byMae(board.data.rows).map((r) => r.model) : [];
-    const recent = market.ok ? market.data : undefined;
-    periods.length = 0;
-    if (board.ok) {
-      // The window of the backtest ends before its last day.
-      const { start, end } = board.data.window;
-      periods.push({ period: "backtest", days: [start, addDays(end, -1)] });
-    }
-    if (loaded.ok && loaded.data.days.length > 0) {
-      const { days } = loaded.data;
-      const found = priceOf(recent);
-      const at = found && recent ? recent.ts.map((ts) => Date.parse(ts)) : [];
-      const all = [...days.map((d) => d.day), ...daysOf(at).starts].sort();
-      periods.push({ period: "latest", days: [all[0] ?? "", all.at(-1) ?? ""] });
-    }
-    const [first, last] = [periods[0]?.days[0], periods.at(-1)?.days[1]];
-    if (first !== undefined && last !== undefined) picker.bounds(first, last);
+    const inside = (ms: number) => {
+      const { day } = delivery(ms);
+      return day >= window[0] && day <= window[1];
+    };
+    const at =
+      stretch.at.length > 0
+        ? stretch.at
+        : [...new Set([...files.values()].flat().flatMap(fileTimes))].sort((a, b) => a - b).filter(inside);
+    const real = stretch.series[PRICE]?.values;
+    const days = (live?.days ?? []).filter((d) => d.day >= window[0] && d.day <= window[1]);
+    const data = history(
+      at,
+      real,
+      { model: liveModel, days },
+      picked.map((model) => ({ model, files: files.get(model) ?? [] })),
+    );
+    const drawnQuarters: Quarters = { detail: true, history: data, hasPrice: real !== undefined, files };
+    return { data: drawnQuarters, stretch, messages: [...messages, ...stretch.messages] };
+  }
 
-    if (period === "backtest") {
-      if (!board.ok) body.append(flag(board.message));
+  async function days(dates: Dates, picked: string[]) {
+    const { files, messages } = await filesOf(dates, picked);
+    const list = daysBetween(dates);
+    const price = sources.daily;
+    const real = new Map(price?.days.map((day, i) => [day, price.price.mean[i] ?? null]));
+    const lines = picked.map((model) => {
+      const own = model === liveModel ? (live?.days ?? []) : [];
+      const found = dayForecasts(files.get(model) ?? [], own, price !== undefined);
+      return { model, values: list.map((day) => found.get(day) ?? null) };
+    });
+    const data: Daily = { detail: false, days: list, actual: price && list.map((d) => real.get(d) ?? null), lines };
+    return { data, messages };
+  }
+
+  /** The chosen lines with a value in the range, and words for the models without one. */
+  function split(lines: { model: string; values: Values; hidden?: boolean[] }[], days: readonly string[]) {
+    const inside = days.map((day) => day >= range[0] && day <= range[1]);
+    const has = ({ values }: { values: Values }) => values.some((v, i) => v !== null && inside[i]);
+    const why = lines.flatMap((line) => {
+      const { model, hidden } = line;
+      return has(line) || hidden?.some((isHidden, i) => isHidden && inside[i])
+        ? []
+        : [
+            h(
+              "p",
+              { class: "note why" },
+              `${modelName(model)}: ${whyEmpty(range, models?.models[model], live !== undefined && model === liveModel, liveModel)}`,
+            ),
+          ];
+    });
+    return { present: lines.filter(has), why };
+  }
+
+  const figuresOfDays = () => {
+    if (!drawn) return;
+    if (drawn.detail && drawn.history.at.length === 0) {
+      side.replaceChildren();
+      made.textContent = "";
+    } else if (drawn.detail) {
+      const { side: list, text } = chosenDays(focus, drawn, live, Date.now());
+      side.replaceChildren(...list);
+      made.textContent = text;
+    } else {
+      const forecast = drawn.lines.find((l) => known(l.values).length > 0)?.values ?? [];
+      side.replaceChildren(heading(range, []), figures(rangeFigures(drawn.actual ?? [], forecast, true)));
+      made.textContent = "Choose one day to see its cheapest and most expensive hours.";
+    }
+    previous.disabled = focus[1] <= first;
+    next.disabled = focus[1] >= last;
+  };
+
+  /** Draw the chosen range, loading what it needs. */
+  async function update(): Promise<void> {
+    const turn = ++asked;
+    const picked = published.filter((m) => chosen.has(m));
+    const detail = dayCount(range) <= DETAIL_DAYS;
+    const [from, to] = range;
+    const around = addDays(to, 1 - AROUND_DAYS);
+    const window = monthsOf([around < from ? around : from, to], bounds);
+    const loaded = detail ? await quarters(window, picked) : await days(range, picked);
+    // A newer choice was made in the meantime.
+    if (turn !== asked || !holder.isConnected) return;
+    drawn = loaded.data;
+    problemsOfRange.replaceChildren(...loaded.messages.map(flag));
+
+    let spec: Spec | undefined;
+    let inputs: Spec | undefined;
+    let why: HTMLElement[];
+    let marked: { shade: Shade; text: string } | undefined;
+    if (loaded.data.detail) {
+      const data = loaded.data.history;
+      axis = daysOf(data.at);
+      const zoom = positions(axis, range);
+      const found = split(
+        data.lines.map((l) => ({ model: l.model, values: l.p50, hidden: l.hidden })),
+        axis.starts,
+      );
+      why = found.why;
+      marked = unseen(models, found.present, range, axis.starts);
+      // A model without a value in these months has no line.
+      const lines: Forecast[] = data.lines
+        .filter((l) => known(l.p50).length > 0 || l.hidden.some(Boolean))
+        .map((l) => ({ ...l, ...styled(l.model) }));
+      const tag = (i: number): string | undefined => {
+        const { day } = delivery(data.at[i] ?? 0);
+        if (day < HOLDOUT) return lines.some((l) => (l.p50[i] ?? null) !== null) ? "backtest" : undefined;
+        const own = data.days.find((d) => d.day.day === day);
+        if (!own || own.priceOnly) return undefined;
+        return own.day.live ? "live forecast" : "made later";
+      };
+      spec = data.at.length === 0 ? undefined : priceSpec({
+        at: data.at,
+        actual: loaded.data.hasPrice ? data.actual : undefined,
+        lines,
+        tag,
+        boundaries: dayCount(window) > 62 ? [] : data.days.slice(1).map(({ from }) => data.at[from] ?? 0),
+        shade: marked && {
+          ...marked.shade,
+          from: data.at[marked.shade.from] ?? 0,
+          to: data.at[marked.shade.to] ?? 0,
+        },
+        title: loaded.data.hasPrice ? "Forecast and real price" : "Forecast price",
+        note:
+          (loaded.data.hasPrice
+            ? "The strong line is the real price. A forecast made after the prices were known is not drawn. "
+            : "") +
+          "Up to 30 June 2026 the model lines are backtest forecasts: computed afterwards on past data to " +
+          "compare the models, not live ones. From 1 July 2026 only live forecasts, made the day before, are drawn. " +
+          "Drag the slider or the chart to move through the days. 100 EUR/MWh is 10 cents per kWh, " +
+          "before network charges, taxes and the supplier's margin.",
+        zoom,
+        group: GROUP,
+      });
+      inputs = shapeSpec(data.at, (loaded as Awaited<ReturnType<typeof quarters>>).stretch, zoom);
+    } else {
+      const data = loaded.data;
+      axis = { starts: data.days, ends: data.days };
+      const found = split(data.lines, data.days);
+      why = found.why;
+      marked = unseen(models, found.present, range, data.days);
+      spec = dailySpec({ ...data, lines: data.lines.filter((l) => known(l.values).length > 0) }, marked?.shade);
+    }
+    notes.replaceChildren(...why, ...(marked ? [h("p", { class: "note why" }, marked.text)] : []));
+
+    if (!spec) {
+      holder.hidden = true;
+      problemsOfRange.append(flag("There is nothing to draw for these days."));
+    } else {
+      holder.hidden = false;
+      if (chart) chart.update(spec);
       else {
-        drawn = drawBacktest(body, names, chosen, (chart) => {
-          link(chart);
-          day = shown;
-          if (waiting) apply(waiting);
-          else say(shown);
-          waiting = undefined;
+        chart = panel(spec);
+        holder.append(chart.element);
+        chart.onRange((a, b) => {
+          const [start, end] = [axis.starts[a], axis.ends[b]];
+          if (start === undefined || end === undefined) return;
+          picker.show([start, end]);
         });
       }
-    } else if (!loaded.ok) body.append(flag(loaded.message));
-    else if (loaded.data.days.length === 0) body.append(flag("No forecast has been published yet."));
-    else {
-      if (!market.ok && !market.absent) body.append(flag(market.message));
-      else if (!priceOf(recent)) body.append(flag(notShown("The real prices are") + ONLY_FORECASTS));
-      drawn = drawLatest(body, loaded.data, recent, names.length > 1);
-      const chart = drawn.chart();
-      if (chart) link(chart);
-      const newest = loaded.data.days.map((d) => d.day).sort().at(-1) ?? "";
-      if (waiting) apply(waiting);
-      else say([newest, newest]);
-      waiting = undefined;
     }
+    below.hidden = !inputs;
+    if (inputs) {
+      if (shape) shape.update(inputs);
+      else {
+        shape = panel(inputs);
+        below.append(shape.element);
+      }
+    }
+    figuresOfDays();
   }
 
-  const control = choices<Period>(
-    "Period",
-    [
-      { value: "latest", label: "Latest" },
-      { value: "backtest", label: "January to June 2026" },
-    ],
-    period,
-    (value) => {
-      location.hash = HASH[value];
-    },
-  );
-  /** Draw the period of a new address: a link, the control, a date or the back button. */
-  function moved(): void {
-    // Another view has taken the page.
-    if (!root.isConnected) {
-      removeEventListener("hashchange", moved);
-      return;
-    }
-    // The skip link points to the main element.
-    if (location.hash === "#main" || periodOf(location.hash) === period) return;
-    period = periodOf(location.hash);
-    press(control, PERIODS.indexOf(period));
-    // A line about a date stays only with the choice that it is about.
-    if (!waiting) status.textContent = "";
-    void show();
-  }
-  addEventListener("hashchange", moved);
+  const chips = modelChips(names, chosen, () => void update());
+  const unpublished = names.filter((m) => !published.includes(m));
+  for (const model of unpublished) chips.disable(model);
+  const record = h("div");
   root.replaceChildren(
-    intro(
-      "Forecast",
-      "The day-ahead price of electricity in Greece, forecast the morning before. Athens time.",
-      control,
-    ),
-    h("div", { class: "toolbar" }, h("div", { class: "controls" }, picker.element, previous, next, whole), status),
-    body,
+    head,
+    h("div", { class: "toolbar" }, h("div", { class: "controls" }, picker.element, previous, next, whole, latestButton)),
+    ...problems,
+    ...(prices && sources.daily === undefined ? [flag(notShown("The real prices are") + ONLY_FORECASTS)] : []),
+    chips.element,
+    ...(unpublished.length > 0
+      ? [h("p", { class: "note why" }, `Not published here: ${unpublished.map(modelName).join(", ")}.`)]
+      : []),
+    notes,
+    problemsOfRange,
+    h("div", { class: "beside" }, h("div", {}, holder, made), side),
+    below,
+    record,
   );
-  await show();
+  void update();
+
+  if (live) {
+    void load("scores").then((scores) => {
+      if (!record.isConnected) return;
+      if (!scores.ok) {
+        record.append(flag(scores.message));
+        return;
+      }
+      const spec = scoreSpec(scores.data, liveModel);
+      record.append(
+        spec
+          ? panel(spec).element
+          : h(
+              "p",
+              { class: "note" },
+              `Live scores start after the first scored day. The Models page shows how the models, ${modelName(SIMPLE_RULE)} among them, did on past days.`,
+            ),
+      );
+    });
+  }
 }

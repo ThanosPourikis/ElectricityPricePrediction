@@ -121,7 +121,7 @@ def _check_days(folder: Path, forecasts: pd.DataFrame) -> None:
             raise LeaderboardError(msg)
 
 
-def _check_agreement(first: RecordedRun, second: RecordedRun) -> None:
+def check_agreement(first: RecordedRun, second: RecordedRun) -> None:
     """Raise if a model that is in both runs does not have the same forecasts in them.
 
     A forecast or band that only one of the two has is a difference too.
@@ -188,7 +188,7 @@ def merge_runs(runs: Sequence[RecordedRun]) -> pd.DataFrame:
         raise LeaderboardError(msg)
     for position, first in enumerate(runs):
         for second in runs[position + 1 :]:
-            _check_agreement(first, second)
+            check_agreement(first, second)
     reasons = run_exclusions(runs)
     _warn_excluded(reasons)
     days = set().union(*(set(run.forecasts["day"]) for run in runs))

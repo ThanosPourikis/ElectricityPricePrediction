@@ -63,7 +63,7 @@ ORDER BY w.day, o.series_id, o.ts_utc, o.available_at DESC
 """
 _KNOWN_COLUMNS = ["day", "series_id", "ts_utc", "value", "resolution_minutes", "available_at"]
 
-_SELECT_NEWEST = "SELECT max(ts_utc) FROM observation WHERE series_id = ANY(%s)"
+_SELECT_SPAN = "SELECT min(ts_utc), max(ts_utc) FROM observation WHERE series_id = ANY(%s)"
 
 _SELECT_VERSIONS = """
 SELECT DISTINCT (ts_utc AT TIME ZONE %s)::date, issued_at
@@ -186,13 +186,14 @@ def last_retrieved(conn: Connection) -> dict[str, datetime]:
         return {str(source): retrieved for source, retrieved in cursor.fetchall()}
 
 
-def newest_timestamp(conn: Connection, series_ids: Sequence[str]) -> datetime | None:
-    """Return the newest ``ts_utc`` of any of ``series_ids``, or None when none has a row."""
-    with _store_errors("newest_timestamp", ", ".join(series_ids)), conn.cursor() as cursor:
-        cursor.execute(_SELECT_NEWEST, (list(series_ids),))
+def time_span(conn: Connection, series_ids: Sequence[str]) -> tuple[datetime, datetime] | None:
+    """Return the oldest and newest ``ts_utc`` of ``series_ids``, or None when none has a row."""
+    with _store_errors("time_span", ", ".join(series_ids)), conn.cursor() as cursor:
+        cursor.execute(_SELECT_SPAN, (list(series_ids),))
         row = cursor.fetchone()
-        newest = None if row is None else row[0]
-        return newest if isinstance(newest, datetime) else None
+    if row is None or not isinstance(row[0], datetime) or not isinstance(row[1], datetime):
+        return None
+    return row[0], row[1]
 
 
 def read_known_at_issue(

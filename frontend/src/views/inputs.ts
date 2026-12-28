@@ -1,12 +1,14 @@
 // The inputs of the models, one chart each, on one shared stretch of time.
 import type { SeriesOption } from "../charts/echarts.ts";
 import { color, panel, timeAxis, type Panel, type Spec } from "../charts/panel.ts";
-import { load, type MarketRecent, type Values } from "../data.ts";
+import type { Values } from "../data.ts";
 import { choices, h, press } from "../dom.ts";
 import { number, price, unitName } from "../format.ts";
+import { dayCount, DETAIL_DAYS, lastDays, positions, type Dates } from "../logic.ts";
 import { athensStamp } from "../time.ts";
-import { daysOf, linkedDates } from "./dates.ts";
+import { datePicker, daysOf } from "./dates.ts";
 import { flag, intro, notShown, points } from "./parts.ts";
+import { market, monthsOf, type Stretch } from "./stretch.ts";
 
 interface Line {
   id: string;
@@ -91,6 +93,22 @@ const CHARTS: { heading: string; charts: Chart[] }[] = [
     ],
   },
   {
+    heading: "What the plants can give",
+    charts: [
+      {
+        title: "Availability by fuel",
+        unit: "MW",
+        note: "The capacity that the plants of each fuel declare available. One value per day.",
+        digits: 0,
+        lines: [
+          { id: "admie.available_lignite", name: "Lignite", color: "--lignite" },
+          { id: "admie.available_gas", name: "Natural gas", color: "--gas" },
+          { id: "admie.available_hydro", name: "Hydro", color: "--hydro" },
+        ],
+      },
+    ],
+  },
+  {
     heading: "Weather forecasts for six cities",
     charts: VARIABLES.map((variable) => ({
       title: variable.name,
@@ -106,7 +124,8 @@ const CHARTS: { heading: string; charts: Chart[] }[] = [
   },
 ];
 
-function spec(chart: Chart, market: MarketRecent, at: number[], zoom: [number, number], first: boolean): Spec {
+function spec(chart: Chart, market: Stretch, zoom: [number, number], first: boolean): Spec {
+  const { at } = market;
   const lines = chart.lines.flatMap((line) => {
     const values: Values | undefined = market.series[line.id]?.values;
     return values?.some((v) => v !== null) ? [{ ...line, values }] : [];
@@ -114,7 +133,7 @@ function spec(chart: Chart, market: MarketRecent, at: number[], zoom: [number, n
   return {
     title: chart.title,
     unit: chart.unit,
-    ...(chart.note === undefined ? {} : { note: chart.note }),
+    note: lines.length === 0 ? "No data in these dates." : (chart.note ?? ""),
     height: first ? 280 : 230,
     slider: first,
     group: "inputs",
@@ -146,27 +165,35 @@ function spec(chart: Chart, market: MarketRecent, at: number[], zoom: [number, n
   };
 }
 
-/** The ranges of the buttons, in days. */
+/** The ranges of the buttons, in days up to the last day of the range shown. */
 const SPANS = [
   { value: 2, label: "2 days" },
   { value: 7, label: "1 week" },
   { value: 30, label: "1 month" },
-  { value: 60, label: "All 60 days" },
+  { value: 60, label: "60 days" },
 ];
+const DEFAULT_DAYS = 7;
+/** The days that the slider can reach without loading more. */
+const AROUND_DAYS = 60;
 
 export async function inputs(root: HTMLElement): Promise<void> {
   const text = "What the models are told about a day before they forecast its price. Athens time.";
-  const loaded = await load("market-recent");
-  if (!loaded.ok) {
-    root.replaceChildren(intro("Inputs", text), flag(loaded.message));
+  const prices = await market();
+  if (!prices.ok) {
+    root.replaceChildren(intro("Inputs", text), flag(prices.message));
     return;
   }
-  const market = loaded.data;
-  const at = market.ts.map((ts) => Date.parse(ts));
-  const last = at.length - 1;
-  const span = (days: number): [number, number] => [Math.max(0, last - days * 96 + 1), last];
-  const zoom = span(7);
-  const hasPrice = market.series["henex.day_ahead_price"] !== undefined;
+  const source = prices.data;
+  const bounds = source.days;
+  const around = monthsOf(lastDays(bounds, AROUND_DAYS), bounds);
+  let loaded = around;
+  let stretch = await source.read(loaded);
+  let range = lastDays(bounds, DEFAULT_DAYS);
+  let shown: Dates = range;
+  let asked = 0;
+  const hasPrice = stretch.series["henex.day_ahead_price"] !== undefined;
+  const note = h("p", { class: "note why" });
+  const messages = h("div", {}, ...stretch.messages.map(flag));
 
   // The first chart carries the slider; the price comes first where it may be shown.
   const groups = hasPrice
@@ -185,26 +212,49 @@ export async function inputs(root: HTMLElement): Promise<void> {
         ...CHARTS,
       ]
     : CHARTS;
-  let first: Panel | undefined;
+  const zoomOf = () => positions(daysOf(stretch.at), range);
+  const panels: { chart: Chart; panel: Panel }[] = [];
   const sections = groups.flatMap(({ heading, charts }) => {
-    const panels = charts.map((chart) => {
-      const made = panel(spec(chart, market, at, zoom, first === undefined));
-      first ??= made;
+    const elements = charts.map((chart) => {
+      const made = panel(spec(chart, stretch, zoomOf(), panels.length === 0));
+      panels.push({ chart, panel: made });
       return made.element;
     });
-    return [...(heading ? [h("h2", { class: "section" }, heading)] : []), ...panels];
+    return [...(heading ? [h("h2", { class: "section" }, heading)] : []), ...elements];
   });
+  const first = panels[0]?.panel;
 
-  const dates = linkedDates(() => daysOf(at));
-  if (first) dates.link(first);
-  const ranges = choices(
-    "Range",
-    SPANS,
-    7,
-    (days) => first?.zoom(...span(days)),
-  );
+  /** Show a range, loading its months where the charts do not hold them. */
+  async function choose(dates: Dates): Promise<void> {
+    const turn = ++asked;
+    const wanted = lastDays(dates, DETAIL_DAYS);
+    const covered = wanted[0] >= loaded[0] && wanted[1] <= loaded[1];
+    const next = covered ? undefined : monthsOf(wanted, bounds);
+    const read = next && (await source.read(next));
+    if (turn !== asked) return;
+    range = wanted;
+    note.textContent =
+      dayCount(dates) > DETAIL_DAYS
+        ? `These charts draw at most ${DETAIL_DAYS} days every 15 minutes, so only the last ${DETAIL_DAYS} of the range are shown.`
+        : "";
+    picker.show(range);
+    if (next && read) {
+      [loaded, stretch] = [next, read];
+      messages.replaceChildren(...read.messages.map(flag));
+      for (const [i, made] of panels.entries()) made.panel.update(spec(made.chart, stretch, zoomOf(), i === 0));
+    } else first?.zoom(...zoomOf());
+  }
+  const picker = datePicker((dates) => void choose(dates));
+  picker.bounds(...bounds);
+  const span = (days: number): Dates => lastDays([bounds[0], shown[1]], days);
+  const ranges = choices("Range", SPANS, DEFAULT_DAYS, (days) => void choose(span(days)));
   first?.onRange((from, to) => {
-    press(ranges, SPANS.findIndex((s) => span(s.value).join() === [from, to].join()));
+    const { starts } = daysOf(stretch.at);
+    const [start, end] = [starts[from], starts[to]];
+    if (start === undefined || end === undefined) return;
+    shown = [start, end];
+    picker.show(shown);
+    press(ranges, SPANS.findIndex((s) => span(s.value).join() === shown.join()));
   });
 
   root.replaceChildren(
@@ -212,9 +262,11 @@ export async function inputs(root: HTMLElement): Promise<void> {
       "Inputs",
       `${text} All charts move together: drag or zoom any of them.`,
       ranges,
-      dates.element,
+      picker.element,
     ),
     ...(hasPrice ? [] : [flag(notShown("Market prices and volumes are"))]),
+    note,
+    messages,
     ...sections,
   );
 }

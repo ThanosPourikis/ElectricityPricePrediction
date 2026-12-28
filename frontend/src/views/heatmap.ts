@@ -18,6 +18,17 @@ export interface Level {
   strength?: number;
 }
 
+/** The colour of each level on the canvas, for a visual map. */
+export const pieces = (levels: readonly Level[]) =>
+  levels.map((level, i) => {
+    const below = levels[i - 1]?.upTo;
+    return {
+      ...(below === undefined ? {} : { gt: below }),
+      ...(level.upTo === undefined ? {} : { lte: level.upTo }),
+      color: painted(level),
+    };
+  });
+
 /** `rgb(r, g, b)` of a colour mixed into the surface, for the canvas. */
 function painted({ color: name, strength = 100 }: Level): string {
   const parts = (value: string) => value.match(/[\d.]+/g)?.slice(0, 3).map(Number) ?? [0, 0, 0];
@@ -88,14 +99,7 @@ export function heatmapSpec({ cells, starts, name, levels, value, ...map }: Heat
         type: "piecewise",
         show: false,
         dimension: 2,
-        pieces: levels.map((level, i) => {
-          const below = levels[i - 1]?.upTo;
-          return {
-            ...(below === undefined ? {} : { gt: below }),
-            ...(level.upTo === undefined ? {} : { lte: level.upTo }),
-            color: painted(level),
-          };
-        }),
+        pieces: pieces(levels),
       },
       series: [
         {
