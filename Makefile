@@ -143,10 +143,10 @@ jobs-run: ## Run a daily job now: make jobs-run JOB=ingest|forecast|score|catch-
 	@test -n "$(JOB)" || { echo "JOB is required: ingest, forecast, score or catch-up"; exit 1; }
 	$(STACK) run --rm jobs epp daily $(JOB)
 
-jobs-leaderboard: ## Add leaderboard.json to the site's volume: make jobs-leaderboard RUNS="DIR ..." (after `make up`)
+jobs-leaderboard: ## Add the backtest files to the site's volume: make jobs-leaderboard RUNS="DIR ..." [HISTORY_RUNS="DIR ..."] (after `make up`)
 	@test -n "$(RUNS)" || { echo "RUNS is required: the folders of backtest runs"; exit 1; }
-	$(STACK) run --rm $(foreach run,$(RUNS),-v "$(abspath $(run)):/runs/$(notdir $(run)):ro") jobs \
-		epp export --output /srv/data $(foreach run,$(RUNS),--leaderboard-run /runs/$(notdir $(run)))
+	$(STACK) run --rm $(foreach run,$(RUNS) $(HISTORY_RUNS),-v "$(abspath $(run)):/runs/$(notdir $(run)):ro") jobs \
+		epp export --output /srv/data $(foreach run,$(RUNS),--leaderboard-run /runs/$(notdir $(run))) $(foreach run,$(HISTORY_RUNS),--history-run /runs/$(notdir $(run)))
 
 colab-login: ## Sign the jobs in to Google for EPP_FORECAST_ON=colab, interactively (after `make up`)
 	$(STACK) run --rm --no-deps jobs colab sessions
@@ -174,10 +174,10 @@ score: ## Score the forecasts of a delivery day: make score DAY=YYYY-MM-DD
 	@$(MAKE) --no-print-directory migrate
 	$(RUN) epp score --day $(DAY)
 
-export: ## Write the website JSON: make export OUTPUT=DIR [WITH_ACTUALS=1] [LEADERBOARD_RUNS="DIR ..."]
+export: ## Write the website JSON: make export OUTPUT=DIR [WITH_ACTUALS=1] [LEADERBOARD_RUNS="DIR ..."] [HISTORY_RUNS="DIR ..."] [ALL_MONTHS=1]
 	@test -n "$(OUTPUT)" || { echo "OUTPUT is required, e.g. OUTPUT=data/site"; exit 1; }
 	@$(MAKE) --no-print-directory migrate
-	$(RUN) epp export --output "$(abspath $(OUTPUT))" $(if $(filter 1,$(WITH_ACTUALS)),--with-actuals) $(foreach run,$(LEADERBOARD_RUNS),--leaderboard-run "$(abspath $(run))")
+	$(RUN) epp export --output "$(abspath $(OUTPUT))" $(if $(filter 1,$(WITH_ACTUALS)),--with-actuals) $(foreach run,$(LEADERBOARD_RUNS),--leaderboard-run "$(abspath $(run))") $(foreach run,$(HISTORY_RUNS),--history-run "$(abspath $(run))") $(if $(filter 1,$(ALL_MONTHS)),--all-months)
 
 backtest: START ?= 2024-01-01
 backtest: END ?= 2026-07-01

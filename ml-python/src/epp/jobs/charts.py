@@ -1,38 +1,57 @@
-"""Build the chart files of the website: the market series and the errors of each backtest model.
+"""Build the chart files of the website: the market series, and each backtest model's forecasts
+and errors.
 
 Prices, volumes and borders are HEnEx data (DEC-056): without ``with_actuals`` none of them is in a
 document. Every array is columnar, a missing value is null, and hourly values are repeated over
 their quarter-hours.
 """
 
+import json
+import re
 from collections.abc import Sequence
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from itertools import combinations
+from pathlib import Path
 from typing import Final, NotRequired, TypedDict
 
 import pandas as pd
 
 from epp.backtest.baselines import MODELS as PRICE_COPIES
-from epp.backtest.leaderboard import LeaderboardError, RecordedRun, recorded_actuals
+from epp.backtest.leaderboard import (
+    LeaderboardError,
+    RecordedRun,
+    check_agreement,
+    recorded_actuals,
+)
 from epp.backtest.metrics import REFERENCE, UNSEEN_START, model_names, scored_errors
 from epp.backtest.regimes import HISTORY_DAYS, NEGATIVE, ORDINARY, SPIKE, price_regimes
 from epp.backtest.run import NoScoredDaysError
 from epp.ingest import admie, henex, openmeteo
+from epp.models import SPECS
+from epp.models.average import AverageSpec
+from epp.models.chronos import ChronosSpec
+from epp.models.tabpfn import TabpfnSpec
 from epp.slots import expand_quarter_hours, intervals
 from epp.store.observations import (
     Connection,
     Snapshot,
-    newest_timestamp,
     read_as_of,
     read_known_at_issue,
+    time_span,
 )
 from epp.timegrid import ISSUE_TZ, MARKET_TZ, day_bounds, days_between
 
 # The delivery days of market-recent.json.
 CHART_DAYS = 60
-# The first delivery day of market-daily.json: the first full month of the HEnEx results.
+# A month with a day this recent can still change, so its file is written again.
+OPEN_DAYS = 7
+MONTH_FILE = re.compile(r"market-\d{4}-\d{2}")
+# The first delivery day of market-daily.json and of the month files: the first full month of the
+# HEnEx results.
 DAILY_START = date(2020, 11, 1)
 _SCHEMA_VERSION = 1
 _PRICE_DECIMALS = 2
+_STEP_MINUTES = 15
 _DECIMALS = 1
 _HOURS = range(24)
 _LOAD: Final = henex.LOAD_SERIES
@@ -54,12 +73,19 @@ _HENEX: Final = {
     "henex.net_import.mk": ("North Macedonia", "MW", "border"),
     "henex.net_import.tr": ("Turkey", "MW", "border"),
 }
+# The available capacity of the units, one value per day. A new series is one line here.
+_AVAILABILITY: Final = {
+    admie.LIGNITE_SERIES: ("Lignite available", "MW", "availability"),
+    admie.GAS_SERIES: ("Natural gas available", "MW", "availability"),
+    admie.HYDRO_SERIES: ("Hydro available", "MW", "availability"),
+}
 # Inputs of the forecasts: shown as known at the issue time of each delivery day.
 _AT_ISSUE: Final = {
     admie.LOAD_FORECAST_SERIES: ("Load forecast", "MW", "load"),
     admie.RES_FORECAST_SERIES: ("RES forecast", "MW", "forecast"),
     admie.LOAD_ISP_SERIES: ("ISP load forecast", "MW", "forecast"),
     admie.RES_ISP_SERIES: ("ISP RES forecast", "MW", "forecast"),
+    **_AVAILABILITY,
     **{
         openmeteo.series_id(city.name, variable): (f"{label}, {city.name.title()}", unit, "weather")
         for city in openmeteo.CITIES
@@ -114,15 +140,43 @@ class MarketDaily(TypedDict):
     price_by_hour: list[Values]
 
 
+class MarketMonths(TypedDict):
+    schema_version: int
+    generated_at: str
+    months: list[str]
+
+
+class RunInfo(TypedDict):
+    name: str
+    data_cutoff: str
+
+
 class ModelForecasts(TypedDict):
     schema_version: int
     generated_at: str
     model: str
-    ts: list[str]
+    year: int
+    run: RunInfo
+    start: str
+    step_minutes: int
     p10: Values
     p50: Values
     p90: Values
     actual: NotRequired[Values]
+
+
+class ModelDays(TypedDict):
+    first_day: str
+    last_day: str
+    years: list[int]
+    missing_days: list[str]
+    unseen_from: str | None
+
+
+class ModelsIndex(TypedDict):
+    schema_version: int
+    generated_at: str
+    models: dict[str, ModelDays]
 
 
 class Errors(TypedDict):
@@ -192,10 +246,13 @@ def _latest(
     return values
 
 
-def _last_day(conn: Connection, series_ids: Sequence[str]) -> date | None:
-    """Return the newest delivery day with a value of any of ``series_ids``."""
-    newest = newest_timestamp(conn, series_ids)
-    return None if newest is None else newest.astimezone(MARKET_TZ).date()
+def _span(conn: Connection, series_ids: Sequence[str]) -> tuple[date, date] | None:
+    """Return the oldest and newest delivery day with a value of any of ``series_ids``."""
+    span = time_span(conn, series_ids)
+    if span is None:
+        return None
+    first, last = (stamp.astimezone(MARKET_TZ).date() for stamp in span)
+    return first, last
 
 
 def _series(
@@ -217,20 +274,31 @@ def _series(
     }
 
 
-def market_recent(
-    conn: Connection, now: datetime, generated_at: str, *, with_actuals: bool
-) -> MarketRecent:
-    """Return every series of the last ``CHART_DAYS`` days with data, every 15 minutes."""
-    measured = {**(_HENEX if with_actuals else {}), **_SYSTEM}
-    names = {**measured, **_AT_ISSUE}
+def _market_names(*, with_actuals: bool) -> dict[str, tuple[str, str, str]]:
+    return {**(_HENEX if with_actuals else {}), **_SYSTEM, **_AT_ISSUE}
+
+
+def _market_span(conn: Connection, *, with_actuals: bool) -> tuple[date, date] | None:
     # The weather runs reach further than the rest, so they do not decide the last day.
-    last = _last_day(conn, [key for key, (_, _, group) in names.items() if group != "weather"])
+    names = _market_names(with_actuals=with_actuals)
+    return _span(conn, [key for key, (_, _, group) in names.items() if group != "weather"])
+
+
+def _market(
+    conn: Connection,
+    days: Sequence[date],
+    now: datetime,
+    generated_at: str,
+    *,
+    with_actuals: bool,
+) -> MarketRecent:
+    """Return every series over ``days``, every 15 minutes."""
+    names = _market_names(with_actuals=with_actuals)
     stamps = pd.DatetimeIndex([], tz="UTC")
     values: dict[str, pd.Series] = {}
-    if last is not None:
-        days = days_between(last - timedelta(days=CHART_DAYS - 1), last + timedelta(days=1))
+    if days:
         stamps = pd.DatetimeIndex(intervals(days[0]).append([intervals(d) for d in days[1:]]))
-        values = _latest(conn, list(measured), days, now)
+        values = _latest(conn, [key for key in names if key not in _AT_ISSUE], days, now)
         known = read_known_at_issue(Snapshot(conn, now), list(_AT_ISSUE), days)
         values.update(_quarter_hours(known))
     return {
@@ -241,6 +309,83 @@ def market_recent(
     }
 
 
+def market_recent(
+    conn: Connection, now: datetime, generated_at: str, *, with_actuals: bool
+) -> MarketRecent:
+    """Return every series of the last ``CHART_DAYS`` days with data."""
+    span = _market_span(conn, with_actuals=with_actuals)
+    days: list[date] = []
+    if span is not None:
+        last = span[1]
+        days = days_between(last - timedelta(days=CHART_DAYS - 1), last + timedelta(days=1))
+    return _market(conn, days, now, generated_at, with_actuals=with_actuals)
+
+
+def _is_complete(path: Path, series_ids: set[str], quarter_hours: int) -> bool:
+    """Return whether the month file at ``path`` has these series over all of these intervals.
+
+    A file with other series (made with or without the actual prices, or before a series was
+    added), or one that ends early, is not.
+    """
+    try:
+        document: object = json.loads(path.read_text("utf-8"))
+    except OSError, ValueError:
+        return False
+    if not isinstance(document, dict):
+        return False
+    series, ts = document.get("series"), document.get("ts")
+    return (
+        isinstance(series, dict)
+        and isinstance(ts, list)
+        and set(series) == series_ids
+        and len(ts) == quarter_hours
+    )
+
+
+def market_months(  # noqa: PLR0913 (what decides which months are written)
+    conn: Connection,
+    directory: Path,
+    now: datetime,
+    generated_at: str,
+    *,
+    with_actuals: bool,
+    all_months: bool,
+) -> tuple[MarketMonths, dict[str, MarketRecent]]:
+    """Return the index of the months with data, and per file name the months to write.
+
+    A month is written when it can still change (it has a day of the last ``OPEN_DAYS``, or
+    later), when ``directory`` has no complete file of it, or always with ``all_months``.
+    """
+    months: list[str] = []
+    documents: dict[str, MarketRecent] = {}
+    span = _market_span(conn, with_actuals=with_actuals)
+    if span is not None:
+        oldest, last = span
+        series_ids = set(_market_names(with_actuals=with_actuals))
+        still_open = now.astimezone(MARKET_TZ).date() - timedelta(days=OPEN_DAYS)
+        first = max(oldest, DAILY_START).replace(day=1)
+        while first <= last:
+            following = (first + timedelta(days=32)).replace(day=1)
+            days = days_between(first, min(following, last + timedelta(days=1)))
+            month = f"{first:%Y-%m}"
+            months.append(month)
+            name = f"market-{month}"
+            quarter_hours = sum(len(intervals(day)) for day in days)
+            if (
+                all_months
+                or following > still_open
+                or not _is_complete(directory / f"{name}.json", series_ids, quarter_hours)
+            ):
+                documents[name] = _market(conn, days, now, generated_at, with_actuals=with_actuals)
+            first = following
+    index: MarketMonths = {
+        "schema_version": _SCHEMA_VERSION,
+        "generated_at": generated_at,
+        "months": months,
+    }
+    return index, documents
+
+
 def _delivery_days(series: pd.Series) -> pd.Index:
     """Return the delivery day of each value of a series indexed by ``ts_utc``."""
     return pd.DatetimeIndex(series.index).tz_convert(MARKET_TZ).strftime("%Y-%m-%d")
@@ -248,11 +393,11 @@ def _delivery_days(series: pd.Series) -> pd.Index:
 
 def market_daily(conn: Connection, now: datetime, generated_at: str) -> MarketDaily:
     """Return one row per delivery day from ``DAILY_START``. All of it is HEnEx data."""
-    last = _last_day(conn, [henex.SERIES_ID])
+    span = _span(conn, [henex.SERIES_ID])
     days: list[date] = []
     values: dict[str, pd.Series] = {}
-    if last is not None and last >= DAILY_START:
-        days = days_between(DAILY_START, last + timedelta(days=1))
+    if span is not None and span[1] >= DAILY_START:
+        days = days_between(DAILY_START, span[1] + timedelta(days=1))
         values = _latest(conn, list(_HENEX), days, now)
     labels = pd.Index([day.isoformat() for day in days])
 
@@ -295,65 +440,148 @@ def market_daily(conn: Connection, now: datetime, generated_at: str) -> MarketDa
     }
 
 
-def _fallback_days(runs: Sequence[RecordedRun], name: str) -> set[str]:
+def _fallback_days(run: RecordedRun, name: str) -> set[str]:
     """Return the days on which the forecast of ``name`` is the fallback, a copy of prices.
 
     A run records no list of them: they are the days on which the forecast of the model is that of
     ``epf_naive`` in every quarter-hour.
     """
-    days: set[str] = set()
-    for run in runs:
-        frame = run.forecasts
-        if name not in frame.columns:
-            continue
-        if REFERENCE not in frame.columns:
-            msg = (
-                f"{run.folder} has no {REFERENCE} column, so the fallback days of {name} (copies "
-                "of prices) cannot be found"
-            )
-            raise LeaderboardError(msg)
-        copied = (frame[name] == frame[REFERENCE]).groupby(frame["day"]).all()
-        days.update(str(day) for day in copied[copied].index)
+    frame = run.forecasts
+    if REFERENCE not in frame.columns:
+        msg = (
+            f"{run.folder} has no {REFERENCE} column, so the fallback days of {name} (copies of "
+            "prices) cannot be found"
+        )
+        raise LeaderboardError(msg)
+    copied = (frame[name] == frame[REFERENCE]).groupby(frame["day"]).all()
+    return {str(day) for day in copied[copied].index}
+
+
+def _year_days(run: RecordedRun) -> dict[int, set[str]]:
+    days: dict[int, set[str]] = {}
+    for day in run.forecasts["day"].unique():
+        days.setdefault(int(str(day)[:4]), set()).add(str(day))
     return days
+
+
+def _sources(
+    runs: Sequence[RecordedRun], history: Sequence[RecordedRun]
+) -> dict[str, dict[int, RecordedRun]]:
+    """Return per model and year the run its file is made from.
+
+    A year that a leaderboard run has of a model comes from the first such run, so the file matches
+    the scores. Other years come from the history runs. Runs that do not settle this are refused.
+    """
+    for first, second in combinations(history, 2):
+        check_agreement(first, second)
+    sources: dict[str, dict[int, RecordedRun]] = {}
+    for run in history:
+        for name in model_names(run.forecasts):
+            for year, days in _year_days(run).items():
+                other = sources.setdefault(name, {}).setdefault(year, run)
+                if _year_days(other)[year] != days:
+                    msg = (
+                        f"{other.folder} and {run.folder} are both history runs of {name} with "
+                        f"other days in {year}: pass one of them"
+                    )
+                    raise LeaderboardError(msg)
+    chosen: dict[str, dict[int, RecordedRun]] = {}
+    for run in runs:
+        for name in model_names(run.forecasts):
+            for year in _year_days(run):
+                chosen.setdefault(name, {}).setdefault(year, run)
+    for name, years in chosen.items():
+        for year, run in years.items():
+            older = sources.setdefault(name, {}).get(year)
+            if older is not None and not _year_days(older)[year] <= _year_days(run)[year]:
+                msg = (
+                    f"the history run {older.folder} has days of {name} in {year} that the "
+                    f"leaderboard run {run.folder} has not"
+                )
+                raise LeaderboardError(msg)
+            sources[name][year] = run
+    return sources
+
+
+def _unseen_from(name: str) -> str | None:
+    """Return the first day the weights of the model cannot have seen, if it is pretrained."""
+    pretrained = isinstance(SPECS.get(name), ChronosSpec | TabpfnSpec | AverageSpec)
+    return f"{UNSEEN_START:%Y-%m-%d}" if pretrained else None
 
 
 def model_files(
     conn: Connection,
     runs: Sequence[RecordedRun],
-    forecasts: pd.DataFrame,
+    history: Sequence[RecordedRun],
     generated_at: str,
     *,
     with_actuals: bool,
-) -> list[ModelForecasts]:
-    """Return the forecasts of each model of the merged ``forecasts`` of ``runs``.
+) -> tuple[ModelsIndex, dict[str, ModelForecasts]]:
+    """Return the index of the models, and per file name the forecasts of a model in a year.
 
-    Without ``with_actuals`` there is no actual price, no model that is a copy of prices, and no
-    forecast or band on the fallback days of a model. An average leaves out the members that fell
-    back, so it has a copy only on the days on which all of them did.
+    ``runs`` are the runs of the leaderboard, ``history`` longer ones for the years they do not
+    cover. Without ``with_actuals`` there is no actual price, no model that is a copy of prices,
+    and no forecast or band on the fallback days of a model. An average leaves out the members that
+    fell back, so it has a copy only on the days on which all of them did.
     """
-    stamps = pd.DatetimeIndex(forecasts["ts_utc"])
-    actual = recorded_actuals(conn, runs, forecasts).reindex(stamps) if with_actuals else None
-    documents: list[ModelForecasts] = []
-    for name in model_names(forecasts):
+    actuals: dict[Path, pd.Series] = {}
+    documents: dict[str, ModelForecasts] = {}
+    models: dict[str, ModelDays] = {}
+    for name, years in sorted(_sources(runs, history).items()):
         if name in PRICE_COPIES and not with_actuals:
             continue
-        shown = forecasts
-        if not with_actuals:
-            columns = [f"{name}_p10", name, f"{name}_p90"]
-            shown = forecasts[columns].mask(forecasts["day"].isin(_fallback_days(runs, name)))
-        document: ModelForecasts = {
-            "schema_version": _SCHEMA_VERSION,
-            "generated_at": generated_at,
-            "model": name,
-            "ts": _stamps(stamps),
-            "p10": _numbers(shown[f"{name}_p10"], _PRICE_DECIMALS),
-            "p50": _numbers(shown[name], _PRICE_DECIMALS),
-            "p90": _numbers(shown[f"{name}_p90"], _PRICE_DECIMALS),
+        columns = [f"{name}_p10", name, f"{name}_p90"]
+        present: set[str] = set()
+        covered: set[str] = set()
+        for year, run in sorted(years.items()):
+            days = _year_days(run)[year]
+            covered |= days
+            rows = run.forecasts[run.forecasts["day"].isin(days)].set_index("ts_utc").sort_index()
+            shown = rows[columns]
+            if not with_actuals:
+                shown = shown.mask(rows["day"].isin(_fallback_days(run, name)))
+            present |= set(rows.loc[shown[name].notna(), "day"].astype(str))
+            stamps = pd.date_range(rows.index[0], rows.index[-1], freq=f"{_STEP_MINUTES}min")
+            shown = shown.reindex(stamps)
+            cutoff = run.cutoff.astimezone(UTC)
+            document: ModelForecasts = {
+                "schema_version": _SCHEMA_VERSION,
+                "generated_at": generated_at,
+                "model": name,
+                "year": year,
+                "run": {
+                    "name": run.folder.name,
+                    "data_cutoff": f"{cutoff:%Y-%m-%dT%H:%M:%SZ}",
+                },
+                "start": _stamps(stamps[:1])[0],
+                "step_minutes": _STEP_MINUTES,
+                "p10": _numbers(shown[columns[0]], _PRICE_DECIMALS),
+                "p50": _numbers(shown[columns[1]], _PRICE_DECIMALS),
+                "p90": _numbers(shown[columns[2]], _PRICE_DECIMALS),
+            }
+            if with_actuals:
+                if run.folder not in actuals:
+                    actuals[run.folder] = recorded_actuals(conn, [run], run.forecasts)
+                document["actual"] = _numbers(actuals[run.folder].reindex(stamps), _PRICE_DECIMALS)
+            documents[f"model-{name}-{year}"] = document
+        first, last = date.fromisoformat(min(covered)), date.fromisoformat(max(covered))
+        models[name] = {
+            "first_day": first.isoformat(),
+            "last_day": last.isoformat(),
+            "years": sorted(years),
+            "missing_days": [
+                day.isoformat()
+                for day in days_between(first, last + timedelta(days=1))
+                if day.isoformat() not in present
+            ],
+            "unseen_from": _unseen_from(name),
         }
-        if actual is not None:
-            document["actual"] = _numbers(actual, _PRICE_DECIMALS)
-        documents.append(document)
-    return documents
+    index: ModelsIndex = {
+        "schema_version": _SCHEMA_VERSION,
+        "generated_at": generated_at,
+        "models": models,
+    }
+    return index, documents
 
 
 def model_errors(

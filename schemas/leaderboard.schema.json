@@ -66,6 +66,17 @@
             "type": "number",
             "minimum": 0
           },
+          "rmse": {
+            "type": "number",
+            "minimum": 0
+          },
+          "r2": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "maximum": 1
+          },
           "rmae": {
             "type": "number",
             "minimum": 0
