@@ -373,7 +373,12 @@ def _with_members(models: Sequence[str]) -> dict[str, Spec]:
 
 
 def compute_forecasts(
-    snapshot: Snapshot, start: date, end: date, models: Sequence[str] = ()
+    snapshot: Snapshot,
+    start: date,
+    end: date,
+    models: Sequence[str] = (),
+    *,
+    live: bool = False,
 ) -> Forecasts:
     """Forecast the days ``[start, end)`` with the baselines and the learned ``models``.
 
@@ -382,6 +387,9 @@ def compute_forecasts(
     table has only the days of the window: ``day``, ``ts_utc``, one column per model and the
     ``<model>_p10`` and ``<model>_p90`` columns. ``actual`` is the training target of each
     quarter-hour (the price as known at the issue time of the next day).
+
+    With ``live`` the days ``[start, end)`` have no prices yet: the models forecast only them (no
+    warm-up, which only models with a band of their own can skip), and their targets are not read.
     """
     first = start - timedelta(days=BAND_DAYS)
     specs = _with_members(models)
@@ -391,9 +399,10 @@ def compute_forecasts(
         chronos.require_chronos()
     if any(isinstance(spec, TabpfnSpec) for spec in specs.values()):
         tabpfn.require_tabpfn()
-    history_start = min([first, *(spec.first_train_day(first) for spec in specs.values())])
+    model_first = start if live else first
+    history_start = min([first, *(spec.first_train_day(model_first) for spec in specs.values())])
     history = days_between(history_start, end)
-    target = training_targets(snapshot, history)
+    target = training_targets(snapshot, days_between(history_start, start if live else end))
     baselines = forecast_baselines(snapshot, days_between(first, end))
     forecasts = baselines
     frame = pd.DataFrame()
@@ -420,7 +429,7 @@ def compute_forecasts(
             if isinstance(spec, AverageSpec):
                 runs[name] = average(name, spec, runs)
             else:
-                runs[name] = walk_forward(name, spec, frame, first, end)
+                runs[name] = walk_forward(name, spec, frame, model_first, end)
             forecasts = forecasts.merge(runs[name].forecasts, on=["day", "ts_utc"], how="left")
     table = add_bands(forecasts, target, [*MODELS, *specs], start)
     return Forecasts(table, target, runs, frame, baselines)

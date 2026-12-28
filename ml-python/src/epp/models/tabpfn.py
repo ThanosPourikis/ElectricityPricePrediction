@@ -42,8 +42,8 @@ import numpy as np
 import numpy.typing as npt
 
 from epp.config import get_settings
-from epp.errors import EppError
-from epp.models.ddnn import DeviceError
+from epp.errors import EppError, WeightsLoadError
+from epp.models.ddnn import DeviceError, device_memory_errors
 from epp.models.ridge import SLOTS_PER_HOUR, window_start
 
 logger = logging.getLogger(__name__)
@@ -173,9 +173,9 @@ def load_regressor() -> Regressor:
 
     The pinned weights are downloaded to ``cache_dir()`` if they are not there yet. If they are,
     nothing is requested from the network. Raises ``TabpfnMissingError`` without the package,
-    ``DeviceError`` for ``cuda`` if torch sees no GPU, and ``TabpfnWeightsError`` if the file or
-    the file that the package loaded is not the pinned one. The regressor is fitted again for each
-    day, with the same seed.
+    ``DeviceError`` for ``cuda`` if torch sees no GPU, ``WeightsLoadError`` if the file cannot be
+    downloaded, read or loaded, and ``TabpfnWeightsError`` if the file or the file that the package
+    loaded is not the pinned one. The regressor is fitted again for each day, with the same seed.
     """
     require_tabpfn()
     # Before the packages are imported, which read them once: no telemetry, no browser login, and
@@ -184,6 +184,7 @@ def load_regressor() -> Regressor:
     os.environ["TABPFN_DISABLE_TELEMETRY"] = "1"
     os.environ["TABPFN_NO_BROWSER"] = "1"
     os.environ["TABPFN_ALLOW_CPU_LARGE_DATASET"] = "1"
+    import httpx2  # noqa: PLC0415 (the HTTP client of the hub, installed with the torch groups)
     import torch  # noqa: PLC0415
 
     device = get_settings().pretrained_device
@@ -202,20 +203,24 @@ def load_regressor() -> Regressor:
         "from the cache" if local else "downloading the weights",
         extra={"device": device},
     )
-    if not local:
-        from huggingface_hub import hf_hub_download  # noqa: PLC0415
-
-        downloaded = hf_hub_download(
-            MODEL, WEIGHTS_FILE, revision=REVISION, cache_dir=cache_dir(), token=False
-        )
-        path = Path(downloaded)
-    check_weights(path)
     from tabpfn import TabPFNRegressor  # noqa: PLC0415
     from tabpfn.constants import ModelVersion  # noqa: PLC0415
 
-    regressor: Regressor = TabPFNRegressor.create_default_for_version(
-        ModelVersion.V2, model_path=str(path), device=device, random_state=SEED
-    )
+    try:
+        if not local:
+            from huggingface_hub import hf_hub_download  # noqa: PLC0415
+
+            downloaded = hf_hub_download(
+                MODEL, WEIGHTS_FILE, revision=REVISION, cache_dir=cache_dir(), token=False
+            )
+            path = Path(downloaded)
+        check_weights(path)
+        regressor: Regressor = TabPFNRegressor.create_default_for_version(
+            ModelVersion.V2, model_path=str(path), device=device, random_state=SEED
+        )
+    except (OSError, RuntimeError, httpx2.HTTPError) as exc:
+        msg = f"cannot load TabPFN-2: {type(exc).__name__}: {exc}"
+        raise WeightsLoadError(msg) from exc
     if Path(str(getattr(regressor, "model_path", ""))) != path:
         msg = f"the package would load {getattr(regressor, 'model_path', None)}, not {path}"
         raise TabpfnWeightsError(msg)
@@ -245,10 +250,11 @@ def forecast_day(regressor: Regressor, context: Floats, price: Floats, known: Fl
     inputs of the day, one row per quarter-hour. NaN in an input means missing. Raises
     ``TabpfnOutputError`` if a forecast is not a finite number.
     """
-    regressor.fit(context.astype(np.float32), price.astype(np.float32))
-    quantiles = regressor.predict(
-        known.astype(np.float32), output_type="quantiles", quantiles=QUANTILES
-    )
+    with device_memory_errors("TabPFN-2"):
+        regressor.fit(context.astype(np.float32), price.astype(np.float32))
+        quantiles = regressor.predict(
+            known.astype(np.float32), output_type="quantiles", quantiles=QUANTILES
+        )
     found = np.sort(np.asarray(quantiles, dtype=np.float64).T.reshape(len(known), -1), axis=1)
     if not np.isfinite(found).all():
         msg = "a TabPFN-2 forecast is not a finite number"

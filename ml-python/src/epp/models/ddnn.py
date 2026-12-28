@@ -16,7 +16,9 @@ fitted, so the CLI, an ingest and a backtest without a DDNN never load it.
 """
 
 import importlib.util
-from collections.abc import Callable
+import sys
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from statistics import NormalDist
@@ -69,6 +71,30 @@ class TorchMissingError(EppError):
 
 class DeviceError(EppError):
     """``EPP_DDNN_DEVICE`` or ``EPP_PRETRAINED_DEVICE`` asks for a GPU that torch cannot use."""
+
+
+class DeviceMemoryError(EppError):
+    """The device ran out of memory while a model was forecasting."""
+
+
+@contextmanager
+def device_memory_errors(model: str) -> Generator[None]:
+    """Turn the out-of-memory error of torch, or of TabPFN, into a ``DeviceMemoryError``.
+
+    Every other error passes unchanged. Neither package is imported here: an error of a package
+    that was never imported cannot happen.
+    """
+    try:
+        yield
+    except Exception as exc:
+        found = (
+            getattr(sys.modules.get("torch"), "OutOfMemoryError", None),
+            getattr(sys.modules.get("tabpfn.errors"), "TabPFNOutOfMemoryError", None),
+        )
+        if not isinstance(exc, tuple(kind for kind in found if isinstance(kind, type))):
+            raise
+        msg = f"{model} ran out of device memory: {type(exc).__name__}"
+        raise DeviceMemoryError(msg) from exc
 
 
 class TrainingDivergedError(EppError):

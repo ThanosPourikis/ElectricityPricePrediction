@@ -88,6 +88,17 @@ Only the weights of TabPFN version 2 are used: `Prior-Labs/TabPFN-v2-reg` at one
 
 `average` is the mean of `chronos` and `tabpfn`, and `average_full` the mean of `chronos` and `tabpfn_full`. The weights are equal and nothing is fitted or tuned. Its band is the mean of the 10% and 90% quantiles of its members (a mean of sorted quantiles stays sorted). On a day when a member fell back to the EPF naive forecast, the members that did not are used; when none is left, the forecast is the EPF naive forecast, the day counts as a fallback day of the average, and it gets the band of the EPF naive forecast. Asking for an average also runs and scores its members, and the Diebold-Mariano tests compare it with each of them.
 
+## Daily forecast and score
+
+Forecast one delivery day with a pretrained model or an average (`chronos`, `tabpfn`, `tabpfn_full`, `average`, `average_full`), and score it once the prices of the day are published. Both migrate the dev database first:
+
+```sh
+make forecast DAY=2025-10-27 MODEL=average_full
+make score DAY=2025-10-27
+```
+
+The forecast reads only what was known at 10:00 Athens time on the day before, so a day whose issue time has not come is refused. It is the value the backtest gives for the same data: P10, P50 and P90 for every quarter-hour, stored in `forecast_run` and `forecast`. A rerun replaces the rows of that model and day, except that a live forecast, one made before the gate closure of its day (13:00 Athens on the day before, before which no price can exist), is never replaced by one that is not live. When an input is missing the backtest's rule applies, and when the model fails (for example its weights cannot be loaded) the EPF naive forecast is stored instead, marked `fallback`. `make score` writes the MAE, the EPF naive MAE, rMAE, pinball loss and P10-P90 coverage (percent) of every live forecast of the day to `forecast_score`: one stored before the gate closure. A later one, such as a forecast of a past day, is skipped, and if none is left the command fails.
+
 ## Website
 
 `frontend/` is a static page (Vite and TypeScript, with the chart drawn by the D3 modules `d3-scale`, `d3-shape` and `d3-array`). It answers first: the cheapest and the most expensive hours of the chosen delivery day, in cents per kWh, with the forecast and its P10-P90 band. Below that are the recent accuracy, the backtest leaderboard and the status of the data. It reads only four JSON files from `data/` next to the page (`forecasts.json`, `scores.json`, `leaderboard.json`, `status.json`), described by the JSON Schemas in `schemas/`. `epp export`, which will write them, is not built yet, so the repository has invented example files in `frontend/fixtures/`.

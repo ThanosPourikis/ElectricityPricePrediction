@@ -16,6 +16,9 @@ from epp.ingest.openmeteo import OpenMeteoClient
 from epp.ingest.pipeline import ingest_admie, ingest_henex, ingest_openmeteo
 from epp.ingest.ratelimit import HostLimits, RateBudgetExhaustedError
 from epp.ingest.web import make_session
+from epp.jobs.forecast import MODELS as FORECAST_MODELS
+from epp.jobs.forecast import run_forecast
+from epp.jobs.score import run_score
 from epp.logging import configure_logging
 from epp.models import SPECS
 from epp.store.db import connect
@@ -81,6 +84,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     report = subparsers.add_parser("report", help="rank the models of recorded backtest runs")
     report.add_argument("runs", type=Path, nargs="+", help="folders of backtest runs")
+    forecast = subparsers.add_parser("forecast", help="forecast a delivery day and store it")
+    forecast.add_argument("--day", type=_iso_date, required=True, help="delivery day")
+    forecast.add_argument("--model", choices=FORECAST_MODELS, required=True)
+    score = subparsers.add_parser("score", help="score the stored forecasts of a delivery day")
+    score.add_argument("--day", type=_iso_date, required=True, help="delivery day")
     return parser
 
 
@@ -136,7 +144,21 @@ def _run_report(settings: Settings, runs: Sequence[Path]) -> int:
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911
+def _run_job(settings: Settings, args: argparse.Namespace) -> int:
+    """Run the daily job ``forecast`` or ``score``. Returns the exit code."""
+    try:
+        with connect(settings) as conn:
+            if args.command == "forecast":
+                run_forecast(conn, args.day, args.model)
+            else:
+                run_score(conn, args.day)
+    except EppError:
+        logger.exception("%s failed", args.command)
+        return 1
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911 (one return per command)
     """Run the CLI and return the process exit code."""
     settings = get_settings()
     configure_logging(settings)
@@ -171,6 +193,9 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911
 
     if args.command == "report":
         return _run_report(settings, args.runs)
+
+    if args.command in ("forecast", "score"):
+        return _run_job(settings, args)
 
     parser.print_help()
     return 0
