@@ -9,11 +9,12 @@ ml-python/   uv project, package epp in src/epp/, tests in tests/, scripts/recor
   src/epp/   config, logging, cli, timegrid, slots, features, errors; ingest/ (henex, admie,
              openmeteo, web, ratelimit, availability, checks, pipeline); store/ (db, observations, runs);
              models/ (ridge, lear, trees, scaling, ddnn, ddnn_net, chronos, tabpfn); backtest/ (baselines, metrics, bands, walk_forward, provenance, run)
-frontend/    the static website (Vite, TypeScript): src/, tests/, e2e/ (Playwright and its server),
+frontend/    the static website (Vite, TypeScript): src/, tests/, e2e/ (Playwright: the page and the web server),
              scripts/make-fixtures.ts, fixtures/ (invented JSON)
 schemas/     JSON Schemas of the JSON files the website reads
 db/          migrations/ (dbmate, plain SQL; the only place tables are created)
-deploy/      docker-compose.yml (dev Postgres and the migrate job), .env.example
+deploy/      docker-compose.yml (dev Postgres, the migrate job, the web service), web/ (its Dockerfile
+             and nginx.conf), .env.example
 docs/        PLAN.md (plan), decisions.md (decision log), archive/ (notes from the thesis)
 Makefile     task runner (`make` lists the recipes)
 ```
@@ -33,7 +34,8 @@ Develop inside WSL (Ubuntu) with the checkout on the Linux filesystem, not under
 - `make audit`: `uv audit` on the locked dependencies (fails on any known vulnerability, except those in `AUDIT_IGNORE` in the `Makefile` while they have no fixed release)
 - `make lint-workflows`: actionlint and zizmor on `.github/workflows`
 - `make verify`: everything CI runs except the website job (lint, test, test-integration, audit, lint-workflows). Run it before every push.
-- `make site-setup`, `make site-lint`, `make site-test`, `make site-build`, `make site-smoke`, `make site-audit`: the website in `frontend/` (the CI job `site`). They need Node (`frontend/.nvmrc`) and npm, which the other targets do not; without them run the npm scripts in the `node` container image of that version. `site-smoke` needs `site-build` first and Chromium (`npx playwright install --with-deps chromium`, or the Playwright container image of the locked version). Run them before a push that touches `frontend/` or `schemas/`.
+- `make site-setup`, `make site-lint`, `make site-test`, `make site-build`, `make site-smoke`, `make site-audit`: the website in `frontend/` (the CI job `site`). They need Node (`frontend/.nvmrc`) and npm, which the other targets do not; without them run the npm scripts in the `node` container image of that version. `site-smoke` needs Docker and Chromium (`npx playwright install --with-deps chromium`, or the Playwright container image of the locked version): it builds the web image, serves the fixtures with it and tests that. Run them before a push that touches `frontend/`, `schemas/` or `deploy/web/`.
+- `make site-serve`, `make site-serve-down`: the web image with the fixtures on 127.0.0.1:8081 (`SMOKE_PORT`), as `site-smoke` uses it. `make web-up`, `make web-down`: the `web` service on 127.0.0.1:8080 with the export volume.
 - `make migrate`: start the dev database (`deploy/docker-compose.yml`) and apply `db/migrations`. Needs `deploy/.env` (copy `deploy/.env.example`).
 - `make ingest SOURCE=all|henex|admie|openmeteo START=YYYY-MM-DD END=YYYY-MM-DD`: migrate, then ingest the delivery days `[START, END)`
 - `make backtest START=YYYY-MM-DD END=YYYY-MM-DD MODELS="ridge ridge_full"`: score the baseline forecasts and the Ridge, LEAR, tree, DDNN, Chronos-2, TabPFN-2 and average variants named in `MODELS` (default none, see `SPECS` in `models/__init__.py`) on the delivery days `[START, END)` (defaults 2024-01-01 and 2026-07-01, no `migrate`); writes `report.md` and `forecasts.csv` to a new folder `EPP_DATA_DIR/backtests/<START>_<END>_<UTC time>/`, so a rerun never replaces a result. `END` after 2026-07-01 is refused (DEC-021). Needs `make migrate` first: every run is recorded in `backtest_run`, `backtest_score` and `backtest_model` (git SHA and dirty flag, `uv.lock` hash, data cut-off and data hash, window, duration, peak memory, scores, model configs, DEC-027), and the report starts with the run id. `CUTOFF=2026-12-15T17:00:00+02:00` (`--data-cutoff`, a time zone is required, default now) reads only data retrieved by then, so a rerun with the same cut-off scores the same data.
@@ -86,8 +88,9 @@ Settings come from `EPP_*` environment variables or `ml-python/.env` (copy `ml-p
 - Only the TabPFN version 2 weights may be used (`MODEL`, `REVISION`, `WEIGHTS_FILE`, `WEIGHTS_SHA256`): the later versions are non-commercial and open a browser to accept a licence, and the package alone would download an unpinned file. `load_regressor` downloads the pinned file to `EPP_DATA_DIR/huggingface` (no token), checks its checksum, hands its path to the package, and fails with `TabpfnWeightsError` if the package would load another one. It sets `TABPFN_NO_BROWSER`, `TABPFN_DISABLE_TELEMETRY` and `HF_HUB_DISABLE_TELEMETRY`, and `TABPFN_ALLOW_CPU_LARGE_DATASET` (the package refuses more than 1000 rows on a CPU otherwise). torch and `tabpfn` are imported only inside `load_regressor`. The device is `EPP_PRETRAINED_DEVICE`, shared with Chronos-2. The weights are under the Prior Labs License 1.1 (Apache-2.0 plus an attribution clause): the README and the site must say "Built with PriorLabs-TabPFN". The weights were published on 2025-01-05 and the model card does not state their training data.
 - The bands need the model's forecasts of the 56 days before the window, so `compute_forecasts` forecasts from 56 days before `START`. Those days are not scored or written.
 - The target of day T is read at the issue time of T+1 (`training_targets`), never as the latest vintage.
-- The website runs under `Content-Security-Policy: default-src 'self'` (setting `element.style` from a script is allowed): no inline script, style element or `style` attribute, no `eval` (so no compiling schema validator in the browser), no `data:` URI and no request to another host. `make site-smoke` serves the built site with that header.
+- The website runs under `Content-Security-Policy: default-src 'self'` (setting `element.style` from a script is allowed): no inline script, style element or `style` attribute, no `eval` (so no compiling schema validator in the browser), no `data:` URI and no request to another host. The header is set in `deploy/web/nginx.conf` only, and `make site-smoke` tests the image that sends it.
 - The website's chart uses `d3-scale`, `d3-shape` and `d3-array` for scales, ticks, paths and statistics; do not write those by hand. A chart library that writes `style` attributes (ECharts does) fails under the policy.
+- In `nginx.conf` an `add_header` inside a `location` drops every header of the server block, so add headers at server level only (a `map` picks a value per path).
 - Fixtures of the website are invented. Never put real prices in `frontend/fixtures/`.
 - Secrets never reach logs or exceptions: only `SecretStr` settings are masked, so never put a credential in a URL that is logged.
 

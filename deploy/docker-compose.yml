@@ -1,5 +1,6 @@
-# Dev database and migrations. `make migrate` brings both up. The integration tests read the
-# two image references below, so there is one place to bump them.
+# Dev database and migrations (`make migrate` brings both up), and the web server of the site
+# (`make web-up`). The integration tests read the Postgres and dbmate image references below, so
+# there is one place to bump them.
 services:
   db:
     image: postgres:19.0@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
@@ -31,5 +32,41 @@ services:
       DATABASE_URL: postgres://epp:${POSTGRES_PASSWORD}@db:5432/epp?sslmode=disable
     command: --migrations-dir /db/migrations --no-dump-schema up
 
+  # Serves the built site and the exported JSON (DEC-045). It is on its own network, so it cannot
+  # reach Postgres.
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/web/Dockerfile
+    image: epp-web:local
+    ports:
+      - "127.0.0.1:${EPP_WEB_PORT:-8080}:8080"
+    # The export. Its writer runs as uid 10001 and must make every file world-readable (mode 0644,
+    # not the 0600 of a new temporary file) before it renames it into place.
+    volumes:
+      - ${EPP_WEB_DATA:-export-data}:/srv/data:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    pids_limit: 32
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
+    networks: [edge]
+
+networks:
+  # Only the web server, and later the tunnel. db and migrate stay on the default network.
+  edge:
+
 volumes:
   db-data:
+  export-data:

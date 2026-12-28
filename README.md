@@ -87,14 +87,19 @@ It needs Node (version in `frontend/.nvmrc`) and npm:
 ```sh
 make site-setup
 make site-lint site-test site-build
-npm --prefix frontend run serve    # the built site with the example data, on http://127.0.0.1:4173
+make site-serve                    # the web image with the example data, on http://127.0.0.1:8081
+make site-serve-down
 (cd frontend && npx playwright install --with-deps chromium)
-make site-smoke
+make site-smoke                    # tests that web image in a browser
 ```
 
 The typeface is Bricolage Grotesque, self-hosted from `@fontsource-variable/bricolage-grotesque` under the SIL Open Font License 1.1; its licence is served as `font-licence.txt` (a copy of the package's `LICENSE`, in `frontend/public/`).
 
-The build output is `frontend/dist/`. The host has to serve it with `Content-Security-Policy: default-src 'self'` and put the four JSON files under `data/`.
+### Web server
+
+`make web-up` builds the image of `deploy/web/` (the built site in nginx) and starts the `web` service on http://127.0.0.1:8080 (`EPP_WEB_PORT` in `deploy/.env` changes the port); `make web-down` stops it. It runs without root, with a read-only file system, no capabilities and its own network. The security headers and the cache rules are in `deploy/web/nginx.conf`. HSTS is not set there: it belongs to whatever ends TLS, which is not set up yet.
+
+The JSON files are read from the `export-data` volume, not from the image, and a file replaced there is served at once. Until something writes them, the page says in each section that its file is not available. The writer runs as uid 10001 and must give each file mode 0644 before it renames it into place.
 
 ## Data sources
 
