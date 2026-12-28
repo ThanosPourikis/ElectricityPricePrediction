@@ -233,6 +233,9 @@ _FUEL_UNITS: Final = {
 FUEL_BY_UNIT: Final = {
     unit: series_id for series_id, units in _FUEL_UNITS.items() for unit in units.split()
 }
+# A solar aggregator that the files list among the plants (2024-11-01 to 2024-12-20). It is none of
+# the three fuels, so its row is left out.
+NOT_A_PLANT: Final = frozenset({"DUF_BZ1_01_IR_PV"})
 
 
 def unit_series_id(unit: str) -> str:
@@ -466,6 +469,7 @@ def parse_availability(raw: bytes, item: ListedFile) -> dict[str, Vintage]:
     The value is the column "Max NetCAP Available Estimation for <day>", one value for the whole
     delivery day. It is stored for every unit of the file (``unit_series_id``) and summed over the
     units of each fuel (``FUEL_BY_UNIT``). A unit that the file does not list has no value.
+    The rows of ``NOT_A_PLANT`` are left out.
     Raises ``AdmieError`` for a wrong day, a unit that is not in the map, or a blank or
     non-numeric value.
     """
@@ -477,6 +481,7 @@ def parse_availability(raw: bytes, item: ListedFile) -> dict[str, Vintage]:
         _check_day(day, item)
         rows = sheet.iloc[first:]
         rows = rows[rows[1].notna() | rows[column].notna()]
+        rows = rows[~rows[1].astype("string").str.strip().isin(NOT_A_PLANT)]
         units = [str(unit).strip() for unit in rows[1]]
         unknown = [unit for unit in units if unit not in FUEL_BY_UNIT]
         if unknown:

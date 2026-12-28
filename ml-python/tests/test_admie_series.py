@@ -285,6 +285,24 @@ def test_the_value_of_a_unit_is_the_estimate_of_its_row() -> None:
     assert _values(vintages["admie.available_unit.ag_dimitrios1"]) == [274.0]
 
 
+def test_the_solar_aggregator_is_left_out() -> None:
+    name = "20201101_ISP1UnitAvailabilities_01.xlsx"
+    without = _availability(name, {(5, 1): "DUF_BZ1_01_IR_PV"})
+    whole = _availability(name)
+    dropped = "admie.available_unit.ag_dimitrios2"
+    assert whole.keys() - without.keys() == {dropped}
+    assert without.keys() <= whole.keys()
+    [rest], [all_], [one] = (
+        _values(whole_or[series])
+        for whole_or, series in (
+            (without, "admie.available_lignite"),
+            (whole, "admie.available_lignite"),
+            (whole, dropped),
+        )
+    )
+    assert rest == pytest.approx(all_ - one)
+
+
 def test_a_unit_listed_twice_is_summed() -> None:
     name = "20201101_ISP1UnitAvailabilities_01.xlsx"
     vintages = _availability(name, {(5, 1): "AG_DIMITRIOS1"})
