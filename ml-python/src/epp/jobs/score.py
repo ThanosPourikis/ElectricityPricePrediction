@@ -53,7 +53,10 @@ def _score(run: pd.DataFrame, day: date, naive: pd.Series, actual: pd.Series) ->
             f"{model}_p90": run["p90"],
         }
     )
-    points = frame[["day", "ts_utc", model]].assign(**{REFERENCE: frame["ts_utc"].map(naive)})
+    points = frame[["day", "ts_utc", model]]
+    # The stored EPF naive forecast is its own reference: its stored values are the ones scored.
+    if model != REFERENCE:
+        points = points.assign(**{REFERENCE: frame["ts_utc"].map(naive)})
     # An exact naive forecast has no error to divide by: rmae is then None.
     with np.errstate(divide="ignore", invalid="ignore"):
         table = scores(points, actual)

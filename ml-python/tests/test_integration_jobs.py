@@ -4,6 +4,7 @@ The weights are not available in CI, so Chronos-2 and TabPFN-2 are small fakes w
 depends on every input.
 """
 
+import json
 import threading
 import time
 from dataclasses import replace
@@ -40,6 +41,7 @@ from epp.config import Settings
 from epp.errors import StoreError, WeightsLoadError
 from epp.ingest import admie
 from epp.jobs import forecast, score
+from epp.jobs.export import run_export
 from epp.models import chronos, tabpfn
 from epp.slots import intervals
 from epp.store.db import connect
@@ -83,6 +85,12 @@ def _fallback(conn: Conn, run_id: int) -> bool:
     row = conn.execute("SELECT fallback FROM forecast_run WHERE id = %s", (run_id,)).fetchone()
     assert row is not None
     return bool(row[0])
+
+
+def _runs(conn: Conn) -> dict[str, tuple[int, bool]]:
+    """Return the run id and the fallback flag of each stored model."""
+    rows = conn.execute("SELECT model, id, fallback FROM forecast_run").fetchall()
+    return {str(model): (int(run_id), bool(fallback)) for model, run_id, fallback in rows}
 
 
 def _count(conn: Conn, table: str) -> int:
@@ -139,8 +147,8 @@ def test_a_rerun_keeps_the_row_count(conn: Conn) -> None:
     store(conn, history(FIRST, END))
     forecast.run_forecast(conn, DAY, "chronos")
     run_id = forecast.run_forecast(conn, DAY, "chronos")
-    assert _count(conn, "forecast_run") == 1
-    assert _count(conn, "forecast") == 96
+    assert _count(conn, "forecast_run") == 4  # chronos and the three baselines
+    assert _count(conn, "forecast") == 4 * 96
     assert len(_stored(conn, run_id)) == 96
 
 
@@ -226,6 +234,14 @@ def test_the_naive_step_stores_the_fallback_without_running_the_model(
     assert _fallback(conn, run_id)
     expected = compute_forecasts(snapshot(conn), DAY, END, live=True).table
     assert (_stored(conn, run_id)["p50"].to_numpy() == expected["epf_naive"].to_numpy()).all()
+    runs = _runs(conn)
+    assert {model: fallback for model, (_, fallback) in runs.items()} == {
+        "average_full": True,
+        "epf_naive": False,
+        "yesterday": False,
+        "last_week": False,
+    }
+    _assert_equal(_stored(conn, runs["epf_naive"][0]), _stored(conn, run_id))
 
 
 def _run(day: date) -> ForecastRun:
@@ -311,6 +327,11 @@ def test_an_average_leaves_out_the_member_that_fell_back(conn: Conn) -> None:
     assert not _fallback(conn, run_id)
     stored = _stored(conn, run_id)
     np.testing.assert_array_equal(stored["p50"], _backtest(conn, "chronos", "chronos")["p50"])
+    runs = _runs(conn)
+    assert {model for model, (_, fallback) in runs.items() if fallback} == {"tabpfn_full"}
+    np.testing.assert_array_equal(
+        _stored(conn, runs["tabpfn_full"][0])["p50"], _stored(conn, runs["epf_naive"][0])["p50"]
+    )
 
 
 @pytest.mark.parametrize("model", ["chronos", "average"])
@@ -328,6 +349,8 @@ def test_weights_that_cannot_be_loaded_give_the_epf_naive_forecast(
     assert any(r.levelname == "ERROR" and "cannot forecast" in r.message for r in caplog.records)
     naive = compute_forecasts(snapshot(conn), DAY, END).table
     np.testing.assert_array_equal(_stored(conn, run_id)["p50"], naive["epf_naive"])
+    assert set(_runs(conn)) == {model, "epf_naive", "yesterday", "last_week"}
+    assert not _runs(conn)["epf_naive"][1]
 
 
 def test_a_programming_error_is_not_turned_into_a_fallback(
@@ -355,7 +378,121 @@ def test_a_clock_change_day_has_every_real_quarter_hour(conn: Conn, day: date, c
     store(conn, history(day - timedelta(days=100), day + timedelta(days=1)))
     run_id = forecast.run_forecast(conn, day, "chronos")
     assert list(_stored(conn, run_id)["ts_utc"]) == list(intervals(day))
-    assert _count(conn, "forecast") == count
+    assert _count(conn, "forecast") == 4 * count
+
+
+_ALL = {"average_full", "chronos", "tabpfn_full", "epf_naive", "yesterday", "last_week"}
+
+
+def test_every_model_of_one_computation_is_stored(
+    conn: Conn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loaded: list[str] = []
+
+    def pipeline() -> FakePipeline:
+        loaded.append("chronos")
+        return FakePipeline()
+
+    def regressor() -> FakeRegressor:
+        loaded.append("tabpfn")
+        return FakeRegressor()
+
+    monkeypatch.setattr(chronos, "load_pipeline", pipeline)
+    monkeypatch.setattr(tabpfn, "load_regressor", regressor)
+    store(conn, history(FIRST, END))
+    run_id = forecast.run_forecast(conn, DAY, "average_full")
+    assert loaded == ["chronos", "tabpfn"]
+    runs = _runs(conn)
+    assert set(runs) == _ALL
+    assert runs["average_full"] == (run_id, False)
+    assert not any(fallback for _, fallback in runs.values())
+    for model in ("average_full", "chronos", "tabpfn_full"):
+        _assert_equal(_stored(conn, runs[model][0]), _backtest(conn, model, model))
+    for model in ("epf_naive", "yesterday", "last_week"):
+        expected = _backtest(conn, "average_full", model)
+        expected["p10"] = np.minimum(expected["p10"], expected["p50"])
+        expected["p90"] = np.maximum(expected["p90"], expected["p50"])
+        _assert_equal(_stored(conn, runs[model][0]), expected)
+    kinds = conn.execute("SELECT model, config->>'kind' FROM forecast_run").fetchall()
+    assert {str(model): str(kind) for model, kind in kinds} == {
+        "average_full": "average",
+        "chronos": "chronos",
+        "tabpfn_full": "tabpfn",
+        "epf_naive": "baseline",
+        "yesterday": "baseline",
+        "last_week": "baseline",
+    }
+
+
+def _open_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Move every gate closure into the future: a run made now is live."""
+    monkeypatch.setattr(admie, "gate_closure", lambda _: datetime(2100, 1, 1, tzinfo=UTC))
+
+
+def test_a_rerun_before_the_gate_replaces_every_model(
+    conn: Conn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _open_gate(monkeypatch)
+    store(conn, history(FIRST, END))
+    forecast.run_forecast(conn, DAY, "average_full")
+    first = _runs(conn)
+    forecast.run_forecast(conn, DAY, "average_full")
+    second = _runs(conn)
+    assert set(second) == _ALL
+    assert not {run_id for run_id, _ in first.values()} & {i for i, _ in second.values()}
+    assert _count(conn, "forecast") == 6 * 96
+    # A fallback never replaces the live forecast of the model, but the baselines are stored.
+    with pytest.raises(LiveForecastError, match="average_full"):
+        forecast.run_forecast(conn, DAY, "average_full", naive=True)
+    third = _runs(conn)
+    assert third["average_full"] == second["average_full"]
+    assert third["chronos"] == second["chronos"]
+    assert third["epf_naive"] != second["epf_naive"]
+
+
+def test_a_kept_run_does_not_stop_the_others(conn: Conn, caplog: pytest.LogCaptureFixture) -> None:
+    store(conn, history(FIRST, END))
+    forecast.run_forecast(conn, DAY, "average_full")
+    first = _runs(conn)
+    _made_at(conn, first["chronos"][0], _closure() - timedelta(hours=1))
+    run_id = forecast.run_forecast(conn, DAY, "average_full")
+    second = _runs(conn)
+    assert second["average_full"][0] == run_id
+    assert [m for m in _ALL if second[m] == first[m]] == ["chronos"]
+    assert any(
+        r.levelname == "WARNING" and "the chronos forecast" in r.getMessage()
+        for r in caplog.records
+    )
+    # The asked model is the kept one: the others are stored, then the error is raised.
+    _made_at(conn, run_id, _closure() - timedelta(hours=1))
+    with pytest.raises(LiveForecastError, match="average_full"):
+        forecast.run_forecast(conn, DAY, "average_full")
+    third = _runs(conn)
+    assert {m for m in _ALL if third[m] == second[m]} == {"chronos", "average_full"}
+
+
+def test_every_stored_model_of_a_day_is_scored_and_only_the_site_one_is_exported(
+    conn: Conn, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _open_gate(monkeypatch)
+    store(conn, history(FIRST, END))
+    run_id = forecast.run_forecast(conn, DAY, "average_full")
+    score.run_score(conn, DAY)
+    scored = conn.execute(
+        "SELECT r.model, s.rmae FROM forecast_score s JOIN forecast_run r ON r.id = s.run_id"
+    ).fetchall()
+    assert {str(model) for model, _ in scored} == _ALL
+    assert dict(scored)["epf_naive"] == 1.0
+    run_export(conn, tmp_path, with_actuals=False)
+    files = {p.name: p.read_text() for p in tmp_path.iterdir()}
+    forecasts = json.loads(files["forecasts.json"])
+    assert forecasts["model"] == "average_full"
+    (day,) = forecasts["days"]
+    assert [point["p50"] for point in day["points"]] == list(_stored(conn, run_id)["p50"])
+    assert [s["model"] for s in json.loads(files["scores.json"])["scores"]] == ["average_full"]
+    assert json.loads(files["status.json"])["fallback_days"] == []
+    for name in _ALL - {"average_full"}:
+        assert not any(f'"{name}"' in text for text in files.values())
 
 
 def _constant(
@@ -510,7 +647,9 @@ def test_a_forecast_on_another_machine_is_stored_and_a_failed_one_stores_nothing
         assert _count(conn, "forecast_run") == 0
         assert _count(conn, "forecast") == 0
         return
-    row = conn.execute("SELECT id, fallback, config FROM forecast_run").fetchone()
+    row = conn.execute(
+        "SELECT id, fallback, config FROM forecast_run WHERE model = 'average_full'"
+    ).fetchone()
     assert row is not None
     run_id, fallback, config = row
     assert not fallback
